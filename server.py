@@ -460,6 +460,19 @@ def _signals_payload(limit=40):
             # appear - and a gate that refuses without saying so looks
             # exactly like a scanner that has stopped working.
             "regime": (signal.get("regime") or {}).get("regime"),
+            # The two regime readings, separately named. `regime` above
+            # is kept for existing consumers and still means whatever
+            # the decision said it means; these two cannot be confused
+            # with each other or with it.
+            "analysis_regime": signal.get("analysis_regime"),
+            "regime_gate_regime": signal.get("regime_gate_regime"),
+            # SAFETY or STRATEGY. Without it a refusal on the dashboard
+            # cannot be distinguished from a money-protection refusal,
+            # because both arrive as a bare rule name.
+            "gate_class": signal.get("gate_class"),
+            # Ties this row to the audit log line for the same pass.
+            "scan_id": signal.get("scan_id"),
+            "reasons": signal.get("reasons"),
             "regime_check": signal.get("regime_check"),
             "quality": signal.get("quality"),
             "quality_score": signal.get("quality_score"),

@@ -284,6 +284,15 @@ def build_signal_plan(analysis, decision_threshold=None,
     result["filters"] = _verdict.get("filters")
     result["entry_location"] = _verdict.get("entry_location")
     result["regime"] = _verdict.get("regime")
+    # Both readings, and the class and the scan id. Without these a
+    # dashboard row cannot be tied back to the decision that produced
+    # it: `regime` alone is ambiguous, `blocking_rule` alone cannot say
+    # whether the refusal was a money protection or an opinion, and
+    # nothing carried a scan id at all.
+    result["analysis_regime"] = _verdict.get("analysis_regime")
+    result["regime_gate_regime"] = _verdict.get("regime_gate_regime")
+    result["gate_class"] = _verdict.get("gate_class")
+    result["scan_id"] = _verdict.get("scan_id")
     result["regime_check"] = _verdict.get("regime_check")
     result["quality"] = _verdict.get("quality")
     result["quality_score"] = _verdict.get("quality_score")

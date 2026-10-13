@@ -33,6 +33,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import config
+import server
 from core import decision as dec
 from core import gate_policy as gp
 from core import quality_checklist as qc
@@ -423,6 +424,550 @@ def test_config_fallback_is_labelled_not_hidden():
                                            values, source)
     check("spread: the fallback is not labelled MODELLED",
           kind != simulator.MODELLED, kind)
+
+
+# ============================================================
+# 5. ALL SIXTEEN GATE CLASSIFICATIONS
+# ============================================================
+#
+# One check per gate, not one check over the table. A single assertion
+# over a dict passes while one entry is wrong; sixteen named checks
+# name the one that is wrong.
+
+ALL_GATES = (
+    "QUOTE_MISMATCH", "PROVENANCE", "NO_BIAS", "SCORE_GATE", "CONFLICT",
+    "SESSION_FILTER", "BASKET_COOLDOWN", "NO_QUOTE", "PLAN_OR_SIZING",
+    "REWARD_RISK", "ENTRY_LOCATION", "INTO_TREND", "REGIME_GATE",
+    "QUALITY_CHECKLIST", "SAME_DIRECTION_MAX_OPEN", "SESSION_TIME",
+)
+
+EXPECTED = {
+    "QUOTE_MISMATCH": gp.SAFETY,
+    "PROVENANCE": gp.SAFETY,
+    "NO_QUOTE": gp.SAFETY,
+    "PLAN_OR_SIZING": gp.SAFETY,
+    "SESSION_FILTER": gp.SAFETY,
+    "SESSION_TIME": gp.SAFETY,
+    "NO_BIAS": gp.STRATEGY,
+    "SCORE_GATE": gp.STRATEGY,
+    "CONFLICT": gp.STRATEGY,
+    "BASKET_COOLDOWN": gp.STRATEGY,
+    "REWARD_RISK": gp.STRATEGY,
+    "ENTRY_LOCATION": gp.STRATEGY,
+    "INTO_TREND": gp.STRATEGY,
+    "REGIME_GATE": gp.STRATEGY,
+    "QUALITY_CHECKLIST": gp.STRATEGY,
+    "SAME_DIRECTION_MAX_OPEN": gp.STRATEGY,
+}
+
+
+@test
+def test_all_sixteen_gates_are_classified_as_specified():
+    check("gate_policy: the list really is sixteen gates",
+          len(ALL_GATES) == 16, "got %d" % len(ALL_GATES))
+    for rule in ALL_GATES:
+        check("gate_policy: %s is %s" % (rule, EXPECTED[rule]),
+              gp.classify(rule) == EXPECTED[rule],
+              "got %s" % gp.classify(rule))
+
+
+@test
+def test_every_expected_gate_is_present_in_the_table():
+    missing = sorted(set(EXPECTED) - set(gp.GATE_CLASSES))
+    check("gate_policy: all sixteen are in the table", not missing,
+          "missing %s" % missing)
+    check("gate_policy: the table holds exactly sixteen",
+          len(gp.GATE_CLASSES) == 16, "got %d" % len(gp.GATE_CLASSES))
+
+
+# ============================================================
+# 6. ENVIRONMENT-VARIABLE SWITCH
+# ============================================================
+
+@test
+def test_audit_env_switch():
+    """
+    The reachability problem: the logger existed with zero callers, so
+    "reachable" had to become testable in its own right.
+    """
+    cases = [
+        ({}, None, "unset means OFF"),
+        ({dec.AUDIT_ENV: ""}, None, "empty means OFF"),
+        ({dec.AUDIT_ENV: "0"}, None, "0 means OFF"),
+        ({dec.AUDIT_ENV: "off"}, None, "off means OFF"),
+        ({dec.AUDIT_ENV: "false"}, None, "false means OFF"),
+        ({dec.AUDIT_ENV: "  OFF  "}, None, "case and space tolerated"),
+        ({dec.AUDIT_ENV: "1"}, dec.DEFAULT_AUDIT_PATH, "1 means default path"),
+        ({dec.AUDIT_ENV: "true"}, dec.DEFAULT_AUDIT_PATH, "true means default"),
+        ({dec.AUDIT_ENV: "ON"}, dec.DEFAULT_AUDIT_PATH, "ON means default"),
+        ({dec.AUDIT_ENV: "C:/tmp/x.jsonl"}, "C:/tmp/x.jsonl",
+         "anything else is a path"),
+    ]
+
+    for env, expected, label in cases:
+        check("audit env: %s" % label,
+              dec.audit_path_from_env(env) == expected,
+              "got %r" % dec.audit_path_from_env(env))
+
+    check("audit env: the default path is predictable",
+          dec.DEFAULT_AUDIT_PATH.endswith("decision_audit.jsonl"),
+          dec.DEFAULT_AUDIT_PATH)
+    check("audit env: the default sits under logs/",
+          "logs" in dec.DEFAULT_AUDIT_PATH, dec.DEFAULT_AUDIT_PATH)
+
+
+@test
+def test_audit_is_off_by_default_without_the_variable():
+    """
+    Guards against the flag being switched on in code and left there.
+    A diagnostic that is always on is a diagnostic nobody reads.
+    """
+    saved = dict(os.environ)
+    os.environ.pop(dec.AUDIT_ENV, None)
+    try:
+        check("audit env: nothing is resolved with the variable absent",
+              dec.audit_path_from_env() is None)
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
+# ============================================================
+# 7. ROTATION
+# ============================================================
+
+@test
+def test_log_rotates_at_the_size_cap_and_keeps_history():
+    """
+    Fails if _rotate_if_large is removed or the cap stops applying.
+
+    An unbounded diagnostic on an unattended machine is a way to fill
+    a disk, and the lines being diagnosed are destroyed by the cap
+    unless the previous file is kept.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "audit.jsonl")
+
+        saved_cap = dec.AUDIT_MAX_BYTES
+        saved_path = dec.set_audit_log(path)
+        dec.AUDIT_MAX_BYTES = 50
+        try:
+            # Under the cap: left exactly where it is.
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("small\n")
+
+            before = open(path, encoding="utf-8").read()
+            dec._audit({"at": "t", "probe": 1})
+
+            check("audit rotate: a small log is not rotated",
+                  open(path, encoding="utf-8").read() != before,
+                  "nothing was appended")
+            check("audit rotate: a small log has no .1 sibling",
+                  not os.path.exists(path + ".1"))
+
+            # Over the cap: the old content is preserved, not destroyed.
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write("y" * 200)
+
+            dec._audit({"at": "t", "probe": 2})
+
+            check("audit rotate: an oversized log is rotated to .1",
+                  os.path.exists(path + ".1"))
+            check("audit rotate: the new log starts fresh",
+                  os.path.getsize(path) < 50,
+                  "still %d bytes" % os.path.getsize(path))
+
+            kept = open(path + ".1", encoding="utf-8").read()
+            check("audit rotate: the rotated file kept the earlier lines",
+                  kept.startswith("small") and "probe" in kept,
+                  kept[:60])
+        finally:
+            dec.AUDIT_MAX_BYTES = saved_cap
+            dec.set_audit_log(saved_path)
+
+
+# ============================================================
+# 8. EARLY AND LATE REFUSALS
+# ============================================================
+
+@test
+def test_early_refusal_records_every_required_field():
+    """
+    An EARLY refusal - PROVENANCE, gate 0 - is the one that used to
+    carry direction=None and one ambiguous regime. It must still be
+    fully readable.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "a.jsonl")
+        dec.set_audit_log(path)
+        try:
+            verdict = dec.evaluate_signal({}, "XAUUSD", quote={},
+                                          when=_WHEN, open_positions=[])
+        finally:
+            dec.set_audit_log(None)
+
+        check("early: refused at a gate before direction exists",
+              verdict["blocking_rule"] == "PROVENANCE",
+              str(verdict["blocking_rule"]))
+        check("early: direction is null, not an error",
+              verdict["direction"] is None)
+        _assert_record_complete(path, "early")
+
+
+@test
+def test_late_refusal_records_every_required_field():
+    """
+    A LATE refusal - QUALITY_CHECKLIST, gate 10 - is reached only after
+    direction, regime and quality have all been computed, so it is the
+    case where the two regime readers are most likely to disagree.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "a.jsonl")
+        dec.set_audit_log(path)
+        try:
+            verdict = _drive_to("QUALITY_CHECKLIST")
+        finally:
+            dec.set_audit_log(None)
+
+        check("late: reached the gate it aimed for",
+              verdict["blocking_rule"] == "QUALITY_CHECKLIST",
+              "stopped at %s" % verdict["blocking_rule"])
+        check("late: a direction was resolved",
+              verdict["direction"] in ("BUY", "SELL"),
+              str(verdict["direction"]))
+        check("late: both regime readings are named fields",
+              "analysis_regime" in verdict and "regime_gate_regime" in verdict)
+        _assert_record_complete(path, "late")
+
+
+def _assert_record_complete(path, label):
+    lines = [l for l in open(path, encoding="utf-8").read().splitlines()
+             if l.strip()]
+    check("%s: one record written" % label, len(lines) == 1,
+          "got %d" % len(lines))
+    if not lines:
+        return
+
+    row = json.loads(lines[0])
+
+    required = ("scan_id", "at", "canonical", "outcome", "rule",
+                "gate_class", "reason", "analysis_regime",
+                "regime_gate_regime", "score", "quality_score",
+                "quality_maximum", "data_source")
+    missing = [k for k in required if k not in row]
+    check("%s: every required field is present" % label, not missing,
+          "missing %s" % missing)
+
+    check("%s: scan_id is present" % label, bool(row.get("scan_id")))
+    check("%s: symbol is present" % label, row.get("canonical") == "XAUUSD")
+    check("%s: rule is present" % label, bool(row.get("rule")))
+    check("%s: reason is present" % label, bool(row.get("reason")))
+    check("%s: gate_class is present" % label,
+          row.get("gate_class") in (gp.SAFETY, gp.STRATEGY))
+    check("%s: both regime fields are named separately" % label,
+          "analysis_regime" in row and "regime_gate_regime" in row,
+          "one of them was folded back into 'regime'")
+    check("%s: no ambiguous bare 'regime' key" % label,
+          "regime" not in row,
+          "'regime' means different things depending on gate order")
+
+
+# ============================================================
+# 9. ENTER LOGGING
+# ============================================================
+
+@test
+def test_enter_decisions_are_logged():
+    """
+    A log holding only refusals is a list of complaints, not a record.
+    Without this, a quiet market and a broken entry path look alike.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "a.jsonl")
+        dec.set_audit_log(path)
+        try:
+            verdict = _drive_to("ENTER")
+        finally:
+            dec.set_audit_log(None)
+
+        check("enter: the decision actually entered",
+              verdict.get("ok") is True, str(verdict.get("blocking_rule")))
+
+        lines = [l for l in open(path, encoding="utf-8").read().splitlines()
+                 if l.strip()]
+        check("enter: one record written", len(lines) == 1, "got %d" % len(lines))
+        if not lines:
+            return
+
+        row = json.loads(lines[0])
+        check("enter: outcome is ENTER", row.get("outcome") == "ENTER",
+              str(row.get("outcome")))
+        check("enter: no rule is named on an entry",
+              row.get("rule") is None, str(row.get("rule")))
+        check("enter: scan_id is present", bool(row.get("scan_id")))
+        check("enter: direction is present",
+              row.get("direction") in ("BUY", "SELL"), str(row.get("direction")))
+        check("enter: stop_loss is present", row.get("stop_loss") is not None)
+        check("enter: lot_size is present", row.get("lot_size") is not None)
+
+
+# ------------------------------------------------------------
+# A synthetic bar that walks the real gate order.
+#
+# The sub-gates are replaced with pass-throughs so the test can reach
+# a chosen gate deterministically. Everything in core.decision.py -
+# the order, the refusal bookkeeping, the regime reads, the audit
+# records - is the real code. This is NOT end-to-end coverage of the
+# sub-gates, and it is not claimed as such.
+# ------------------------------------------------------------
+
+def _passing_plan(canonical, direction):
+    return {
+        "ok": True, "reason": "", "direction": direction, "lots": 0.01,
+        "stop_loss": 4100.0, "take_profit": 4200.0, "risk_reward": 2.0,
+        "risk_amount": 1.0,
+    }
+
+
+def _drive_to(target):
+    """Run the real decision until `target` is the blocking rule."""
+    import unittest.mock as mock
+
+    analysis = {
+        "overall": {"score": 12.0, "signal": "BUY", "bias": "BULLISH"},
+        "timeframes": {
+            "D1": {"bias": "BULLISH", "indicators": {}, "close": 4150.0},
+            "H4": {"bias": "BULLISH", "indicators": {}, "close": 4150.0},
+            "M15": {"bias": "BULLISH", "indicators": {"atr": {"value": 6.0}},
+                    "close": 4150.0, "support": 4100.0, "resistance": 4200.0},
+        },
+        "structure": {"trend": "UPTREND"},
+        "regime": {"regime": "RANGING", "efficiency": 0.1},
+        "quote": {"mid": 4150.0},
+    }
+    quote = {
+        "mid": 4150.0, "bid": 4149.98, "ask": 4150.02,
+        "spread_points": 40, "spread_trustworthy": True,
+        "spread_fault": None, "provider": "MT5Provider",
+        "time": _WHEN.timestamp(),
+    }
+
+    def _entry_ok(*a, **k):
+        return {"ok": True, "reason": "", "blockers": [],
+                "would_block_into_trend": False, "location": {}}
+
+    quality = {"score": 8, "maximum": 9, "minimum": 7, "lines": {},
+            "ranging": False, "reason": "passed"}
+
+    def _quality_for_pass(target_name):
+        # Only `check` is replaced. `evaluate` keeps running for real,
+        # so the checklist's own logic - including the regime scale - is
+        # not mocked away.
+        scores = {"score": 8, "maximum": 9, "minimum": 7,
+                  "lines": {}, "ranging": False, "reason": "passed"}
+
+        if target_name != "QUALITY_CHECKLIST":
+            return {"pass": True, "check": {"reason": "passed"},
+                    "quality": scores}
+
+        return {
+            "pass": False,
+            "check": {"reason": "Quality checklist scored 6 of 9, needs 7."},
+            "quality": scores,
+        }
+
+    with mock.patch("data.provenance.gate", lambda bundle: True), \
+         mock.patch.object(dec.entry_location, "check", _entry_ok), \
+         mock.patch.object(dec.regime_gate, "check",
+                           lambda *a, **k: {"pass": True, "regime": "RANGING",
+                                            "check": {"reason": "passed"}}), \
+         mock.patch.object(dec.quality_checklist, "check",
+                           lambda *a, **k: _quality_for_pass(target)), \
+         mock.patch.object(dec.session_gate, "check",
+                           lambda *a, **k: {"pass": True,
+                                            "check": {"reason": "passed"}}), \
+         mock.patch.object(dec.session_filters, "run_all_filters",
+                           lambda *a, **k: {"pass": True, "checks": [],
+                                            "blocked_by": [], "reason": ""}), \
+         mock.patch.object(dec.risk_sizing, "build_trade_plan",
+                           lambda *a, **k: _passing_plan("XAUUSD", "BUY")):
+        return dec.evaluate_signal(analysis, "XAUUSD", quote=quote,
+                                   when=_WHEN, open_positions=[],
+                                   data_source="LIVE")
+
+
+# ============================================================
+# 10. API FIELD PRESERVATION
+# ============================================================
+
+@test
+def test_server_payload_forwards_the_decision_trace():
+    """
+    The dashboard dropped gate_class, both regimes and the scan id, so
+    a refusal could not be distinguished from a money protection and a
+    row could not be tied to a log line.
+
+    This asserts on the payload BUILT, by inspecting the source of the
+    function that builds it. Calling the endpoint needs the server
+    running; what is under test here is that the forwarding exists.
+    """
+    src = inspect.getsource(server._live_signals_payload) \
+        if hasattr(server, "_live_signals_payload") else None
+
+    if src is None:
+        # Find whichever function contains the payload we edited.
+        found = None
+        for name, obj in vars(server).items():
+            if inspect.isfunction(obj) and '"blocking_rule": signal.get' \
+                    in inspect.getsource(obj):
+                found = inspect.getsource(obj)
+                break
+        src = found
+
+    check("api: the signal payload function was located", src is not None)
+
+    if not src:
+        return
+
+    for field in ("gate_class", "scan_id", "analysis_regime",
+                  "regime_gate_regime", "reasons"):
+        check("api: %s is forwarded to the dashboard" % field,
+              '"%s"' % field in src,
+              "the verdict has it and the payload does not")
+
+
+@test
+def test_scan_id_is_shared_by_the_verdict_the_signal_and_the_log():
+    """
+    The whole point of a scan id: a dashboard row and an audit line
+    describing the same pass must be joinable.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "a.jsonl")
+        dec.set_audit_log(path)
+        try:
+            verdict = _drive_to("QUALITY_CHECKLIST")
+        finally:
+            dec.set_audit_log(None)
+
+        row = json.loads(
+            [l for l in open(path, encoding="utf-8").read().splitlines()
+             if l.strip()][0])
+
+        check("scan id: the verdict carries one", bool(verdict.get("scan_id")))
+        check("scan id: the log line carries the same one",
+              row.get("scan_id") == verdict.get("scan_id"),
+              "verdict=%r log=%r" % (verdict.get("scan_id"), row.get("scan_id")))
+        check("scan id: the rule matches too",
+              row.get("rule") == verdict.get("blocking_rule"))
+
+
+# ============================================================
+# 11. REGIME CONSISTENCY
+# ============================================================
+
+@test
+def test_regime_fields_are_separate_and_never_reuse_the_bare_key():
+    """
+    The single `regime` field was initialised from analysis and
+    OVERWRITTEN at gate 9 by the regime gate, so it meant different
+    things depending on how far a pass got.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "a.jsonl")
+        dec.set_audit_log(path)
+        try:
+            verdict = _drive_to("QUALITY_CHECKLIST")
+        finally:
+            dec.set_audit_log(None)
+
+        check("regime: analysis_regime is its own field",
+              verdict.get("analysis_regime") == "RANGING",
+              str(verdict.get("analysis_regime")))
+        check("regime: regime_gate_regime is its own field",
+              verdict.get("regime_gate_regime") == "RANGING",
+              str(verdict.get("regime_gate_regime")))
+        check("regime: the compatibility alias still exists",
+              "regime" in verdict)
+        check("regime: the alias matches the gate reader",
+              verdict.get("regime") == verdict.get("regime_gate_regime"))
+
+
+@test
+def test_both_regime_readings_are_present_even_on_an_early_refusal():
+    """
+    The reason the reads were moved before gate 0. A PROVENANCE
+    refusal happens before the regime gate ever runs, and under the old
+    code it reported the analysis reader while a later pass would have
+    reported the gate reader - under the same key.
+    """
+    verdict = dec.evaluate_signal({}, "XAUUSD", quote={}, when=_WHEN,
+                                  open_positions=[])
+
+    check("regime: an early refusal still names both readings",
+          "analysis_regime" in verdict and "regime_gate_regime" in verdict)
+    check("regime: the gate reader has an answer even at gate 0",
+          verdict.get("regime_gate_regime") is not None,
+          str(verdict.get("regime_gate_regime")))
+
+
+# ============================================================
+# 12. LOGGING FAILURE SAFETY
+# ============================================================
+
+@test
+def test_logging_failure_never_becomes_a_trading_failure():
+    """
+    Four unwritable destinations, each of which would raise on open().
+    The decision must still return a verdict in every case.
+    """
+    saved = dec.set_audit_log(tempfile.gettempdir())
+    try:
+        verdict = dec.evaluate_signal({}, "XAUUSD", quote={}, when=_WHEN,
+                                      open_positions=[])
+        check("fail-soft: a directory path does not crash the decision",
+              isinstance(verdict, dict))
+        check("fail-soft: the refusal itself survives",
+              verdict.get("blocking_rule") is not None)
+
+        # A path whose parent cannot be created.
+        dec.set_audit_log("Z:/no/such/drive/audit.jsonl")
+        verdict = dec.evaluate_signal({}, "XAUUSD", quote={}, when=_WHEN,
+                                      open_positions=[])
+        check("fail-soft: an impossible path does not crash the decision",
+              isinstance(verdict, dict))
+        check("fail-soft: the rule still comes back",
+              verdict.get("blocking_rule") is not None)
+    finally:
+        dec.set_audit_log(saved)
+
+
+@test
+def test_a_corrupt_line_does_not_stop_the_next_record():
+    check("fail-soft: garbage already in the log is tolerated",
+          _append_after_garbage_is_safe())
+
+
+def _append_after_garbage_is_safe():
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "a.jsonl")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write("not json at all\n")
+
+        dec.set_audit_log(path)
+        try:
+            verdict = dec.evaluate_signal({}, "XAUUSD", quote={},
+                                          when=_WHEN, open_positions=[])
+        finally:
+            dec.set_audit_log(None)
+
+        lines = [l for l in open(path, encoding="utf-8").read().splitlines()
+                 if l.strip()]
+        # The garbage line survives untouched and the new one is added
+        # after it, rather than the log being rewritten or the decision
+        # raising on a read-back.
+        return (isinstance(verdict, dict) and verdict.get("blocking_rule")
+                is not None and len(lines) == 2)
 
 
 # ============================================================

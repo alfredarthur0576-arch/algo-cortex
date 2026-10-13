@@ -70,6 +70,8 @@ day the backtest ran.
 """
 
 import datetime
+import json
+import os
 
 import config
 
@@ -85,7 +87,7 @@ import risk.sizing as risk_sizing
 
 
 # ============================================================
-# REFUSAL AUDIT LOG
+# DECISION AUDIT LOG
 # ============================================================
 #
 # The decision returned a reason and a rule name, and that was the
@@ -94,36 +96,131 @@ import risk.sizing as risk_sizing
 # print statement, which is why several passes in this project's
 # history went unexplained for as long as they did.
 #
-# Every refusal now appends one line. It is JSONL because the things
-# that need to correlate with it are time series: the heartbeat, the
-# candle, the equity curve.
+# One JSONL line per decision, refusals AND entries. JSONL because the
+# things that need to correlate with it are time series: the
+# heartbeat, the candle, the equity curve.
 #
-# OFF by default, and deliberately: a backtest evaluates this function
-# once per bar per symbol and would write tens of thousands of lines
-# that are only interesting for the bars that mattered. The live path
-# turns it on. Nothing about a verdict changes either way - this is a
-# side effect, not an input.
-_AUDIT_LOG = None
+# It was OFF with no way to switch it on: the function existed, was
+# tested, and had zero callers, so "reachability" was the whole
+# problem. It is now switched on by an environment variable, which
+# needs no code edit and no restart of the trading configuration.
+#
+#   ALGOCORTEX_DECISION_LOG=1                 -> logs/decision_audit.jsonl
+#   ALGOCORTEX_DECISION_LOG=path/to/file.jsonl -> that path
+#   unset, empty, 0, false, off               -> OFF
+#
+# OFF by default still, and deliberately: a backtest evaluates this
+# function once per bar per symbol and would write tens of thousands of
+# lines that are only interesting for the bars that mattered.
+#
+# Nothing about a verdict changes either way - this is a side effect,
+# not an input. A failure to write can never become a refused trade.
+
+AUDIT_ENV = "ALGOCORTEX_DECISION_LOG"
+DEFAULT_AUDIT_PATH = os.path.join("logs", "decision_audit.jsonl")
+
+# Capped, because an unbounded diagnostic on a machine nobody is
+# watching is a way to fill a disk. 8 MB is roughly 40,000 refusals -
+# far more than a paper session produces - and one previous file is
+# kept so a rotation does not destroy the lines being diagnosed.
+AUDIT_MAX_BYTES = 8 * 1024 * 1024
+AUDIT_KEEP = 1
+
+_TRUTHY = ("1", "true", "on", "yes", "enable", "enabled")
+_FALSY = ("", "0", "false", "off", "no", "disable", "disabled", "none")
+
+
+def audit_path_from_env(env=None):
+    """
+    Resolve the log path from the environment.
+
+    Split out so it can be tested without mutating os.environ, and so
+    the rule is stated once. Unknown values are treated as a PATH
+    rather than as a boolean, because a typo that silently disabled the
+    log is worse than a typo that created a file named after itself -
+    the file is at least discoverable.
+    """
+    env = os.environ if env is None else env
+    raw = env.get(AUDIT_ENV)
+    if raw is None:
+        return None
+
+    raw = str(raw).strip()
+    if raw.lower() in _FALSY:
+        return None
+    if raw.lower() in _TRUTHY:
+        return DEFAULT_AUDIT_PATH
+    return raw
+
+
+_AUDIT_LOG = audit_path_from_env()
+
+
+def audit_enabled():
+    """Is the decision log switched on, and where does it write?"""
+    return _AUDIT_LOG
 
 
 def set_audit_log(path):
-    """Point the refusal log at a file. None disables it. Returns the old path."""
+    """
+    Point the log at a file. None disables it.
+
+    Returns the previous path so a caller can restore it. This overrides
+    the environment in both directions - passing None switches the log
+    OFF even when the variable is set, which is what makes the
+    fail-soft path testable without editing the environment.
+    """
     global _AUDIT_LOG
     previous = _AUDIT_LOG
     _AUDIT_LOG = path
     return previous
 
 
+def _scan_id(when):
+    """
+    A stable identifier for the pass that produced this decision.
+
+    Derived from `when`, so the decision trace, the audit line and the
+    dashboard row can be tied to each other without threading a
+    counter through the scanner. There was no scan id anywhere in the
+    project, which is why a refusal in the UI could not be matched to
+    the refusal in the log.
+    """
+    try:
+        return "s%d" % int(when.timestamp())
+    except Exception:
+        return None
+
+
+def _rotate_if_large(path):
+    """Keep the log under AUDIT_MAX_BYTES, preserving AUDIT_KEEP files."""
+    try:
+        if not os.path.exists(path):
+            return
+        if os.path.getsize(path) < AUDIT_MAX_BYTES:
+            return
+        for index in range(AUDIT_KEEP, 0, -1):
+            older = "%s.%d" % (path, index)
+            newer = "%s.%d" % (path, index + 1)
+            if os.path.exists(older):
+                os.replace(older, newer)
+        os.replace(path, path + ".1")
+    except Exception:
+        # A rotation that fails is a full log, not a broken one. Let the
+        # append proceed; the size cap is a courtesy, not a guarantee.
+        pass
+
+
 def _audit(record):
     if not _AUDIT_LOG:
         return
     try:
-        import json
-        import os
-
         directory = os.path.dirname(_AUDIT_LOG)
         if directory:
             os.makedirs(directory, exist_ok=True)
+
+        _rotate_if_large(_AUDIT_LOG)
+
         with open(_AUDIT_LOG, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, default=str) + "\n")
     except Exception:
@@ -206,7 +303,31 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
         "score_note": None,
         "score_threshold": score_threshold,
         "score_gate_active": score_threshold is not None,
-        "regime": (analysis.get("regime") or {}).get("regime"),
+        "regime": None,
+        # ---- The two regime readings, separately named ----------
+        #
+        # There were two readers and one field. `analysis["regime"]
+        # ["regime"]` is set by the analysis; core/regime_gate
+        # .classify() answers the same question independently, and on
+        # live XAUUSD at identical efficiency 0.793 they returned
+        # TRENDING_DOWN and TRANSITIONAL respectively.
+        #
+        # The field `regime` was initialised from the analysis and
+        # then OVERWRITTEN at gate 9 by the regime gate. So a pass that
+        # refused before gate 9 reported one reader's answer and a
+        # pass that reached gate 9 reported the other's, under the
+        # same key. The audit log inherited that: a refusal at
+        # ENTRY_LOCATION logged TRANSITIONAL while the dashboard showed
+        # TRENDING_DOWN for the same bar, and nothing recorded which
+        # reader produced which.
+        #
+        # Both are now computed up front, before any gate can refuse,
+        # and both are named for what they are. `regime` is kept as an
+        # alias of regime_gate_regime - the gate the decision actually
+        # uses - so scanner.py and server.py keep working unchanged.
+        "analysis_regime": (analysis.get("regime") or {}).get("regime"),
+        "regime_gate_regime": None,
+        "scan_id": _scan_id(when),
         "filters": None,
         "entry_location": None,
         "into_trend": None,
@@ -226,6 +347,21 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
         "risk_reward": None,
     }
 
+    # Both regime readings, resolved once, here, before any gate runs.
+    #
+    # Computed at construction rather than at gate 9 precisely so that
+    # a refusal at gate 0 still reports which regime the market was in.
+    # Doing it at gate 9 is what made the single `regime` field mean
+    # two different things depending on how far a pass got.
+    try:
+        _regime_read = regime_gate.classify(analysis)
+        verdict["regime_gate_regime"] = _regime_read.get("regime")
+    except Exception:
+        _regime_read = None
+        verdict["regime_gate_regime"] = None
+
+    verdict["regime"] = verdict["regime_gate_regime"]
+
     def refuse(rule, message):
         # SAFETY or STRATEGY, recorded on the verdict itself.
         #
@@ -240,6 +376,7 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
         verdict["blocking_rule"] = rule
         verdict["gate_class"] = gate_policy.classify(rule)
         _audit({
+            "scan_id": verdict.get("scan_id"),
             "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "when": str(when),
             "canonical": canonical,
@@ -247,13 +384,17 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
             # is assigned later in the function, so the earliest gates
             # - NO_QUOTE, PROVENANCE, SESSION_FILTER - refuse before it
             # exists, and closing over it raises NameError on exactly the
-            # refusals that happen most.
+            # refusals that happen most. Null here means "no direction
+            # had been resolved yet", which is itself the finding.
             "direction": verdict.get("direction"),
             "outcome": "REFUSED",
             "rule": rule,
             "gate_class": verdict["gate_class"],
             "reason": message,
-            "regime": verdict.get("regime"),
+            # Both readers, always. Never one field that means different
+            # things depending on where the pass stopped.
+            "analysis_regime": verdict.get("analysis_regime"),
+            "regime_gate_regime": verdict.get("regime_gate_regime"),
             "score": verdict.get("score"),
             "quality_score": verdict.get("quality_score"),
             "quality_maximum": verdict.get("quality_maximum"),
@@ -558,6 +699,10 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
 
     # ---- 9. REGIME_GATE ----------------------------------------
     regime = regime_gate.check(analysis, direction, mid=mid)
+    # The reading was taken once, before any gate could refuse, and
+    # logged under its own name. Keep `regime` pointing at the same
+    # answer so nothing downstream sees it change meaning.
+    verdict["regime_gate_regime"] = regime["regime"]
     verdict["regime"] = regime["regime"]
 
     if not regime["pass"]:
@@ -607,6 +752,7 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
     # can find later is an entry nobody can audit. A log holding only
     # refusals is a list of complaints, not a record.
     _audit({
+        "scan_id": verdict.get("scan_id"),
         "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "when": str(when),
         "canonical": canonical,
@@ -615,7 +761,8 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
         "rule": None,
         "gate_class": None,
         "reason": None,
-        "regime": verdict.get("regime"),
+        "analysis_regime": verdict.get("analysis_regime"),
+        "regime_gate_regime": verdict.get("regime_gate_regime"),
         "score": verdict.get("score"),
         "quality_score": verdict.get("quality_score"),
         "quality_maximum": verdict.get("quality_maximum"),
