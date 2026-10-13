@@ -158,6 +158,86 @@ def _quote_for(canonical, close, spread_points):
     }
 
 
+def entry_check_for(canonical):
+    """Where core.decision looks up entry_location.check."""
+    from core import decision as decision_module
+
+    return decision_module.entry_location.check
+
+
+def daily_cap_hit(realised_today, capital):
+    """
+    Has the day's realised loss reached MAX_DAILY_LOSS_PERCENT?
+
+    True means: do not open. The backtest broker is ungoverned by
+    design, so without this a run - especially a counterfactual one,
+    which deliberately admits trades the strategy refuses - can lose
+    far more in a day than the live account is allowed to.
+
+    Extracted as a function so it can be tested against known numbers.
+    Testing it only through a full replay means constructing a market
+    that loses money often enough to trip it, which is a fixture
+    problem masquerading as a test.
+    """
+    if not capital or capital <= 0:
+        return False
+
+    limit = float(capital) * (float(config.MAX_DAILY_LOSS_PERCENT) / 100.0)
+
+    return float(realised_today or 0.0) <= -limit
+
+
+def realised_total(closed):
+    """
+    Cumulative realised cash across every closed position.
+
+    `closed` holds DICTS. An earlier version read them with getattr,
+    which returns 0.0 for every field on a dict, so the daily total
+    stayed at zero and the cap never fired - a safety control that was
+    present, reported as present, and did nothing.
+    """
+    total = 0.0
+    for record in closed or []:
+        value = (record.get("profit") if isinstance(record, dict)
+                 else getattr(record, "profit", 0.0))
+        total += float(value or 0.0)
+    return total
+
+
+def _relax_at_resistance_only(original):
+    """
+    Neutralise an AT_RESISTANCE refusal, and nothing else.
+
+    Returns a replacement for entry_location.check. A refusal is
+    neutralised only when EVERY blocker on it is AT_RESISTANCE, so a
+    bar that is simultaneously at resistance and at support, or
+    flagged INTO_TREND, is still refused. INTO_TREND arrives as its own
+    flag rather than as a blocker and is copied through untouched.
+    """
+    def wrapper(analysis, direction, mid=None, atr=None, *a, **kw):
+        result = original(analysis, direction, mid=mid, atr=atr, *a, **kw)
+
+        if result.get("ok"):
+            return result
+
+        blockers = result.get("blockers") or []
+        codes = {b.get("code") for b in blockers}
+
+        if codes != {"AT_RESISTANCE"}:
+            return result
+
+        relaxed = dict(result)
+        relaxed["ok"] = True
+        relaxed["blockers"] = []
+        relaxed["reason"] = (
+            "AT_RESISTANCE neutralised for the counterfactual only."
+        )
+        relaxed["counterfactual_relaxed"] = "AT_RESISTANCE"
+        return relaxed
+
+    return wrapper
+
+
 # ============================================================
 # SIGNAL GENERATION
 # ============================================================
@@ -213,7 +293,9 @@ def build_signal(candles, canonical, score_threshold=None):
 
 def simulate(canonical, candles, broker, risk_percent=None,
              score_threshold=None, timeframes=None,
-             candles_by_timeframe=None, shadow_ledger=None):
+             candles_by_timeframe=None, shadow_ledger=None,
+            relax_at_resistance=False, daily_loss_cap=False,
+            capital=None):
     """
     Walk candles forward, trading what the engine finds.
 
@@ -258,6 +340,40 @@ def simulate(canonical, candles, broker, risk_percent=None,
         from paper.shadow import ShadowLedger
 
         shadow_ledger = ShadowLedger(canonical)
+
+    # ---- Counterfactual support ----------------------------------
+    #
+    # `relax_at_resistance` answers ONE question: what would have been
+    # traded if a BUY near resistance had not been refused? It does it
+    # by neutralising exactly that one refusal inside entry.check and
+    # letting every other gate run as normal, so the counterfactual
+    # goes through the identical decision chain rather than a
+    # reimplementation of it.
+    #
+    # INTO_TREND is a SEPARATE flag on the same dict and is deliberately
+    # left alone, as is AT_SUPPORT. Only a refusal whose entire blocker
+    # list is AT_RESISTANCE is neutralised.
+    _entry_original = None
+    _decision_module = None
+    if relax_at_resistance:
+        from core import decision as _dm
+
+        _decision_module = _dm
+        _entry_original = _dm.entry_location.check
+        _dm.entry_location.check = _relax_at_resistance_only(_entry_original)
+
+    # `daily_loss_cap` makes the walk honour MAX_DAILY_LOSS_PERCENT,
+    # which the ungoverned backtest broker does not enforce. It is
+    # applied identically to baseline and variant so the comparison
+    # between them stays honest; it is NOT the same as the production
+    # broker, which is governed on other axes too.
+    day_anchor = None
+    day_realised = 0.0
+    realised_running = 0.0
+    closed_seen = 0
+    capped_out = 0
+
+    cap_base = capital or float(getattr(broker, "balance", 0.0) or 0.0)
 
     results = {
         "canonical": canonical,
@@ -348,8 +464,36 @@ def simulate(canonical, candles, broker, risk_percent=None,
         if shadow_ledger is not None:
             shadow_ledger.update(current, spread_points)
 
+        # Realised P&L for the day, for the cap above.
+        #
+        # Positions carry a WALL-CLOCK closed_at, which is meaningless
+        # on a historical replay, so the day's result is accumulated
+        # from the difference in cumulative realised profit across this
+        # bar rather than from any timestamp.
+        if daily_loss_cap:
+            _n = len(broker.closed)
+            _total = realised_total(broker.closed)
+            if _n > closed_seen:
+                day_realised += _total - realised_running
+                realised_running = _total
+                closed_seen = _n
+
         if len(broker.open_positions()) >= config.MAX_OPEN_POSITIONS:
             continue
+
+        # The daily loss cap, applied identically to baseline and
+        # variant. The backtest broker is ungoverned by design, so
+        # without this a counterfactual run can lose far more in a day
+        # than the live account is permitted to.
+        if daily_loss_cap:
+            _day = current["time"] // 86400
+            if _day != day_anchor:
+                day_anchor = _day
+                day_realised = 0.0
+
+            if daily_cap_hit(day_realised, cap_base):
+                capped_out += 1
+                continue
 
         already_in = any(
             p.canonical == canonical for p in broker.open_positions()
@@ -641,6 +785,19 @@ def simulate(canonical, candles, broker, risk_percent=None,
                         _handle.write(json.dumps(_payload, default=str) + "\n")
                 except Exception:
                     pass
+
+    # Put the gate back. Leaving it patched would make every LATER
+    # caller - including the live bot in the same process - trade a
+    # counterfactual without knowing it.
+    if _decision_module is not None:
+        _decision_module.entry_location.check = _entry_original
+
+    results["counterfactual"] = {
+        "relax_at_resistance": bool(relax_at_resistance),
+        "daily_loss_cap": bool(daily_loss_cap),
+        "daily_loss_capped_out": capped_out,
+        "max_daily_loss_percent": config.MAX_DAILY_LOSS_PERCENT,
+    }
 
     return results
 

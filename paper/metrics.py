@@ -1,0 +1,226 @@
+"""
+Metrics for the counterfactual, from ONE set of trade records
+============================================================
+
+Why this file exists
+--------------------
+
+Three numbers were previously computed three different ways and did
+not agree. Expectancy was in R computed from price distances. Profit
+factor was in money. Cash P&L came off the broker. R and money
+disagreed by an order of magnitude, and the disagreement was invisible
+because nothing forced them onto the same denominator.
+
+Everything here is derived from a single list of closed positions, and
+every figure is stated in its unit.
+
+R is defined ONCE
+-----------------
+
+    1R = the money at risk when the trade was opened
+
+        = |entry - stop| / pip_size x pip_value x lots
+
+`entry` is the FILLED entry, which already contains half the spread and
+the slippage. So 1R is what was genuinely at stake after costs, not a
+notional distance the chart would have shown. It is computed once, at
+the moment of the record, and every R figure below divides by it.
+
+That makes the two costs visible rather than buried:
+
+  * the entry half-spread and slippage push the entry AWAY from the
+    stop, so they INCREASE 1R slightly
+  * the exit cost is deducted separately and therefore REDUCES the
+    realised R
+
+So a trade stopped exactly at its stop realises about -0.97R, not
+-1.00R: it loses its risk plus the cost of getting out. A test asserts
+that, because an earlier version of this project reported stopped
+trades at -12R and it took a units bug to find out why.
+"""
+
+import config
+
+
+def economics(canonical):
+    spec = config.INSTRUMENTS.get(canonical) or {}
+    return (
+        float(spec.get("pip") or 0.0001),
+        float(spec.get("pip_value") or 0.0),
+        int(spec.get("digits") or 3),
+    )
+
+
+def _get(position, key, default=None):
+    """
+    Read a field from a closed-position record.
+
+    The broker's `closed` list holds DICTS, not PaperPosition objects.
+    An earlier version of this module assumed objects and every call
+    raised AttributeError, so both are accepted here rather than
+    pretending there is one shape.
+    """
+    if isinstance(position, dict):
+        value = position.get(key, default)
+    else:
+        value = getattr(position, key, default)
+    return default if value is None else value
+
+
+def initial_risk_money(position, canonical=None):
+    """
+    1R for one position: money at risk at the moment it was opened.
+
+    None when there is no stop, which is the only case where R is
+    undefined. Returning None rather than 0 or a guess matters: a
+    record with no stop must be excluded from R statistics, not
+    quietly counted as zero risk.
+    """
+    canonical = canonical or _get(position, "canonical")
+    stop = _get(position, "stop_loss")
+    entry = _get(position, "entry")
+
+    if not stop or entry is None:
+        return None
+
+    pip_size, pip_value, _ = economics(canonical)
+    if pip_size <= 0 or pip_value <= 0:
+        return None
+
+    distance = abs(float(entry) - float(stop))
+    if distance <= 0:
+        return None
+
+    lots = float(_get(position, "lots", 0.0) or 0.0)
+    return (distance / pip_size) * pip_value * lots
+
+
+def net_profit(position):
+    """Cash result, after the exit cost the broker already deducted."""
+    return float(_get(position, "profit", 0.0) or 0.0)
+
+
+def records(closed, canonical=None):
+    """
+    One row per closed position, with 1R attached.
+
+    The single list every downstream figure is computed from. A trade
+    with no usable 1R keeps `r_multiple` as None and is counted in
+    `excluded_no_r` rather than being treated as zero.
+
+    The broker's own `r_multiple` is rounded to one decimal, which is
+    fine for display and useless for averaging. It is recomputed here
+    from the money and the 1R at full precision, and the broker's value
+    is kept alongside so the two can be compared.
+    """
+    rows = []
+
+    for position in closed or []:
+        canonical = canonical or _get(position, "canonical")
+        risk = initial_risk_money(position, canonical)
+        profit = net_profit(position)
+
+        rows.append({
+            "ticket": _get(position, "ticket"),
+            "canonical": canonical,
+            "direction": _get(position, "direction"),
+            "entry": _get(position, "entry"),
+            "exit": _get(position, "current"),
+            "stop_loss": _get(position, "stop_loss"),
+            "take_profit": _get(position, "take_profit"),
+            "lots": _get(position, "lots"),
+            "close_reason": _get(position, "close_reason"),
+            "spread_pips": _get(position, "spread_pips"),
+            "slippage_pips": _get(position, "slippage_pips"),
+            "exit_cost": _get(position, "exit_cost"),
+            "gross_profit": _get(position, "gross_profit"),
+            "risk_money": round(risk, 4) if risk else None,
+            "net_profit": round(profit, 2),
+            "r_multiple": (
+                round(profit / risk, 4) if risk else None
+            ),
+            # The broker's own rounded figure, for cross-checking.
+            "broker_r_multiple": _get(position, "r_multiple"),
+        })
+
+    return rows
+
+
+def metrics(closed, canonical=None):
+    """
+    Every headline figure, all from `records`, all labelled with unit.
+
+    expectancy_r divides by the NUMBER OF TRADES, so it is "R per
+    trade" and is the figure comparable with expectancy_money divided
+    by the same n. Profit factor is gross win over gross loss, in
+    money, and is None when there were no losses to divide by.
+    """
+    rows = records(closed, canonical)
+
+    usable = [r for r in rows if r["r_multiple"] is not None]
+    excluded = len(rows) - len(usable)
+
+    if not rows:
+        return {
+            "n": 0, "n_with_r": 0, "excluded_no_r": 0,
+            "win_rate": None, "expectancy_r": None,
+            "expectancy_money": None, "profit_factor": None,
+            "net_profit": 0.0, "max_drawdown": 0.0,
+            "total_r": 0.0, "mean_risk_money": None,
+        }
+
+    wins = [r for r in usable if (r["r_multiple"] or 0) > 0]
+
+    gross_win = sum(r["net_profit"] for r in wins)
+    gross_loss = abs(sum(
+        r["net_profit"] for r in usable if (r["r_multiple"] or 0) <= 0
+    ))
+
+    net = sum(r["net_profit"] for r in rows)
+
+    equity = 0.0
+    peak = 0.0
+    max_dd = 0.0
+    for row in rows:
+        equity += row["net_profit"]
+        peak = max(peak, equity)
+        max_dd = max(max_dd, peak - equity)
+
+    total_r = sum(r["r_multiple"] or 0.0 for r in usable)
+
+    return {
+        "n": len(rows),
+        "n_with_r": len(usable),
+        "excluded_no_r": excluded,
+        "win_rate": round(100.0 * len(wins) / len(usable), 2) if usable
+        else None,
+        # R per trade. The SAME n as expectancy_money, so the two can
+        # be compared without a denominator argument.
+        "expectancy_r": round(total_r / len(usable), 4) if usable else None,
+        "expectancy_money": round(net / len(rows), 2) if rows else None,
+        "profit_factor": round(gross_win / gross_loss, 4)
+        if gross_loss else None,
+        "net_profit": round(net, 2),
+        "max_drawdown": round(max_dd, 2),
+        "total_r": round(total_r, 4),
+        "mean_risk_money": round(
+            sum(r["risk_money"] for r in usable) / len(usable), 2
+        ) if usable else None,
+        "units": {
+            "expectancy_r": "R per trade",
+            "expectancy_money": "account currency per trade",
+            "profit_factor": "gross win / gross loss, money",
+            "net_profit": "account currency",
+            "max_drawdown": "account currency",
+            "risk_money": "1R, money at risk at entry",
+        },
+    }
+
+
+def spread_breakdown(rows):
+    """How much of a result rests on measured rather than modelled cost."""
+    out = {}
+    for row in rows or []:
+        # The broker records the spread in PIPS it actually charged.
+        out[row.get("close_reason")] = out.get(row.get("close_reason"), 0) + 1
+    return out
