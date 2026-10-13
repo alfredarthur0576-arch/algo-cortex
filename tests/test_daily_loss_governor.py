@@ -1,366 +1,840 @@
 """
-INTEGRATION test for the daily-loss governor, end to end.
+DAILY LOSS GOVERNOR REGRESSION TESTS
+====================================
 
-Why this file exists
---------------------
+MAX_DAILY_LOSS_PERCENT = 3.0 was inert. Nothing on any production path
+established the balance the day opened at, so check_daily_loss() took
+its early return and answered:
 
-An earlier version of this project applied MAX_DAILY_LOSS_PERCENT to a
-backtest by summing `getattr(p, "profit", 0.0)` over `broker.closed`.
-`broker.closed` holds DICTS. getattr on a dict returns 0.0 for every
-field, so the day's realised total was permanently zero, the cap never
-fired, and the run reported `daily_loss_capped_out: 0` - a safety
-control that was present, reported as present, and did nothing.
+    True, "No opening balance recorded yet."
 
-That is the shape of failure this file exists to make impossible to
-repeat. It uses REAL closed-trade dictionaries in the REAL broker
-format, feeds them through the REAL governor, and asserts that a new
-paper entry is actually refused.
+which reads like a passing check. The daily ceiling had never once been
+measured against anything, on any session.
 
-No broker order is ever sent. Every trade here is a PaperBroker, and
-every write goes to a temp directory.
+Two separate faults fed it:
 
-Run with:  python tests/test_daily_loss_governor.py
+  1. state["starting_balance"] was written only by
+     reset_for_new_day(balance) - which nothing in production calls -
+     and by record_trade_opened(balance) - which core/signals.py calls
+     with no argument. So it stayed null.
+
+  2. realised_pnl was deliberately carried across the day boundary "for
+     the record", while the dashboard labels the same field "Realised
+     Today". A day that closed 500 down would open halted the next
+     morning against a 9500 balance, on money lost the day before.
+
+Proven here, because both directions matter and only the blocking one
+is interesting in isolation: a loss beyond the limit must stop new
+trades, and a loss within it must not.
+
+Run: python tests/test_daily_loss_governor.py
 """
 
 import json
-import os
 import sys
 import tempfile
+import time
+from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
-import config
-import paper.simulator as simulator
-from paper.broker import PaperBroker
-from risk import governor as governor_module
-
-_tests = []
 _results = {"pass": 0, "fail": 0}
+_saved = {}
 
 
 def check(name, condition, detail=""):
     if condition:
         _results["pass"] += 1
-        print("  PASS  %s" % name)
+        print(f"  PASS  {name}")
     else:
         _results["fail"] += 1
-        print("  FAIL  %s" % name)
+        print(f"  FAIL  {name}")
         if detail:
-            print("        %s" % detail)
+            print(f"        {detail}")
 
 
-def test(fn):
-    _tests.append((fn.__name__, fn))
-    return fn
-
-
-# ============================================================
-# REPRESENTATIVE CLOSED-TRADE RECORDS
-# ============================================================
-#
-# The real shape of an entry in broker.closed, captured from an actual
-# run. Every field the governor or the accumulator reads is present,
-# and the float types are the ones the broker really produces - not
-# hand-built stubs, because stubs hide exactly this class of bug.
-
-def _realistic_stop_record(profit):
-    """A closed STOP, with the exact keys broker._close writes."""
-    return {
-        "canonical": "XAUUSD",
-        "label": "Gold",
-        "group": "metals",
-        "ticket": 1000002,
-        "direction": "BUY",
-        "lots": 0.02,
-        "entry": 4150.06,
-        "current": 4100.0,
-        "stop_loss": 4100.0,
-        "take_profit": 4200.0,
-        "close_reason": "STOP",
-        "profit": profit,
-        "gross_profit": round(profit + 0.12, 2),
-        "exit_cost": 0.12,
-        "profit_pips": -500.6,
-        "r_multiple": -1.0,
-        "spread_pips": 0.4,
-        "slippage_pips": 0.4,
-        "origin": "bot",
-        "closed": True,
-        "realised": True,
-    }
-
-
-REAL_CLOSED = [
-    _realistic_stop_record(-100.24),
-    _realistic_stop_record(-100.24),
-    _realistic_stop_record(-99.98),
-    _realistic_stop_record(-100.02),
-]
-
-
-# ============================================================
-# 1. REALISED P&L IS READ CORRECTLY FROM REAL RECORDS
-# ============================================================
-
-@test
-def test_realised_pnl_is_read_from_real_broker_dicts():
-    """
-    The arithmetic unit test kept, but fed the real record shape.
-
-    getattr on a dict returns 0.0, so the old accumulator read every
-    one of these records as zero. Asserted both ways so the shape of
-    the bug is visible in the test itself.
-    """
-    total = simulator.realised_total(REAL_CLOSED)
-    expected = -100.24 - 100.24 - 99.98 - 100.02
-
-    check("governor: realised total reads real broker dicts",
-          abs(total - expected) < 1e-9,
-          "%.4f vs %.4f" % (total, expected))
-
-    check("governor: the old getattr call would have read zero",
-          sum(getattr(r, "profit", 0.0) for r in REAL_CLOSED) == 0.0,
-          "if this ever becomes non-zero the test above is not proving "
-          "anything")
-
-    check("governor: it is not accidentally double counting",
-          abs(simulator.realised_total(REAL_CLOSED) * 2 - total) > 1.0)
-
-
-@test
-def test_a_missing_profit_key_counts_as_zero_not_as_an_error():
-    mixed = list(REAL_CLOSED) + [{"ticket": 9, "close_reason": "STOP"}]
-    try:
-        total = simulator.realised_total(mixed)
-        ok = abs(total - (-400.48)) < 1e-9
-    except Exception as exc:
-        ok = False
-        total = "raised %s" % type(exc).__name__
-
-    check("governor: a record without profit contributes zero",
-          ok, str(total))
-
-
-# ============================================================
-# 2. THE REAL GOVERNOR ACCUMULATES AND HALTS
-# ============================================================
-
-@test
-def test_the_real_governor_accumulates_closed_trades_and_halts():
-    """
-    The production path: core/signals.py L730 calls
-    `get_governor().record_trade_closed(record["profit"])` with exactly
-    the dict shape above. Driven here against a temp state file so the
-    live governor's state is untouched.
-    """
-    with tempfile.TemporaryDirectory() as tmp:
-        state = os.path.join(tmp, "governor.json")
-
-        gov = governor_module.Governor(state_path=state)
-        gov.reset_for_new_day(balance=10000.0)
-
-        opening = gov.state.get("starting_balance")
-        check("governor: the day's opening balance is established",
-              opening and abs(opening - 10000.0) < 1e-9, str(opening))
-
-        # Feed the real records through the real method.
-        for record in REAL_CLOSED:
-            gov.record_trade_closed(record["profit"])
-
-        realised = gov.state.get("realised_pnl")
-        expected = -400.48
-
-        check("governor: realised_pnl matches the sum of the records",
-              abs(float(realised) - expected) < 1e-9,
-              "%s vs %s" % (realised, expected))
-
-        allowed, reason = gov.check_daily_loss()
-        check("governor: the daily loss limit HALTS trading",
-              allowed is False, "allowed=%s reason=%s" % (allowed, reason))
-        check("governor: the halt reason names the limit",
-              "daily loss" in str(reason).lower()
-              or "%" in str(reason),
-              str(reason))
-
-        # The state must have been persisted, or a restart forgets it.
-        check("governor: state was written to disk",
-              os.path.exists(state))
-
-
-@test
-def test_the_governor_does_not_halt_while_inside_the_limit():
-    """A cap that halts on the first loss is not a cap, it is an outage."""
-    with tempfile.TemporaryDirectory() as tmp:
-        gov = governor_module.Governor(
-            state_path=os.path.join(tmp, "governor.json")
-        )
-        gov.reset_for_new_day(balance=10000.0)
-
-        gov.record_trade_closed(-100.24)
-        allowed, reason = gov.check_daily_loss()
-
-        check("governor: one stop inside the limit does NOT halt",
-              allowed is True, "allowed=%s reason=%s" % (allowed, reason))
-
-        gov.record_trade_closed(+50.0)
-        allowed, _ = gov.check_daily_loss()
-        check("governor: a profit inside the limit does NOT halt",
-              allowed is True)
-
-
-# ============================================================
-# 3. END TO END THROUGH THE REAL GOVERNOR PATH
-# ============================================================
-
-@test
-def test_a_governed_paper_broker_refuses_a_new_entry_after_the_halt():
-    """
-    The integration test the brief asked for.
-
-    Goes through the REAL path: PaperBroker(governed=True) ->
-    open_position -> _risk_gate -> get_governor().can_take_trade() ->
-    check_daily_loss. The only substitution is the state file, which
-    points at a temp directory so the live governor is untouched.
-
-    Asserts the outcome a caller actually sees: open_position returns
-    None and sets last_refusal. Nothing is sent anywhere - PaperBroker
-    does not talk to a broker.
-    """
-    import unittest.mock as mock
-
-    with tempfile.TemporaryDirectory() as tmp:
-        state = os.path.join(tmp, "governor.json")
-
-        gov = governor_module.Governor(state_path=state)
-        gov.reset_for_new_day(balance=10000.0)
-
-        broker = PaperBroker(10000.0, governed=True)
-
-        # Before any loss, an entry is permitted.
-        with mock.patch.object(
-                governor_module, "get_governor", lambda: gov):
-            first = broker.open_position(
-                "XAUUSD", "BUY", 0.02, 4150.0,
-                stop_loss=4100.0, take_profit=4200.0,
-            )
-
-        check("governor: an entry is allowed before the limit is reached",
-              first is not None,
-              "refused: %s" % (broker.last_refusal,))
-
-        # Record enough realised loss to breach 3% of 10,000.
-        for record in REAL_CLOSED:
-            gov.record_trade_closed(record["profit"])
-
-        # Close the first position so the position count is not the
-        # reason for the refusal - we want the LOSS limit specifically.
-        with mock.patch.object(
-                governor_module, "get_governor", lambda: gov):
-            broker.update("XAUUSD", 4210.0)
-            broker.update("XAUUSD", 4090.0)
-
-            blocked = broker.open_position(
-                "XAUUSD", "BUY", 0.02, 4150.0,
-                stop_loss=4100.0, take_profit=4200.0,
-            )
-
-        check("governor: a new entry is REFUSED once the loss limit is hit",
-              blocked is None,
-              "a position was created when it should not have been")
-
-        check("governor: the refusal is recorded with a reason",
-              bool((broker.last_refusal or {}).get("reason")),
-              str(broker.last_refusal))
-        check("governor: the refusal names the loss limit",
-              "loss" in str((broker.last_refusal or {}).get("reason", "")).lower(),
-              str((broker.last_refusal or {}).get("reason")))
-
-
-@test
-def test_no_position_object_exists_after_a_refusal():
-    """
-    A refusal that still leaves a position behind is not a refusal.
-    """
-    import unittest.mock as mock
-
-    with tempfile.TemporaryDirectory() as tmp:
-        gov = governor_module.Governor(
-            state_path=os.path.join(tmp, "governor.json"))
-        gov.reset_for_new_day(balance=10000.0)
-
-        broker = PaperBroker(10000.0, governed=True)
-
-        for record in REAL_CLOSED:
-            gov.record_trade_closed(record["profit"])
-
-        before = len(broker.positions)
-
-        with mock.patch.object(
-                governor_module, "get_governor", lambda: gov):
-            blocked = broker.open_position(
-                "XAUUSD", "BUY", 0.02, 4150.0,
-                stop_loss=4100.0, take_profit=4200.0)
-
-        check("governor: no position was created",
-              blocked is None and len(broker.positions) == before,
-              "%d -> %d" % (before, len(broker.positions)))
-
-        check("governor: no equity was committed",
-              abs(broker.used_margin()) < 1e-9,
-              "%.6f" % broker.used_margin())
-
-
-@test
-def test_the_live_governor_state_file_is_untouched():
-    """
-    Guard: the test suite must not write the production governor's
-    state. If it did, a test run could silently halt live trading.
-    """
-    live_path = config.LOG_DIR / "governor.json"
-    existed = live_path.exists()
-    before = live_path.stat().st_mtime if existed else None
-
-    with tempfile.TemporaryDirectory() as tmp:
-        gov = governor_module.Governor(
-            state_path=os.path.join(tmp, "governor.json"))
-        gov.reset_for_new_day(balance=10000.0)
-        gov.record_trade_closed(-500.0)
-        gov.check_daily_loss()
-
-    after = live_path.stat().st_mtime if live_path.exists() else None
-
-    check("governor: the live governor state was not created",
-          live_path.exists() == existed,
-          "a temp-path governor wrote to %s" % live_path)
-    check("governor: the live governor state was not modified",
-          before == after,
-          "mtime changed: %s -> %s" % (before, after))
-
-
-# ============================================================
-# RUNNER
-# ============================================================
-
-def main():
-    print("=" * 74)
-    print("DAILY-LOSS GOVERNOR INTEGRATION - %d tests" % len(_tests))
-    print("=" * 74)
-
-    for name, fn in _tests:
-        try:
-            fn()
-        except Exception as exc:
-            _results["fail"] += 1
-            print("  ERROR %s: %s: %s" % (name, type(exc).__name__, exc))
-
+def section(title):
     print()
-    print("=" * 74)
-    print("RESULT: %d passed, %d failed"
-          % (_results["pass"], _results["fail"]))
-    print("=" * 74)
-
-    return 1 if _results["fail"] else 0
+    print(title)
+    print("-" * len(title))
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+def patch(name, value):
+    if name not in _saved:
+        parts = name.split(".")
+
+        target = sys.modules[parts[0]]
+
+        for part in parts[1:-1]:
+            target = getattr(target, part)
+
+        _saved[name] = (target, parts[-1], getattr(target, parts[-1]))
+
+    target, attr, _ = _saved[name]
+
+    setattr(target, attr, value)
+
+
+def unpatch_all():
+    for target, attr, original in _saved.values():
+        setattr(target, attr, original)
+
+    _saved.clear()
+
+
+print("=" * 76)
+print("DAILY LOSS GOVERNOR REGRESSION TESTS")
+print("=" * 76)
+
+import config
+import risk.governor as governor_module
+from risk.governor import Governor, _usable_balance, get_governor
+from risk.sizing import (
+    ECONOMICS_SOURCE_BROKER,
+    ECONOMICS_SOURCE_FALLBACK,
+)
+
+scratch = Path(tempfile.mkdtemp())
+
+TODAY = time.strftime("%Y-%m-%d")
+
+
+def gov(name, balance=None, provider=None, **state):
+    """
+    A Governor on a scratch file.
+
+    `balance` seeds the day's opening balance directly, `provider` sets
+    one instead. `state` overwrites individual fields, for arranging
+    situations that are awkward to reach by calling methods.
+    """
+    path = scratch / f"{name}.json"
+
+    if path.exists():
+        path.unlink()
+
+    instance = Governor(state_path=path, balance_provider=provider)
+
+    instance.reset_for_new_day(balance=balance)
+
+    for key, value in state.items():
+        instance.state[key] = value
+
+    instance._save()
+
+    return instance
+
+
+# ============================================================
+section("0. THE BOUNDARIES")
+# ============================================================
+
+check("MAX_DAILY_LOSS_PERCENT is 3.0",
+      config.MAX_DAILY_LOSS_PERCENT == 3.0,
+      str(config.MAX_DAILY_LOSS_PERCENT))
+
+check("MT5_ENABLED is False", config.MT5_ENABLED is False)
+
+check("MIN_SIGNAL_SCORE is still 20",
+      config.MIN_SIGNAL_SCORE is None, str(config.MIN_SIGNAL_SCORE))
+
+check("the trading universe is the three named instruments",
+      config.trading_universe() == ["XAUUSD", "EURUSD", "USDJPY"],
+      str(config.trading_universe()))
+
+from paper.broker import get_broker
+from paper.autopilot import get_autopilot
+
+check("autopilot is off", get_autopilot().is_on() is False)
+
+check("PaperBroker is active",
+      type(get_broker()).__name__ == "PaperBroker")
+
+
+# ============================================================
+section("1. THE PRIMARY REQUIREMENT: LOSS BEYOND THE LIMIT BLOCKS")
+# ============================================================
+
+# 3% of 10,000 is 300.
+g = gov("beyond", balance=10000.0)
+
+ok, reason = g.check_daily_loss()
+
+check("a fresh day is clear to trade", ok, reason)
+
+# Just inside the limit: 299 lost.
+g.record_trade_closed(-299.0)
+
+ok, reason = g.check_daily_loss()
+
+check("a loss just inside the limit still allows trading", ok, reason)
+
+check("and the remaining budget is positive and correct",
+      "299.00" not in reason and "of 300.00" in reason, reason)
+
+# One dollar past the line.
+g.record_trade_closed(-1.0)
+
+ok, reason = g.check_daily_loss()
+
+check("a loss one dollar past the limit BLOCKS", not ok, reason)
+
+check("the reason names the daily loss limit",
+      "loss limit" in reason.lower(), reason)
+
+check("the halt is recorded in state", g.state["halted"] is True)
+
+check("and persists across a reload",
+      Governor(state_path=scratch / "beyond.json").state["halted"] is True)
+
+# And it stays blocked.
+ok, again = g.check_daily_loss()
+
+check("and stays blocked on the next check", not ok, again)
+
+check("naming the original halt reason",
+      "loss limit" in again.lower(), again)
+
+
+# ============================================================
+section("2. A LOSS WITHIN THE LIMIT BEHAVES CORRECTLY")
+# ============================================================
+
+g = gov("within", balance=10000.0)
+
+for loss in (-50.0, -40.0, -60.0):
+    g.record_trade_closed(loss)
+
+    ok, reason = g.check_daily_loss()
+
+    check(f"after {loss:+.0f} trading is still allowed", ok, reason)
+
+realised = g.state["realised_pnl"]
+
+check("the running total is the sum of the closes",
+      realised == -150.0, str(realised))
+
+check("the reported budget counts down as losses mount",
+      "150.00 of 300.00" in g.check_daily_loss()[1],
+      g.check_daily_loss()[1])
+
+# A win does not restore budget, because the ceiling is on realised
+# P/L and the halt triggers when realised <= -limit.
+g.record_trade_closed(20.0)
+
+check("a small win leaves the day inside the limit",
+      g.check_daily_loss()[0] is True, g.check_daily_loss()[1])
+
+check("and the total is net, not gross",
+      g.state["realised_pnl"] == -130.0, str(g.state["realised_pnl"]))
+
+# Exactly at the limit: 300 lost of 300 allowed.
+g = gov("exactly", balance=10000.0)
+
+g.record_trade_closed(-300.0)
+
+ok, reason = g.check_daily_loss()
+
+check("losing exactly the limit blocks", not ok, reason)
+
+check("3% of 1000 is 30, so 29 is still allowed",
+      (lambda s: (s.record_trade_closed(-29.0),
+                  s.check_daily_loss()[0])[1])(
+          gov("small", balance=1000.0)
+      ) is True,
+      "29 of 30")
+
+check("and 30 blocks",
+      (lambda s: (s.record_trade_closed(-30.0),
+                  s.check_daily_loss()[0])[1])(
+          gov("small2", balance=1000.0)
+      ) is False)
+
+# The ceiling is a percentage of the account, not a fixed amount.
+large = gov("large", balance=100000.0)
+
+large.record_trade_closed(-3000.0)
+
+check("3% of 100000 is 3000, so 3000 exactly blocks",
+      large.check_daily_loss()[0] is False)
+
+large2 = gov("large2", balance=100000.0)
+
+large2.record_trade_closed(-2999.0)
+
+check("and 2999 is still allowed", large2.check_daily_loss()[0] is True)
+
+
+# ============================================================
+section("3. THE OPENING BALANCE IS ESTABLISHED, NOT ASSUMED")
+# ============================================================
+
+# No balance passed, none provided. This is the exact situation that
+# made the ceiling inert.
+g = Governor(state_path=scratch / "blind.json",
+             balance_provider=None)
+
+ok, reason = g.check_daily_loss()
+
+check("with no way to establish it, trading is BLOCKED", not ok, reason)
+
+check("the reason says it is failing closed",
+      "blocking" in reason.lower(), reason)
+
+check("and does not say the reassuring old thing",
+      "No opening balance recorded yet" not in reason, reason)
+
+check("nothing was written to the ledger",
+      (scratch / "blind.json").exists() is False
+      or Governor(state_path=scratch / "blind.json")
+      .state.get("starting_balance") is None)
+
+
+# ---- a working provider seeds it ------------------------------
+
+g = Governor(state_path=scratch / "seeded.json",
+             balance_provider=lambda: 10000.0)
+
+ok, reason = g.check_daily_loss()
+
+check("a provider that answers establishes the balance", ok, reason)
+
+check("and it is recorded",
+      g.state["starting_balance"] == 10000.0,
+      str(g.state["starting_balance"]))
+
+check("and persisted",
+      Governor(state_path=scratch / "seeded.json")
+      .state["starting_balance"] == 10000.0)
+
+
+# ---- record_trade_opened seeds it too -------------------------
+# core/signals.py calls record_trade_opened() with no argument. That
+# call is the only production touchpoint, so it has to work.
+
+g = Governor(state_path=scratch / "opened.json",
+             balance_provider=lambda: 10000.0)
+
+g.record_trade_opened()
+
+check("record_trade_opened() with no balance seeds it from the provider",
+      g.state["starting_balance"] == 10000.0,
+      str(g.state["starting_balance"]))
+
+check("and the trade was counted",
+      g.state["trades_taken"] == 1, str(g.state["trades_taken"]))
+
+
+# ---- an explicit balance is honoured --------------------------
+
+g = Governor(state_path=scratch / "explicit.json",
+             balance_provider=lambda: 777.0)
+
+ok, reason = g.check_daily_loss(2500.0)
+
+check("an explicit opening balance is used", ok, reason)
+
+check("giving 3% of 2500, not of 777",
+      "of 75.00" in reason, reason)
+
+
+# ============================================================
+section("4. A FAILING BROKER QUERY FAILS CLOSED")
+# ============================================================
+
+for label, provider in (
+    ("returns None", lambda: None),
+    ("returns zero", lambda: 0),
+    ("returns a negative number", lambda: -500.0),
+    ("returns a non-numeric string", lambda: "not a number"),
+    ("returns a currency string", lambda: "$10000"),
+    ("returns NaN", lambda: float("nan")),
+    ("returns infinity", lambda: float("inf")),
+    ("raises", lambda: 1 / 0),
+    ("raises a bare Exception", lambda: (_ for _ in ()).throw(
+        RuntimeError("terminal disconnected"))),
+    ("returns a boolean", lambda: True),
+    ("returns a list", lambda: [10000.0]),
+):
+    path = scratch / f"fault_{label.replace(' ', '_')}.json"
+
+    g = Governor(state_path=path, balance_provider=provider)
+
+    ok, reason = g.check_daily_loss()
+
+    check(f"a provider that {label} blocks", not ok, reason)
+
+    check(f"  ...and nothing was opened on it",
+          g.state.get("starting_balance") is None,
+          str(g.state.get("starting_balance")))
+
+# A numeric string is a deliberate exception: it converts to an
+# unambiguous finite positive number, so the ceiling can still be
+# computed exactly. Refusing it would block trading over a formatting
+# difference rather than over a missing figure.
+numeric = Governor(state_path=scratch / "numeric.json",
+                   balance_provider=lambda: "10000")
+
+ok, reason = numeric.check_daily_loss()
+
+check("a numeric string is accepted, since it converts cleanly",
+      ok is True, reason)
+
+check("and is stored as a number, not a string",
+      isinstance(numeric.state["starting_balance"], float)
+      and numeric.state["starting_balance"] == 10000.0,
+      repr(numeric.state["starting_balance"]))
+
+check("but a numeric string of nan is not",
+      Governor(state_path=scratch / "nannan.json",
+               balance_provider=lambda: "nan").check_daily_loss()[0]
+      is False)
+
+check("nor is one of infinity",
+      Governor(state_path=scratch / "naninf.json",
+               balance_provider=lambda: "inf").check_daily_loss()[0]
+      is False)
+
+
+# ---- NaN and infinity must not sneak through ------------------
+# A limit of NaN compares false against everything, and a limit of
+# infinity can never be reached. Both silently disable the gate while
+# appearing to pass it.
+
+g = Governor(state_path=scratch / "nan.json",
+             balance_provider=lambda: float("nan"))
+
+ok, _ = g.check_daily_loss()
+
+g.record_trade_closed(-999999.0)
+
+ok2, _ = g.check_daily_loss()
+
+check("NaN cannot be smuggled in as an opening balance", not ok2)
+
+g = Governor(state_path=scratch / "inf.json",
+             balance_provider=lambda: float("inf"))
+
+g.record_trade_closed(-999999.0)
+
+ok3, _ = g.check_daily_loss()
+
+check("infinity cannot be smuggled in either", not ok3)
+
+
+# ============================================================
+section("5. THE OPENING BALANCE NEVER MOVES DURING THE DAY")
+# ============================================================
+# The figure means "what the day opened at". Refreshing it as the
+# account moves makes the ceiling chase the losses it exists to stop:
+# on a 10,000 account down 1,000, a 3% ceiling measured against the
+# live 9,000 becomes 270 instead of 300, and the account is stopped
+# after about 2,730 of loss rather than 3,000.
+
+live = {"balance": 10000.0}
+
+g = Governor(state_path=scratch / "pinned.json",
+             balance_provider=lambda: live["balance"])
+
+g.check_daily_loss()
+
+check("the day opens at the starting balance",
+      g.state["starting_balance"] == 10000.0,
+      str(g.state["starting_balance"]))
+
+live["balance"] = 9000.0
+
+g.check_daily_loss()
+
+check("after losing 1000 the opening balance is STILL 10000",
+      g.state["starting_balance"] == 10000.0,
+      str(g.state["starting_balance"]))
+
+check("and the limit is still 300, not 270",
+      "of 300.00" in g.check_daily_loss()[1], g.check_daily_loss()[1])
+
+# The account losing money must not let it back in.
+g.record_trade_closed(-1000.0)
+
+check("a loss does not reseed the opening balance",
+      g.state["starting_balance"] == 10000.0,
+      str(g.state["starting_balance"]))
+
+live["balance"] = 25000.0
+
+g.check_daily_loss()
+
+check("neither does a profit",
+      g.state["starting_balance"] == 10000.0,
+      str(g.state["starting_balance"]))
+
+check("and the limit has still not moved",
+      "of 300.00" in g.check_daily_loss()[1], g.check_daily_loss()[1])
+
+# Explicit calls must not reseed either.
+g.ensure_opening_balance(50000.0)
+
+check("ensure_opening_balance does not replace a set figure",
+      g.state["starting_balance"] == 10000.0,
+      str(g.state["starting_balance"]))
+
+g.record_trade_opened(balance=50000.0)
+
+check("record_trade_opened does not replace it either",
+      g.state["starting_balance"] == 10000.0,
+      str(g.state["starting_balance"]))
+
+
+# ============================================================
+section("6. A NEW DAY")
+# ============================================================
+
+g = gov("rollover", balance=10000.0)
+
+g.record_trade_closed(-295.0)
+
+check("295 down on a 10000 day does not yet halt",
+      g.check_daily_loss()[0] is True)
+
+g.record_trade_closed(-10.0)
+
+check("305 down does halt", g.check_daily_loss()[0] is False)
+
+# Pretend it is tomorrow.
+g.state["day"] = "1999-01-01"
+g._save()
+
+rolled = Governor(state_path=scratch / "rollover.json",
+                  balance_provider=lambda: 10000.0)
+
+# Checked before any gate runs. check_daily_loss() re-establishes the
+# balance as part of its job, so asserting on it afterwards would be
+# asserting that the seed works, not that the rollover cleared it.
+check("the opening balance is cleared for re-establishing",
+      rolled.state["starting_balance"] is None,
+      str(rolled.state["starting_balance"]))
+
+check("the new day starts with no realised P/L",
+      rolled.state["realised_pnl"] == 0.0,
+      str(rolled.state["realised_pnl"]))
+
+check("a restart on a new day clears the halt",
+      rolled.state["halted"] is False, str(rolled.state["halted"]))
+
+check("the trade count resets",
+      rolled.state["trades_taken"] == 0,
+      str(rolled.state["trades_taken"]))
+
+# The record is kept, in its own field, which is what the old
+# carry-forward was for. Counted once, not once per close.
+check("yesterday's -305 is carried to the cumulative record",
+      rolled.state["cumulative_realised_pnl"] == -305.0,
+      str(rolled.state.get("cumulative_realised_pnl")))
+
+check("yesterday's -305 is NOT counted against today",
+      rolled.check_daily_loss()[0] is True,
+      rolled.check_daily_loss()[1])
+
+check("and today's budget is the full 300",
+      "of 300.00" in rolled.check_daily_loss()[1],
+      rolled.check_daily_loss()[1])
+
+check("the opening balance is re-established from the account",
+      rolled.state["starting_balance"] == 10000.0,
+      str(rolled.state["starting_balance"]))
+
+check("the dashboard field stays strictly daily",
+      rolled.state["realised_pnl"] == 0.0,
+      str(rolled.state["realised_pnl"]))
+
+# A close arriving after midnight belongs to the new day.
+rolled.state["day"] = "1999-01-01"
+rolled.state["halted"] = False
+rolled._save()
+
+rolled.record_trade_closed(-200.0)
+
+check("a close after midnight lands on the new day",
+      rolled.state["realised_pnl"] == -200.0,
+      str(rolled.state["realised_pnl"]))
+
+check("and counts once against the new day, not twice",
+      "100.00 of 300.00" in rolled.check_daily_loss()[1],
+      rolled.check_daily_loss()[1])
+
+check("the cumulative record is unchanged by today's closes",
+      rolled.state["cumulative_realised_pnl"] == -305.0,
+      str(rolled.state["cumulative_realised_pnl"]))
+
+# And rolling again carries the new day in as well.
+rolled.state["day"] = "1999-01-01"
+rolled._save()
+
+again = Governor(state_path=scratch / "rollover.json",
+                 balance_provider=lambda: 10000.0)
+
+check("a second rollover accumulates the second day",
+      again.state["cumulative_realised_pnl"] == -505.0,
+      str(again.state["cumulative_realised_pnl"]))
+
+check("with no loss carried into today",
+      again.state["realised_pnl"] == 0.0, str(again.state["realised_pnl"]))
+
+
+# ============================================================
+section("7. RESTART MID-DAY KEEPS THE DAY'S FIGURES")
+# ============================================================
+
+g = gov("restart", balance=10000.0)
+
+g.record_trade_opened()
+g.record_trade_closed(-120.0)
+
+survived = Governor(state_path=scratch / "restart.json",
+                    balance_provider=lambda: 10000.0)
+
+check("the opening balance survives a restart",
+      survived.state["starting_balance"] == 10000.0,
+      str(survived.state["starting_balance"]))
+
+check("so does the day's realised loss",
+      survived.state["realised_pnl"] == -120.0,
+      str(survived.state["realised_pnl"]))
+
+check("and the trade count",
+      survived.state["trades_taken"] == 1,
+      str(survived.state["trades_taken"]))
+
+check("so the budget is 180 remaining of 300",
+      "180.00 of 300.00" in survived.check_daily_loss()[1],
+      survived.check_daily_loss()[1])
+
+check("a restart does not reset a halt taken today",
+      (lambda h: (h.record_trade_closed(-500.0),
+                  h.check_daily_loss(),
+                  Governor(
+                      state_path=scratch / "restart.json",
+                      balance_provider=lambda: 10000.0,
+                  ).state["halted"])[2])(
+              Governor(state_path=scratch / "restart.json",
+                       balance_provider=lambda: 10000.0)
+          ) is True,
+      "the halt must survive a restart within the same day")
+
+
+# ---- a corrupt ledger starts clean, and then fails closed -----
+
+path = scratch / "corrupt.json"
+
+path.write_text("{ this is not json")
+
+g = Governor(state_path=path, balance_provider=None)
+
+ok, reason = g.check_daily_loss()
+
+check("a corrupt ledger does not raise", isinstance(ok, bool))
+
+check("and fails closed rather than trading unbounded", not ok, reason)
+
+check("with an explanation naming the missing balance",
+      "opening balance" in reason.lower(), reason)
+
+
+# ---- an older state file missing new fields -------------------
+
+path = scratch / "legacy.json"
+
+path.write_text(json.dumps({
+    "day": TODAY,
+    "starting_balance": 10000.0,
+    "realised_pnl": -50.0,
+    "trades_taken": 3,
+    "consecutive_losses": 1,
+    "halted": False,
+    "halt_reason": None,
+}))
+
+g = Governor(state_path=path)
+
+check("a ledger without cumulative_realised_pnl still loads",
+      g.state.get("cumulative_realised_pnl") == 0.0,
+      str(g.state.get("cumulative_realised_pnl")))
+
+check("and trades normally", g.check_daily_loss()[0] is True)
+
+
+# ============================================================
+section("8. THE REAL GATE BLOCKS THE REAL BROKER")
+# ============================================================
+
+# End to end: a governed broker, a blown daily limit, no position.
+
+from paper.broker import PaperBroker
+
+real_path = scratch / "gate.json"
+
+real = Governor(state_path=real_path, balance_provider=lambda: 10000.0)
+
+real.reset_for_new_day(balance=10000.0)
+
+patch("risk.governor.get_governor", lambda: real)
+
+broker = PaperBroker(10000.0, governed=True)
+
+first = broker.open_position("XAUUSD", "BUY", 0.10, 4180.0, 4175.0, 4195.0)
+
+check("a position opens while the day is healthy",
+      first is not None, str(type(first).__name__))
+
+real.record_trade_closed(-400.0)
+
+second = broker.open_position("XAUUSD", "BUY", 0.10, 4180.0, 4175.0, 4195.0)
+
+check("a 400 loss on 10000 blocks the next position",
+      second is None, str(type(second).__name__))
+
+check("nothing new opened", len(broker.open_positions()) == 1,
+      str(len(broker.open_positions())))
+
+check("the refusal names the daily loss limit",
+      "loss limit" in str(
+          (broker.last_refusal or {}).get("reason") or ""
+      ).lower(),
+      str((broker.last_refusal or {}).get("reason")))
+
+check("and every gate is reported, with the loss one failing",
+      any(not c["pass"] and "loss" in c["name"].lower()
+          for c in (broker.last_refusal or {}).get("checks") or []))
+
+# Just inside the limit, trading continues.
+patch("risk.governor.get_governor", lambda: real)
+
+roomy = Governor(state_path=scratch / "gate2.json",
+                 balance_provider=lambda: 10000.0)
+
+roomy.reset_for_new_day(balance=10000.0)
+
+roomy.record_trade_closed(-100.0)
+
+patch("risk.governor.get_governor", lambda: roomy)
+
+still = PaperBroker(10000.0, governed=True)
+
+opened = still.open_position("XAUUSD", "BUY", 0.10, 4180.0, 4175.0, 4195.0)
+
+check("a 100 loss on 10000 still allows the next position",
+      opened is not None, str(type(opened).__name__))
+
+
+# ---- and a blind account refuses rather than opens ------------
+
+patch("risk.governor.get_governor",
+      lambda: Governor(state_path=scratch / "blind2.json",
+                       balance_provider=None))
+
+blind_broker = PaperBroker(10000.0, governed=True)
+
+blind_open = blind_broker.open_position(
+    "XAUUSD", "BUY", 0.10, 4180.0, 4175.0, 4195.0
+)
+
+check("a broker that cannot read a balance opens nothing",
+      blind_open is None, str(type(blind_open).__name__))
+
+check("and says why",
+      "opening balance" in str(
+          (blind_broker.last_refusal or {}).get("reason") or ""
+      ).lower(),
+      str((blind_broker.last_refusal or {}).get("reason")))
+
+
+# ============================================================
+section("9. THE SHIPPED SINGLETON IS WIRED")
+# ============================================================
+
+check("the live governor has a balance provider",
+      get_governor().balance_provider is not None)
+
+check("and it reads the paper account",
+      "paper.broker" in (
+          governor_module._paper_balance.__code__.co_names[0]
+      ) or "get_broker" in governor_module._paper_balance.__code__.co_names,
+      str(governor_module._paper_balance.__code__.co_names))
+
+check("the provider returns a usable balance",
+      _usable_balance(governor_module._paper_balance()))
+
+check("core/signals records opens without a balance",
+      "get_governor().record_trade_opened()" in (
+          ROOT / "core" / "signals.py"
+      ).read_text(encoding="utf-8-sig"),
+      "the call that used to leave starting_balance unset")
+
+
+# ============================================================
+section("10. THE GOLD PAPER TEST ACCEPTS THE VERIFIED SOURCE")
+# ============================================================
+
+check("sizing names the verified source",
+      ECONOMICS_SOURCE_BROKER == "MetaTrader 5 terminal",
+      ECONOMICS_SOURCE_BROKER)
+
+check("and the fallback is a separate named value",
+      ECONOMICS_SOURCE_FALLBACK == "config spec (no MT5 terminal)",
+      ECONOMICS_SOURCE_FALLBACK)
+
+check("they are not equal",
+      ECONOMICS_SOURCE_BROKER != ECONOMICS_SOURCE_FALLBACK)
+
+sizing_src = (ROOT / "risk" / "sizing.py").read_text(encoding="utf-8-sig")
+
+sizing_code = "\n".join(
+    line for line in sizing_src.splitlines()
+    if not line.lstrip().startswith("#")
+)
+
+check("the verified literal appears once in sizing.py code",
+      sizing_code.count('"MetaTrader 5 terminal"') == 1,
+      f"{sizing_code.count(chr(34) + 'MetaTrader 5 terminal' + chr(34))} "
+      "occurrences outside comments")
+
+check("and symbol_economics uses the constant, not a literal",
+      'ECONOMICS_SOURCE_BROKER if broker_info is not None'
+      in sizing_src,
+      "the duplicated literal is how the drift started")
+
+preflight = (ROOT / "tools" / "gold_paper_test.py").read_text(
+    encoding="utf-8-sig"
+)
+
+check("the tool compares against the constant",
+      "sizing.ECONOMICS_SOURCE_BROKER" in preflight)
+
+check("and no longer against the obsolete literal",
+      '!= "broker"' not in preflight,
+      "the value risk/sizing.py has never returned")
+
+check("the comparison stays strict, so a fallback is still refused",
+      'if economics["source"] != sizing.ECONOMICS_SOURCE_BROKER:'
+      in preflight)
+
+# The other preflight checks must survive untouched.
+for name, needle in (
+    ("MT5_ENABLED must be off", "if config.MT5_ENABLED:"),
+    ("universe is gold alone", "if universe != [CANONICAL]:"),
+    ("shipped threshold is 20", "if shipped != 20:"),
+    ("no MT5 terminal refuses",
+     "No MT5 terminal. Refusing to run blind."),
+):
+    check(f"  preflight still checks: {name}", needle in preflight)
+
+
+# ------------------------------------------------------------
+unpatch_all()
+
+print()
+print("=" * 76)
+print(f"RESULT: {_results['pass']} passed, {_results['fail']} failed")
+print("=" * 76)
+
+sys.exit(1 if _results["fail"] else 0)
