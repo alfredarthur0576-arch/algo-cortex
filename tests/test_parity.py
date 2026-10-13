@@ -1,4 +1,4 @@
-"""
+﻿"""
 BACKTEST / PRODUCTION SIGNAL PARITY TESTS
 ==========================================
 
@@ -32,6 +32,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
+# Imported at the top rather than beside its first use: the AST walk in
+# section 8 reads evaluate_signal's source and runs before the local
+# import that used to sit near it.
+from core import decision as decision_module
 
 _results = {"pass": 0, "fail": 0}
 
@@ -489,7 +494,7 @@ section("8. EVERY GATE IS REACHABLE")
 # contriving a market, so those are verified structurally and that
 # limit is stated rather than papered over.
 
-decision_source = inspect.getsource(parity.decide)
+decision_source = inspect.getsource(decision_module.evaluate_signal)
 
 decision_tree = ast.parse(decision_source)
 
@@ -664,7 +669,6 @@ section("9. NO PRODUCTION GATE IS SILENTLY DROPPED")
 # measured and what is traded.
 
 from core import signals as signals_module
-from core import decision as decision_module
 
 import re
 
