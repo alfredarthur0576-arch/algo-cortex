@@ -477,8 +477,13 @@ check("raising the threshold above the score refuses it",
       str(just_under["reasons"]))
 
 check("lowering it does not produce a threshold refusal",
-      not any("below the" in r for r in just_over["reasons"]),
+      not any("below the" in r and "floor of" not in r
+              for r in just_over["reasons"]),
       str(just_over["reasons"]))
+
+check("and lowering the score threshold never refuses on SCORE_GATE",
+      just_over["blocking_rule"] != "SCORE_GATE",
+      str(just_over["blocking_rule"]))
 
 
 # ============================================================

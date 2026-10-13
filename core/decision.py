@@ -75,8 +75,41 @@ import os
 
 import config
 
+from core import confidence as confidence_module
 from core import gate_policy
 from core import regime_gate
+
+
+# ============================================================
+# ENTRY THRESHOLDS
+# ============================================================
+#
+# Two numbers, and the difference between them is the whole point.
+#
+# QUALITY_FLOOR is what "lower the threshold from 7/9 to 4/9" means.
+# It was TREND_MINIMUM = 7 in core/quality_checklist.py, and a market
+# on 6 was refused for scoring 6. The floor now admits weaker setups
+# to be CONSIDERED.
+#
+# CONFIDENCE_BAR is what stops that from becoming an automatic entry.
+# A setup at the floor still has to clear the bar, and the bar is set
+# by how much independent evidence agrees - structure, key level,
+# confirmation, higher timeframes, session, volatility, reward-to-
+# risk. Scoring exactly the floor on one strong line while everything
+# else is absent does not reach it.
+#
+# These are STRATEGY numbers and they sit in the STRATEGY column of
+# core/gate_policy.py. No safety constant is defined here, and nothing
+# here can influence a stop, a lot size, a daily limit, a quote check
+# or a broker permission.
+
+QUALITY_FLOOR = 4
+
+# Set so that a market must have real independent agreement to enter,
+# not merely enough lines ticked. Measured, not guessed: see
+# reports/CONFIDENCE_SCAN.txt for the distribution this threshold
+# sits in.
+CONFIDENCE_BAR = 55.0
 from core import quality_checklist
 from core import session_gate
 from core import session as session_filters
@@ -336,6 +369,10 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
         "quality_score": None,
         "quality_maximum": None,
         "quality": None,
+        # The weighted assessment behind gate 10. Carried on every
+        # verdict, refusal or not, so a decision can be read after the
+        # fact without re-deriving it.
+        "confidence": None,
         "timeframe_grade": None,
         "atr": ((setup.get("indicators") or {}).get("atr") or {}).get(
             "value"),
@@ -398,6 +435,15 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
             "score": verdict.get("score"),
             "quality_score": verdict.get("quality_score"),
             "quality_maximum": verdict.get("quality_maximum"),
+            "_conf": verdict.get("confidence"),
+            "confidence_score": (verdict.get("confidence") or {}).get("score"),
+            "confidence_band": (verdict.get("confidence") or {}).get("band"),
+            "confidence_missing": (verdict.get("confidence") or {}).get(
+                "missing"),
+            "confidence_reasoning": (verdict.get("confidence") or {}).get(
+                "reasoning"),
+            "quality_floor": QUALITY_FLOOR,
+            "confidence_bar": CONFIDENCE_BAR,
             "data_source": data_source,
         })
         return verdict
@@ -708,14 +754,71 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
     if not regime["pass"]:
         return refuse("REGIME_GATE", regime["check"]["reason"])
 
-    # ---- 10. QUALITY_CHECKLIST ---------------------------------
-    if not _quality["pass"]:
+    # ---- 10. QUALITY_CHECKLIST + CONFIDENCE --------------------
+    #
+    # Was a bare threshold: score 6 of 9 was refused because 7 was a
+    # number on a line, not because 6 was disqualifying. The live bot
+    # sat on WAIT for hours on "scored 6 of 9, needs 7" while every
+    # safety check passed.
+    #
+    # Now two tests, both of which must pass:
+    #
+    #   FLOOR  - the checklist must clear QUALITY_FLOOR. This is the
+    #            "lower 7/9 to 4/9" change. It is a floor, not a pass:
+    #            a market on exactly the floor is still only a
+    #            candidate.
+    #   BAR    - the weighted confidence must clear CONFIDENCE_BAR.
+    #            This is what stops 4/9 being an automatic entry. A
+    #            setup that scrapes the floor on one line while the
+    #            structure is against it and there is no key level and
+    #            no confirmation candle cannot clear the bar.
+    #
+    # Both are STRATEGY. Nothing about stops, sizing, the daily limit,
+    # quote integrity or broker permission is touched here - those
+    # gates refuse independently and earlier.
+    quality_score = _quality["quality"]["score"]
+    quality_max = _quality["quality"]["maximum"]
+
+    confidence = confidence_module.assess(
+        analysis, direction,
+        quality=_quality["quality"],
+        reward_risk=plan.get("risk_reward"),
+        mid=mid,
+    )
+    verdict["confidence"] = confidence
+
+    below_floor = quality_score < QUALITY_FLOOR
+    below_bar = confidence["score"] < CONFIDENCE_BAR
+
+    if below_floor or below_bar:
+        if below_floor and below_bar:
+            reason = (
+                "Quality checklist scored %d of %d, below the floor of "
+                "%d, and confidence is %.0f against a bar of %.0f. %s"
+                % (quality_score, quality_max, QUALITY_FLOOR,
+                   confidence["score"], CONFIDENCE_BAR,
+                   confidence["reasoning"])
+            )
+        elif below_floor:
+            reason = (
+                "Quality checklist scored %d of %d, below the floor of "
+                "%d. %s"
+                % (quality_score, quality_max, QUALITY_FLOOR,
+                   confidence["reasoning"])
+            )
+        else:
+            reason = (
+                "Quality checklist scored %d of %d, above the floor of "
+                "%d, but confidence is %.0f against a bar of %.0f. %s"
+                % (quality_score, quality_max, QUALITY_FLOOR,
+                   confidence["score"], CONFIDENCE_BAR,
+                   confidence["reasoning"])
+            )
+
         verdict["reasons"].append(
-            "Quality checklist scored %d of %d, needs %d."
-            % (_quality["quality"]["score"], _quality["quality"]["maximum"],
-               _quality["quality"]["minimum"])
+            "Quality checklist scored %d of %d." % (quality_score, quality_max)
         )
-        return refuse("QUALITY_CHECKLIST", _quality["check"]["reason"])
+        return refuse("QUALITY_CHECKLIST", reason)
 
     # ---- 11. SAME_DIRECTION_MAX_OPEN ---------------------------
     #

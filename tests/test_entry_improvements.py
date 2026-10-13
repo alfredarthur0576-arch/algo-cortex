@@ -766,9 +766,33 @@ def _drive_to(target):
         scores = {"score": 8, "maximum": 9, "minimum": 7,
                   "lines": {}, "ranging": False, "reason": "passed"}
 
+        # The decision layer now also weighs confidence, which reads
+        # these same lines. A fixture with no lines at all clears the
+        # old threshold and fails the bar, so the "reaches ENTER"
+        # tests have to supply the evidence they are asserting about.
+        scores["lines"] = {
+            "at_key_level": {"earned": True, "points": 2,
+                             "detail": "at support"},
+            "confirmation_candle": {"earned": True, "points": 1,
+                                    "detail": "pin bar"},
+            "h4_confirms": {"earned": True, "points": 1,
+                            "detail": "H4 agrees"},
+            "d1_trend": {"earned": True, "points": 1, "detail": "D1 agrees"},
+            "session_overlap": {"earned": True, "points": 1,
+                                "detail": "overlap"},
+            "no_news_60m": {"earned": True, "points": 1, "detail": "clear"},
+        }
+
         if target_name != "QUALITY_CHECKLIST":
             return {"pass": True, "check": {"reason": "passed"},
                     "quality": scores}
+
+        # To be refused AT the quality gate it has to actually miss it.
+        # The gate now tests the checklist score against QUALITY_FLOOR
+        # and confidence against CONFIDENCE_BAR, so a fixture that only
+        # sets `pass` to False sails straight through both and enters.
+        scores = dict(scores, score=2)
+        scores["lines"] = {}
 
         return {
             "pass": False,
