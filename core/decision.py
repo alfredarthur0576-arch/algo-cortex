@@ -477,7 +477,7 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
 
     # ---- 9. REGIME_GATE ----------------------------------------
     regime = regime_gate.check(analysis, direction, mid=mid)
-    verdict["regime"] = regime["regime"].get("regime")
+    verdict["regime"] = regime["regime"]
 
     if not regime["pass"]:
         return refuse("REGIME_GATE", regime["check"]["reason"])
