@@ -74,6 +74,33 @@ SAFETY_SUBCHECKS = ("Spread", "Market open", "Economic calendar")
 SAFETY = "SAFETY"
 STRATEGY = "STRATEGY"
 
+# Display aliases, and ONLY these.
+#
+# The live API was observed returning blocking_rule "QUALITY_SCORE",
+# a name that appears nowhere in the source and in no commit. The
+# decision layer refuses with QUALITY_CHECKLIST. Whatever produced it,
+# the name was a UI label rather than a gate, which is how a strategy
+# gate ended up rendered as an unknown - and unknown fails closed to
+# SAFETY, so a quality refusal was being shown as a money-protection
+# refusal.
+#
+# Rather than add a fiction to the table, the alias is declared here as
+# an alias: it resolves to the same gate, carries the same class, and
+# can never be a gate of its own. If a name is not in this map it is
+# not a gate and is treated as unknown.
+GATE_ALIASES = {
+    "QUALITY_SCORE": "QUALITY_CHECKLIST",
+}
+
+
+def canonical(rule):
+    """Resolve a display alias to the gate it stands for. None if none."""
+    if not rule:
+        return None
+    name = str(rule).upper()
+    return GATE_ALIASES.get(name, name)
+
+
 GATE_CLASSES = {
     # ---- SAFETY -------------------------------------------------
     # Can the paper records be reconciled? If an ENTRY has no EXIT and
@@ -126,7 +153,8 @@ def classify(rule):
     """SAFETY or STRATEGY for a gate name. Never raises, never guesses low."""
     if not rule:
         return None
-    return GATE_CLASSES.get(str(rule).upper(), DEFAULT_CLASS)
+    name = canonical(rule)
+    return GATE_CLASSES.get(name, DEFAULT_CLASS)
 
 
 def is_safety(rule):

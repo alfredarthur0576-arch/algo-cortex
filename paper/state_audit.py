@@ -57,6 +57,23 @@ ALL_FINDINGS = (
     UNREADABLE, MISSING_RECORD,
 )
 
+# A session that has not written an event for this long is HISTORY.
+# Not running, not holding live exposure, and not something the current
+# engine's risk controls can see or act on.
+#
+# This is the distinction that stops an unresolved position from
+# blocking trading forever while still refusing to let real exposure
+# through unchecked. A position in a session dead for a day is a
+# historical fact to record and display. A position in the account the
+# engine is about to trade is current exposure, and that blocks.
+HISTORICAL_AFTER_SECONDS = 3600
+
+# Position states. Three, and they are not interchangeable.
+OPEN = "OPEN"                    # open now, in a live session
+CLOSED = "CLOSED"                # an ENTRY and an EXIT agree
+UNRESOLVED = "UNRESOLVED"        # an ENTRY with no EXIT, no owner
+HISTORICAL = "HISTORICAL"        # unresolved, in a session that is dead
+
 # How old a snapshot may be before it is treated as not describing the
 # present. Twelve hours: long enough that a quiet overnight does not
 # trip it, short enough that a two-day-old book is not trusted.
@@ -124,19 +141,81 @@ def _tickets(events):
     return entries, exits, duplicates, unreadable
 
 
+def _classify_positions(entries, exits, events, account_tickets, now):
+    """
+    Sort every position into OPEN, CLOSED, UNRESOLVED or HISTORICAL.
+
+    The three-way distinction the recovery needs:
+
+      OPEN       in the CURRENT account, and still listed as open.
+                 Real exposure. Must be visible to the risk controls.
+      CLOSED     an ENTRY and an EXIT both exist. Verified.
+      UNRESOLVED an ENTRY with no EXIT, in a session that is still
+                 live. Nobody owns it and the ceiling cannot see it.
+                 BLOCKS.
+      HISTORICAL an ENTRY with no EXIT, in a session that died. It is
+                 a fact about the past, not exposure. Recorded and
+                 displayed, and it does NOT block - but it is never
+                 converted into a win, a loss or a verified close.
+    """
+    # When did this session last say anything? An absent or ancient
+    # timestamp means the session is not running.
+    stamps = []
+    for event in events:
+        if event.get("__unreadable__"):
+            continue
+        raw = event.get("at")
+        if isinstance(raw, str):
+            try:
+                from datetime import datetime as _dt
+                stamps.append(
+                    _dt.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+                )
+            except Exception:
+                pass
+        elif isinstance(raw, (int, float)):
+            stamps.append(float(raw))
+
+    last_event = max(stamps) if stamps else None
+    session_alive = bool(
+        last_event and (now - last_event) <= HISTORICAL_AFTER_SECONDS
+    )
+
+    rows = []
+    for ticket in sorted(set(entries) | exits):
+        entry = entries.get(ticket) or {}
+        closed = ticket in exits
+
+        if closed:
+            state = CLOSED
+        elif session_alive or ticket in account_tickets:
+            state = UNRESOLVED
+        else:
+            state = HISTORICAL
+
+        rows.append({
+            "ticket": ticket,
+            "state": state,
+            "direction": entry.get("direction"),
+            "lots": entry.get("lots"),
+            "entry": entry.get("entry_price"),
+            "stop_loss": entry.get("stop_loss"),
+            "take_profit": entry.get("take_profit"),
+            "opened_at": entry.get("at"),
+            "exit_price": None if not closed else "recorded in the EXIT",
+            "profit": None,
+            "note": ("No exit exists and no process owns it. No exit "
+                     "price, profit or loss is asserted."
+                     if not closed else ""),
+        })
+
+    return rows, session_alive, last_event
+
+
 def audit(session_trades=None, session_snapshot=None, account=None,
           now=None):
     """
     Reconcile the records. Read-only. Returns a plain dict.
-
-    The five questions, and what each one means:
-
-    orphaned   an ENTRY with no EXIT and no owning process
-    missing    a snapshot claiming an open position the log has no
-               ENTRY for
-    duplicate  one ticket entered twice
-    stale      the snapshot predates the newest event
-    unreadable a record exists and will not parse
     """
     now = time.time() if now is None else now
     findings = []
@@ -156,24 +235,37 @@ def audit(session_trades=None, session_snapshot=None, account=None,
         findings.append(DUPLICATE_EVENT)
         detail["duplicate_tickets"] = duplicates
 
-    # An ENTRY with no EXIT. This is the orphan case, and it is the
-    # reason this module exists.
-    open_tickets = sorted(set(entries) - exits)
-    if open_tickets:
+    account_state, account_problem = _read_json(account)
+    account_open = []
+    account_tickets = set()
+    if isinstance(account_state, dict):
+        account_open = list(account_state.get("open_positions") or [])
+        account_tickets = {
+            p.get("ticket") for p in account_open if isinstance(p, dict)
+        }
+    elif account_problem == UNREADABLE:
+        findings.append(UNREADABLE)
+        detail["account_unreadable"] = True
+
+    positions, session_alive, last_event = _classify_positions(
+        entries, exits, events, account_tickets, now)
+
+    unresolved = [p for p in positions if p["state"] == UNRESOLVED]
+    historical = [p for p in positions if p["state"] == HISTORICAL]
+    current_open = [p for p in positions if p["state"] == OPEN]
+
+    detail["positions"] = positions
+    detail["unresolved"] = unresolved
+    detail["historical"] = historical
+    detail["session_alive"] = session_alive
+    detail["last_event"] = last_event
+    detail["account_open_count"] = len(account_open)
+
+    if unresolved:
         findings.append(ORPHANED_ENTRY)
-        detail["open_tickets"] = open_tickets
-        detail["open_positions"] = [
-            {
-                "ticket": t,
-                "direction": (entries[t] or {}).get("direction"),
-                "lots": (entries[t] or {}).get("lots"),
-                "entry": (entries[t] or {}).get("entry_price"),
-                "stop_loss": (entries[t] or {}).get("stop_loss"),
-                "take_profit": (entries[t] or {}).get("take_profit"),
-                "opened_at": (entries[t] or {}).get("at"),
-            }
-            for t in open_tickets
-        ]
+    if historical:
+        # Visible, recorded, NOT a finding that blocks.
+        detail["historical_count"] = len(historical)
 
     snapshot, snapshot_problem = _read_json(session_snapshot)
     account, account_problem = _read_json(account)
@@ -221,47 +313,105 @@ def audit(session_trades=None, session_snapshot=None, account=None,
 
     consistent = not findings
 
-    return {
-        "checked_at": now,
-        "consistent": consistent,
-        # The rule. Unknown blocks.
-        "may_trade": consistent,
-        "findings": sorted(set(findings)),
-        "open_tickets": open_tickets,
-        "detail": detail,
-        "summary": _summarise(findings, open_tickets, detail),
-    }
+    # ---- the rule -------------------------------------------------
+    #
+    # Two separate questions, and conflating them is what made this
+    # unusable: a dead session's leftover entry blocked the live
+    # engine forever, which trains you to ignore a hard block.
+    #
+    # CURRENT EXPOSURE must be establishable. If the account file
+    # cannot be read, or it holds a position the trade log does not
+    # explain, or the session that wrote the log is still live and owns
+    # an unclosed entry, then entries are blocked - because the daily
+    # loss ceiling, the position count and the lot cap are all
+    # computed from exactly this state.
+    #
+    # HISTORICAL residue does not block, provided the current account
+    # is verified. An entry in a session that died a day ago is a fact
+    # about the past. It stays on the books as UNRESOLVED, with no
+    # exit price and no profit, and it is displayed - but it is not
+    # exposure this engine is about to add to.
+    current_verified = True
+    reasons = []
 
-
-def _summarise(findings, open_tickets, detail):
-    if not findings:
-        return "Paper position state is consistent; new entries allowed."
-
-    parts = []
-    if open_tickets:
-        positions = detail.get("open_positions") or []
-        described = "; ".join(
-            "ticket %s %s %s lots at %s (stop %s, target %s)"
-            % (p.get("ticket"), p.get("direction"), p.get("lots"),
-               p.get("entry"), p.get("stop_loss"), p.get("take_profit"))
-            for p in positions
+    if account_problem == UNREADABLE or not isinstance(account_state, dict):
+        current_verified = False
+        reasons.append(
+            "the current paper account could not be read, so current "
+            "exposure cannot be established"
         )
-        parts.append(
-            "%d position(s) in the trade log have no EXIT and no owning "
-            "process: %s" % (len(open_tickets), described or "unknown")
+
+    if account_problem == MISSING_RECORD:
+        current_verified = False
+        reasons.append(
+            "the current paper account file is absent, so current "
+            "exposure cannot be established"
+        )
+
+    unaccounted = sorted(t for t in account_tickets
+                         if t not in set(entries) | exits)
+    if unaccounted:
+        current_verified = False
+        reasons.append(
+            "the current account holds ticket(s) %s that no record "
+            "explains" % unaccounted
+        )
+
+    if unresolved:
+        current_verified = False
+        reasons.append(
+            "%d position(s) have an ENTRY and no EXIT in a session that "
+            "is still live, so nobody owns them: %s"
+            % (len(unresolved),
+               ", ".join("ticket %s %s %s lots"
+                         % (p["ticket"], p["direction"], p["lots"])
+                         for p in unresolved))
         )
 
     for finding in findings:
-        if finding != ORPHANED_ENTRY:
-            parts.append(finding)
+        if finding in (DUPLICATE_EVENT, UNREADABLE, MISSING_EXIT):
+            current_verified = False
+            reasons.append(finding)
 
-    parts.append(
-        "The daily-loss ceiling, the open-position count and the lot cap "
-        "are all computed from state that may be wrong, so none of them "
-        "can be trusted while this is unresolved. New entries are "
-        "blocked until it is."
-    )
-    return " ".join(parts)
+    may_trade = current_verified
+
+    if may_trade and historical:
+        summary = (
+            "Current account verified: %d open, balance %s. %d "
+            "UNRESOLVED historical position(s) are recorded and visible "
+            "with no exit price, profit or loss asserted: %s"
+            % (len(account_open),
+               (account_state or {}).get("balance", "unknown"),
+               len(historical),
+               ", ".join("ticket %s %s %s lots opened %s"
+                         % (p["ticket"], p["direction"], p["lots"],
+                            p["opened_at"]) for p in historical))
+        )
+    elif may_trade:
+        summary = ("Current account verified: %d open position(s). No "
+                   "unresolved records." % len(account_open))
+    else:
+        summary = (
+            "New entries blocked. " + "; ".join(reasons) + ". The "
+            "daily-loss ceiling, the open-position count and the lot "
+            "cap are all computed from state that could not be "
+            "verified, so none of them can be trusted right now."
+        )
+
+    return {
+        "checked_at": now,
+        "consistent": consistent,
+        "may_trade": may_trade,
+        # Only the blocking findings. A historical entry is not one.
+        "findings": sorted(set(findings)),
+        "blocking": sorted(set(reasons)),
+        "open_tickets": [p["ticket"] for p in unresolved],
+        "historical_tickets": [p["ticket"] for p in historical],
+        "current_exposure_verified": current_verified,
+        "session_alive": session_alive,
+        "detail": detail,
+        "summary": summary,
+    }
 
 
 # ============================================================

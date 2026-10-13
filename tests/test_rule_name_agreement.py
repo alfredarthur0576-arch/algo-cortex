@@ -105,32 +105,40 @@ def test_every_refusal_name_is_a_known_gate():
 @test
 def test_quality_score_is_not_a_gate_name():
     """
-    The specific discrepancy, pinned.
+    QUALITY_SCORE is a DISPLAY ALIAS for QUALITY_CHECKLIST, not a gate.
 
-    If a future change makes QUALITY_SCORE a real second name for the
-    checklist gate, this fails and forces a decision: either it is
-    added to the table deliberately, or it is removed. It must not
-    drift in unnoticed.
+    The live API was observed emitting it. Treating it as an unknown
+    made gate_policy fail closed to SAFETY, so a strategy refusal was
+    rendered as a money-protection refusal. It now resolves to the
+    gate it stands for - and it is not, and must never become, a gate.
     """
     names = _refuse_names()
 
     check("names: decision.py never refuses with QUALITY_SCORE",
           "QUALITY_SCORE" not in names,
-          "it now does - add it to gate_policy deliberately if intended")
+          "it now does - a gate is not a display alias")
 
-    check("names: QUALITY_SCORE is not classified as a gate",
+    check("names: QUALITY_SCORE is NOT in the gate table",
           "QUALITY_SCORE" not in gp.GATE_CLASSES,
-          "if it is now a real gate it needs its own class, not the "
-          "fail-closed default")
+          "it is an alias, not a gate; giving it a class makes it one")
 
-    # And the two are genuinely different gates today.
-    check("names: the checklist gate is QUALITY_CHECKLIST",
-          "QUALITY_CHECKLIST" in names)
-    check("names: the checklist gate is STRATEGY",
-          gp.classify("QUALITY_CHECKLIST") == gp.STRATEGY)
-    check("names: an unknown name is NOT silently STRATEGY",
-          gp.classify("QUALITY_SCORE") == gp.SAFETY,
-          "the fail-closed default is the only safe one for an unknown")
+    check("names: the alias resolves to the checklist gate",
+          gp.canonical("QUALITY_SCORE") == "QUALITY_CHECKLIST",
+          str(gp.canonical("QUALITY_SCORE")))
+
+    check("names: the alias classifies as the gate it stands for",
+          gp.classify("QUALITY_SCORE") == gp.classify("QUALITY_CHECKLIST"),
+          "alias=%s real=%s" % (gp.classify("QUALITY_SCORE"),
+                                gp.classify("QUALITY_CHECKLIST")))
+
+    check("names: and that class is STRATEGY, not SAFETY",
+          gp.classify("QUALITY_SCORE") == gp.STRATEGY,
+          "an unknown name fails closed to SAFETY, which is how a "
+          "strategy gate was shown as a money protection")
+
+    check("names: a real name passes through unchanged",
+          gp.canonical("ENTRY_LOCATION") == "ENTRY_LOCATION")
+    check("names: None stays None", gp.canonical(None) is None)
 
 
 # ============================================================
@@ -229,6 +237,9 @@ def test_the_observed_live_value_has_no_origin_in_the_repository():
     """
     offenders = []
 
+    # The one legitimate home for the literal is the alias table in
+    # core/gate_policy.py, which exists precisely so the name is
+    # DECLARED rather than being emitted by something nobody can find.
     for folder in ("core", "paper", "risk", "data"):
         directory = os.path.join(ROOT, folder)
         if not os.path.isdir(directory):
@@ -244,8 +255,9 @@ def test_the_observed_live_value_has_no_origin_in_the_repository():
             if '"QUALITY_SCORE"' in text:
                 offenders.append("%s/%s" % (folder, name))
 
-    check("origin: no module defines the literal QUALITY_SCORE",
-          not offenders, "now present in: %s" % offenders)
+    check("origin: the literal appears ONLY in the declared alias table",
+          offenders in ([], ["core/gate_policy.py"]),
+          "now present in: %s" % offenders)
 
 
 # ============================================================

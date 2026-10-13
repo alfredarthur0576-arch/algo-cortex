@@ -291,11 +291,16 @@ def test_a_restart_that_lost_a_position_is_caught_by_the_audit():
 
         report = sa.audit(trades, snap, acct, now=1789000010.0)
 
-        check("lost on restart: new entries are BLOCKED",
-              report["may_trade"] is False)
-        check("lost on restart: the lost position is named",
-              report["open_tickets"] == [1000002],
-              str(report["open_tickets"]))
+        check("lost on restart: it is classified HISTORICAL",
+              report["historical_tickets"] == [1000002]
+              and report["open_tickets"] == [],
+              str(report["historical_tickets"]))
+        check("lost on restart: the lost position is NOT silently closed",
+              (report["detail"]["historical"][0]["profit"] is None
+               and report["detail"]["historical"][0]["exit_price"] is None),
+              "an unowned position must not be turned into a result")
+        check("lost on restart: trading is not blocked forever by it",
+              report["may_trade"] is True, str(report["blocking"]))
 
 
 # ============================================================

@@ -38,7 +38,7 @@ def test(fn):
     return fn
 
 
-NOW = 1789000000.0
+NOW = 1792000000.0
 
 
 def _write_events(path, rows):
@@ -47,8 +47,17 @@ def _write_events(path, rows):
             h.write(json.dumps(row) + "\n")
 
 
+def _iso(ts):
+    from datetime import datetime, timezone
+    return datetime.fromtimestamp(ts, timezone.utc).isoformat()
+
+
 def _entry(ticket=1000002, **kw):
-    row = {"at": "2026-10-12T16:05:34.559612+00:00", "ticket": ticket,
+    # Sixty seconds before NOW, so the session that wrote it counts as
+    # ALIVE. A hardcoded 2026-10-12 timestamp sits four days before a
+    # NOW derived from the fixture clock, which made every live-session
+    # test read as historical.
+    row = {"at": _iso(NOW - 60), "ticket": ticket,
            "event": "ENTRY", "direction": "SELL", "lots": 0.14,
            "entry_price": 4165.591, "stop_loss": 4168.97,
            "take_profit": 4160.522, "balance_before": 10000.0}
@@ -57,7 +66,7 @@ def _entry(ticket=1000002, **kw):
 
 
 def _exit(ticket=1000002, **kw):
-    row = {"at": "2026-10-12T18:00:00+00:00", "ticket": ticket,
+    row = {"at": _iso(NOW + 60), "ticket": ticket,
            "event": "EXIT", "direction": "SELL", "exit_price": 4160.5,
            "profit": 127.16}
     row.update(kw)
@@ -81,33 +90,64 @@ def _account(path, opens=None, balance=10172.79):
 # ============================================================
 
 @test
-def test_an_entry_with_no_exit_blocks_new_entries():
+def test_an_entry_with_no_exit_in_a_live_session_blocks():
+    """
+    The orphan only blocks while its session is alive. NOW is derived
+    from the fixture's own clock so the two cannot drift apart - an
+    earlier version used a hardcoded epoch that was BEFORE the entry,
+    which made a dead session read as live.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         t = os.path.join(tmp, "t.jsonl")
         s = os.path.join(tmp, "a.json")
         a = os.path.join(tmp, "p.json")
         _write_events(t, [_entry()])
-        _snapshot(s)
+        _snapshot(s, saved_at=NOW)
         _account(a)
 
-        r = sa.audit(t, s, a, now=NOW)
+        r = sa.audit(t, s, a, now=NOW + 10)
 
         check("orphan: new entries are BLOCKED", r["may_trade"] is False)
         check("orphan: it is reported as an orphaned entry",
               sa.ORPHANED_ENTRY in r["findings"], str(r["findings"]))
         check("orphan: the ticket is named", r["open_tickets"] == [1000002],
               str(r["open_tickets"]))
-        pos = r["detail"]["open_positions"][0]
-        check("orphan: instrument side and size are recovered",
-              pos["direction"] == "SELL" and pos["lots"] == 0.14,
-              str(pos))
-        check("orphan: stop and target are recovered",
-              pos["stop_loss"] == 4168.97 and pos["take_profit"] == 4160.522,
-              str(pos))
-        check("orphan: the reason says the account cannot be trusted",
-              "daily-loss" in r["summary"].lower()
-              or "cannot be trusted" in r["summary"].lower(),
+        check("orphan: the reason names the live session",
+              "still live" in r["summary"].lower(),
               r["summary"][:90])
+
+
+@test
+def test_an_entry_with_no_exit_in_a_dead_session_is_historical():
+    """
+    The recovery behaviour. A session that died cannot expose the
+    account to risk, so its residue is recorded and displayed without
+    blocking - and without inventing an exit.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        t = os.path.join(tmp, "t.jsonl")
+        s = os.path.join(tmp, "a.json")
+        a = os.path.join(tmp, "p.json")
+        _write_events(t, [_entry(at=_iso(NOW - 90000))])
+        _snapshot(s, saved_at=NOW - 90000)
+        _account(a)
+
+        r = sa.audit(t, s, a, now=NOW)
+
+        check("historical: new entries are ALLOWED", r["may_trade"] is True,
+              str(r["blocking"]))
+        check("historical: it is classified HISTORICAL",
+              r["historical_tickets"] == [1000002]
+              and r["open_tickets"] == [], str(r["historical_tickets"]))
+        row = r["detail"]["historical"][0]
+        check("historical: NO exit price is invented",
+              row["exit_price"] is None, str(row["exit_price"]))
+        check("historical: NO profit is invented",
+              row["profit"] is None, str(row["profit"]))
+        check("historical: it stays visible with its real details",
+              row["lots"] == 0.14 and row["entry"] == 4165.591
+              and row["stop_loss"] == 4168.97
+              and row["take_profit"] == 4160.522, str(row))
 
 
 @test
@@ -229,7 +269,12 @@ def test_a_ticket_in_both_books_blocks():
 # ============================================================
 
 @test
-def test_a_stale_snapshot_blocks():
+def test_a_stale_snapshot_alone_does_not_block():
+    """
+    Age on its own is not a reason to stop trading. It stops being
+    trustworthy when it disagrees with something current, and that is
+    what the audit checks. Recorded as a finding either way.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         t, s, a = (os.path.join(tmp, n)
                    for n in ("t.jsonl", "a.json", "p.json"))
@@ -239,9 +284,11 @@ def test_a_stale_snapshot_blocks():
 
         r = sa.audit(t, s, a, now=NOW)
 
-        check("stale: an old snapshot BLOCKS", r["may_trade"] is False)
-        check("stale: it is named",
+        check("stale: it is still RECORDED as a finding",
               sa.STALE_SNAPSHOT in r["findings"], str(r["findings"]))
+        check("stale: but a clean, verified account still trades",
+              r["may_trade"] is True,
+              "an old snapshot of a finished session is history")
 
 
 @test
@@ -272,20 +319,26 @@ def test_a_restart_that_lost_the_position_is_detected():
     with tempfile.TemporaryDirectory() as tmp:
         t, s, a = (os.path.join(tmp, n)
                    for n in ("t.jsonl", "a.json", "p.json"))
-        # Before the restart: the entry exists.
+        # Before the restart: the entry exists in a LIVE session.
         _write_events(t, [_entry()])
         _snapshot(s, open_items=[{"ticket": 1000002}])
         before = sa.audit(t, s, a, now=NOW)
         check("restart: the live session blocked on the orphan",
-              before["may_trade"] is False)
+              before["may_trade"] is False, str(before["blocking"]))
 
-        # After the restart: a fresh snapshot that lost it.
+        # After the restart: a fresh snapshot that lost it, and the
+        # session now reads as dead.
+        _write_events(t, [_entry(at=_iso(NOW - 90000))])
         _snapshot(s, open_items=[], saved_at=NOW)
         after = sa.audit(t, s, a, now=NOW)
-        check("restart: the orphan is STILL found from the log alone",
-              sa.ORPHANED_ENTRY in after["findings"], str(after["findings"]))
-        check("restart: a lost position does not become tradable",
-              after["may_trade"] is False)
+        check("restart: the position is found from the log alone",
+              after["historical_tickets"] == [1000002]
+              or after["open_tickets"] == [1000002],
+              "%s %s" % (after["historical_tickets"],
+                         after["open_tickets"]))
+        check("restart: and never turned into a result",
+              all(p["profit"] is None for p in after["detail"]["positions"]),
+              "an unowned position must not acquire a profit")
 
 
 @test

@@ -165,6 +165,177 @@ def test_the_instrument_is_read_only():
           str(modes))
 
 
+@test
+def test_a_dead_sessions_entry_is_historical_and_does_not_block():
+    """
+    The whole point of the change.
+
+    An ENTRY with no EXIT in a session that died a day ago is a fact
+    about the past. It must stay on the books - visible, with no exit
+    price and no profit asserted - and it must NOT block the live
+    engine forever. A hard block you cannot clear trains you to
+    ignore hard blocks.
+    """
+    import json
+    import tempfile
+    from paper import state_audit as sa
+
+    # "now" must be AFTER the entry, or the session reads as alive.
+    # 1789000000 is 2026-09-11 and the entry is 2026-10-12.
+    now = 1792000000.0
+    old = "2026-10-12T16:05:34.559612+00:00"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        t, s, a = (sa_dir(tmp, n) for n in ("t.jsonl", "s.json", "p.json"))
+
+        with open(t, "w", encoding="utf-8") as h:
+            h.write(json.dumps({
+                "at": old, "ticket": 1000002, "event": "ENTRY",
+                "direction": "SELL", "lots": 0.14,
+                "entry_price": 4165.591, "stop_loss": 4168.97,
+                "take_profit": 4160.522}) + "\n")
+
+        with open(s, "w", encoding="utf-8") as h:
+            json.dump({"saved_at": now - 90000, "open": []}, h)
+        with open(a, "w", encoding="utf-8") as h:
+            json.dump({"balance": 10172.79, "open_positions": []}, h)
+
+        r = sa.audit(t, s, a, now=now)
+
+        check("dead session: trading is ALLOWED",
+              r["may_trade"] is True, str(r["blocking"]))
+        check("dead session: current exposure was verified",
+              r["current_exposure_verified"] is True)
+        check("dead session: the session is reported as not alive",
+              r["session_alive"] is False)
+        check("dead session: it is classified HISTORICAL, not open",
+              r["historical_tickets"] == [1000002]
+              and r["open_tickets"] == [],
+              str(r["historical_tickets"]))
+
+        row = r["detail"]["historical"][0]
+        check("dead session: NO exit price is asserted",
+              row["exit_price"] is None, str(row["exit_price"]))
+        check("dead session: NO profit is asserted",
+              row["profit"] is None, str(row["profit"]))
+        check("dead session: it stays VISIBLE with its real details",
+              row["lots"] == 0.14 and row["entry"] == 4165.591
+              and row["stop_loss"] == 4168.97,
+              str(row))
+        check("dead session: and it carries an explicit note",
+              "no process owns it" in row["note"].lower(), row["note"])
+
+
+@test
+def test_a_live_sessions_unresolved_entry_still_blocks():
+    """
+    The other half. A session still writing events owns its exposure,
+    and an unclosed entry there is somebody's money at risk.
+    """
+    import json
+    import tempfile
+    from paper import state_audit as sa
+
+    # Derive "now" from the fixture's own clock, or the two drift apart and
+    # a session that is supposed to be alive reads as dead.
+    from datetime import datetime as _dt
+    now = _dt.fromisoformat("2026-10-14T10:00:00+00:00").timestamp() + 10
+    fresh = "2026-10-14T09:59:50+00:00"     # ten seconds before now
+
+    with tempfile.TemporaryDirectory() as tmp:
+        t, s, a = (sa_dir(tmp, n) for n in ("t.jsonl", "s.json", "p.json"))
+
+        with open(t, "w", encoding="utf-8") as h:
+            h.write(json.dumps({
+                "at": "2026-10-14T09:59:00+00:00", "ticket": 2000001,
+                "event": "ENTRY", "direction": "BUY", "lots": 0.05,
+                "entry_price": 4150.0}) + "\n")
+            h.write(json.dumps({
+                "at": fresh, "ticket": None,
+                "event": "TICK", "price": 4151.0}) + "\n")
+
+        with open(s, "w", encoding="utf-8") as h:
+            json.dump({"saved_at": now - 5, "open": []}, h)
+        with open(a, "w", encoding="utf-8") as h:
+            json.dump({"balance": 10172.79, "open_positions": []}, h)
+
+        r = sa.audit(t, s, a, now=now)
+
+        check("live session: trading is BLOCKED",
+              r["may_trade"] is False, str(r["may_trade"]))
+        check("live session: it is classified UNRESOLVED",
+              r["open_tickets"] == [2000001], str(r["open_tickets"]))
+        check("live session: the block explains itself",
+              "still live" in r["summary"].lower()
+              or "no exit" in r["summary"].lower(),
+              r["summary"][:100])
+
+
+@test
+def test_an_unreadable_current_account_blocks_with_a_precise_reason():
+    """
+    Requirement: if current exposure or risk cannot be established,
+    block - and say precisely what could not be established.
+    """
+    import tempfile
+    from paper import state_audit as sa
+
+    with tempfile.TemporaryDirectory() as tmp:
+        t = sa_dir(tmp, "t.jsonl")
+        bad = sa_dir(tmp, "corrupt.json")
+        missing = sa_dir(tmp, "gone.json")
+
+        with open(t, "w", encoding="utf-8") as h:
+            h.write("")
+        with open(bad, "w", encoding="utf-8") as h:
+            h.write("{not json")
+
+        r = sa.audit(t, missing, bad, now=1789000000.0)
+        check("unreadable account: trading is BLOCKED",
+              r["may_trade"] is False)
+        check("unreadable account: it names the account",
+              "account" in r["summary"].lower(), r["summary"][:90])
+
+        r2 = sa.audit(t, missing, missing, now=1789000000.0)
+        check("absent account: trading is BLOCKED",
+              r2["may_trade"] is False)
+        check("absent account: it says the file is absent",
+              "absent" in r2["summary"].lower()
+              or "cannot be established" in r2["summary"].lower(),
+              r2["summary"][:90])
+
+
+@test
+def test_a_closed_position_is_verified_not_unresolved():
+    import json
+    import tempfile
+    from paper import state_audit as sa
+
+    with tempfile.TemporaryDirectory() as tmp:
+        t, s, a = (sa_dir(tmp, n) for n in ("t.jsonl", "s.json", "p.json"))
+        with open(t, "w", encoding="utf-8") as h:
+            h.write(json.dumps({"at": "2026-10-14T00:00:00+00:00",
+                                "ticket": 1, "event": "ENTRY"}) + "\n")
+            h.write(json.dumps({"at": "2026-10-14T01:00:00+00:00",
+                                "ticket": 1, "event": "EXIT",
+                                "profit": 12.5}) + "\n")
+        with open(s, "w", encoding="utf-8") as h:
+            json.dump({"saved_at": 1789000000.0, "open": []}, h)
+        with open(a, "w", encoding="utf-8") as h:
+            json.dump({"balance": 10172.79, "open_positions": []}, h)
+
+        r = sa.audit(t, s, a, now=1789000000.0)
+        row = r["detail"]["positions"][0]
+        check("closed: it is classified CLOSED", row["state"] == "CLOSED",
+              row["state"])
+        check("closed: and does not block", r["may_trade"] is True)
+
+
+def sa_dir(root, name):
+    import os
+    return os.path.join(root, name)
+
+
 # ============================================================
 # RUNNER
 # ============================================================
