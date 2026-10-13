@@ -65,6 +65,76 @@ POINTS = {
 TREND_MINIMUM = 7
 RANGE_MINIMUM = 4
 
+# Lines a DEDICATED GATE already decides outright.
+#
+# The checklist was charging twice for one refusal. A setup sitting
+# 3 points away from support lost 2 points on at_key_level AND was
+# refused outright by ENTRY_LOCATION for the same fact; a session with
+# no overlap lost a point here AND was refused by SESSION_TIME; a
+# release inside the blackout lost a point here AND was refused by
+# SESSION_FILTER's calendar sub-check.
+#
+# That is 4 of 9 points - 44% of the bar - spent on conditions that
+# were never in doubt, which is why the gate refused markets it had no
+# remaining objection to. It is not a gate that is too strict; it is
+# two gates counting the same evidence.
+#
+# The lines are removed from the SCORE and the minimum is rescaled by
+# the same ratio, so the requirement stays at 7/9 of what is left to
+# judge rather than being lowered. Nothing is waived: the dedicated
+# gates still refuse, unchanged, and they refuse first.
+DUPLICATED_LINES = ("at_key_level", "session_overlap", "no_news_60m")
+
+
+def effective_scale(count_duplicate):
+    """
+    Rescale the bar when the duplicated lines are excluded.
+
+    The requirement is a RATIO, not a number. 7 of 9 is 78%. Remove the
+    4 points a dedicated gate already owns and the same 78% is 5 of
+    the 6 that remain. Holding 7 against a maximum of 6 would make the
+    gate impossible to pass, and holding 4 would be lowering the bar -
+    neither is what this does.
+    """
+    if not count_duplicate:
+        return TREND_MINIMUM, RANGE_MINIMUM
+
+    return (
+        int(round(TREND_MINIMUM * _SCALE_RATIO)),
+        int(round(RANGE_MINIMUM * _SCALE_RATIO)),
+    )
+
+
+_SCALE_RATIO = 1.0
+
+# OFF by default. The A/B harness flips it; nothing else does, so the
+# shipped behaviour is the original until the measurement says
+# otherwise.
+EXCLUDE_DUPLICATED = False
+
+
+def _rescale_ratio():
+    """The new maximum over the old one, so the bar keeps its ratio."""
+    old_max = sum(POINTS.values())
+    new_max = old_max - sum(POINTS[k] for k in DUPLICATED_LINES)
+    return float(new_max) / float(old_max)
+
+
+def apply_deduplication(enabled=True):
+    """
+    Exclude the lines a dedicated gate already owns, and rescale.
+
+    9 points become 6, and the bar keeps its 78%: 7/9 is 5/6. The
+    dedicated gates still refuse first and unchanged - this only stops
+    the checklist counting a refusal it did not make.
+    """
+    global EXCLUDE_DUPLICATED, _SCALE_RATIO
+
+    EXCLUDE_DUPLICATED = bool(enabled)
+    _SCALE_RATIO = _rescale_ratio()
+
+    return effective_scale(EXCLUDE_DUPLICATED)
+
 # Lines that only apply when the market is actually trending.
 TREND_ONLY = ("d1_trend", "h4_confirms")
 
@@ -339,10 +409,29 @@ def evaluate(analysis, direction, mid=None, when=None):
 
     # ---- total ------------------------------------------------
     applicable = {k: v for k, v in lines.items() if v["applies"]}
+
+    # Drop the lines a dedicated gate already decided, so the bar is
+    # not spent twice on one refusal. See DUPLICATED_LINES.
+    if EXCLUDE_DUPLICATED:
+        applicable = {
+            k: v for k, v in applicable.items() if k not in DUPLICATED_LINES
+        }
+
     maximum = sum(v["points"] for v in applicable.values())
     total = sum(v["points"] for v in applicable.values() if v["earned"])
 
-    minimum = RANGE_MINIMUM if ranging else TREND_MINIMUM
+    trend_min, range_min = effective_scale(EXCLUDE_DUPLICATED)
+    minimum = range_min if ranging else trend_min
+
+    # The bar can never exceed what is left to earn.
+    #
+    # In a RANGING market the two trend-only lines do not apply. With
+    # the duplicated lines excluded, the only line left standing is
+    # confirmation_candle, worth 1, against a range bar of 2 - which
+    # would refuse EVERY setup in a range, forever. That is the same
+    # failure this whole change exists to remove, introduced by it.
+    if minimum > maximum:
+        minimum = maximum
 
     missing = [k for k, v in applicable.items() if not v["earned"]]
 
