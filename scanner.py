@@ -1,0 +1,1285 @@
+"""
+Scanner
+=======
+
+The loop that ties everything together.
+
+One pass:
+  1. Analyse every enabled instrument
+  2. Ask Gemini for a second opinion on anything interesting
+  3. Log every signal, taken or not
+  4. Open paper positions if armed and every gate passes
+  5. Mark positions to market
+
+Runs in a daemon thread so the dashboard stays responsive.
+
+Why signals are logged before they are acted on
+-----------------------------------------------
+The old CSV log in the previous project was almost all WAIT with no
+explanation attached, which made it useless for working out whether
+the filters were too strict or the strategy had no edge. Here every
+signal is stored with its score, its patterns, and the specific
+reason it was or was not taken.
+"""
+
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+import config
+from analysis import analyse_instrument
+from ai import analyst as ai_analyst
+from core import signals as signal_engine
+from core import session as session_filters
+from core import ranking
+from paper import journal
+from risk.basket import get_manager as get_basket_manager
+from paper.autopilot import get_autopilot
+from paper.broker import get_broker
+from providers import resolver
+from storage.db import get_db
+
+
+# ============================================================
+# LATENCY RECORD
+# ============================================================
+
+# What the scanner knows about its own timing, per instrument.
+#
+# This exists because "the scan takes five minutes" is not a useful
+# thing to know on its own. What is useful is that one instrument
+# decided on a quote 344 ms old and another decided on one 43 seconds
+# old, and that the difference was not the market but the queue in
+# front of it.
+#
+# Each entry records the whole journey of one instrument through one
+# pass: the tick the broker published, when ALgO received it, how old
+# it was by then, when the analysis began, how long it ran, when the
+# decision was made, and the total latency from the broker's own
+# timestamp to that decision.
+
+_latency = {}
+_latency_lock = __import__("threading").Lock()
+
+
+def latency_report():
+    """Per-instrument latency for the most recent pass."""
+    with _latency_lock:
+        return dict(_latency)
+
+
+def latency_summary():
+    """
+    The headline numbers, for the status panel and for the audit.
+
+    max_data_age_ms is the one that matters for trading: the oldest
+    quote any decision in the pass was made on. If that climbs, a
+    decision is being taken on a market that has already moved.
+    """
+    with _latency_lock:
+        entries = list(_latency.values())
+
+    if not entries:
+        return {
+            "instruments": 0,
+            "max_data_age_ms": None,
+            "max_tick_to_decision_ms": None,
+            "median_total_ms": None,
+        }
+
+    def pick(key):
+        return sorted(
+            e[key] for e in entries if e.get(key) is not None
+        )
+
+    ages = pick("data_age_ms")
+    latencies = pick("tick_to_decision_ms")
+    totals = pick("total_ms")
+
+    return {
+        "instruments": len(entries),
+        "max_data_age_ms": ages[-1] if ages else None,
+        "max_tick_to_decision_ms": (
+            latencies[-1] if latencies else None
+        ),
+        "median_total_ms": totals[len(totals) // 2] if totals else None,
+    }
+
+
+# ============================================================
+# SHARED STATE, WARMED ONCE
+# ============================================================
+
+def _warm_shared_state():
+    """
+    Build the process-wide caches before the scan fans out.
+
+    The learned pattern weights and the runtime tuning table are
+    module-level and lazily built. Left alone, nine workers arriving
+    at an empty cache together all decide to build it, so the work
+    happens nine times at once on the same inputs - wasteful, and a
+    chance for two workers to disagree about a value mid-trade.
+
+    Building them once, here, before any worker starts, is cheaper
+    and removes the race entirely.
+    """
+    try:
+        from learning import patterns
+
+        patterns.weights(force=False)
+    except Exception:
+        pass
+
+    try:
+        from core import tuning
+
+        tuning.value_for("forex")
+    except Exception:
+        pass
+
+
+# ============================================================
+# CORRELATION / EXPOSURE PROTECTION
+# ============================================================
+
+# Track open positions by instrument group, so the bot does not fill
+# the account with highly correlated bets (e.g. EURUSD + EURJPY + EURGBP
+# all long at the same time).  The dashboard shows "open positions" and
+# "exposure" so a human can see and override if desired.
+#
+
+# Mapping: canonical -> group, from the instrument spec.
+INSTRUMENT_GROUP = {}
+for k, v in config.INSTRUMENTS.items():
+    INSTRUMENT_GROUP[k] = v.get("group", "other")
+
+
+def _group_exposure(group, canonical_candidate):
+    """
+    Return the number of currently open positions in *group*,
+    excluding *canonical_candidate* (so a new position in the same
+    group is counted only after it is opened).
+    """
+    count = 0
+    for pos in get_broker().open_positions():
+        if INSTRUMENT_GROUP.get(pos.canonical) == group:
+            count += 1
+    return count
+
+
+MAX_POSITIONS_PER_GROUP = 2   # at most 2 positions per group at once
+
+
+def may_open_with_exposure(canonical):
+    """
+    Return (allowed, reason).  allowed is False if opening a position
+    in the same group would exceed MAX_POSITIONS_PER_GROUP.
+
+    An instrument with no known group is refused rather than allowed
+    through. Nothing in the current call path can produce one — the
+    scanner iterates config.enabled_instruments() — so this branch is
+    unreachable today. It exists because the alternative failure is
+    silent: an unrecognised instrument would find no group, match no
+    open positions, and sail past a cap that is supposed to account
+    for every position the account holds. Refusing costs a trade that
+    was never going to happen anyway; allowing costs an unaccounted
+    position.
+    """
+    if not canonical:
+        return False, (
+            "Exposure protection: no instrument was supplied, so its "
+            "exposure cannot be counted."
+        )
+
+    group = INSTRUMENT_GROUP.get(canonical)
+
+    if not group:
+        return False, (
+            f"Exposure protection: {canonical} has no known group, so "
+            "its exposure cannot be counted against the limit."
+        )
+
+    existing = _group_exposure(group, canonical)
+
+    if existing >= MAX_POSITIONS_PER_GROUP:
+        return False, (
+            f"Exposure protection: group '{group}' already has "
+            f"{existing} open position(s); maximum is "
+            f"{MAX_POSITIONS_PER_GROUP}."
+        )
+
+    return True, None
+
+
+def _round_score(value):
+    """A score for display, without the float-accumulator tail."""
+    try:
+        return round(float(value), 1)
+    except (TypeError, ValueError):
+        return value
+
+
+class Scanner:
+    def __init__(self):
+        self.running = False
+        self.last_scan = None
+        self.last_error = None
+        self.scan_count = 0
+        self.duration = None
+        self.results = {}
+        self.thread = None
+        self._stop = False
+        self._decisions = {}
+
+        # In-flight AI reviews, and the ones that landed, so the
+        # dashboard can show an opinion as arriving rather than as
+        # being absent. Kept only as strong references to dead
+        # threads, pruned each pass; a review that never returns is
+        # worse than useless if it is also never forgotten.
+        self._ai_threads = []
+        self._ai_pending = {}
+
+        # Local model commentary. Separate thread list and separate
+        # pending map from the remote AI, so a slow local call cannot
+        # be mistaken for a slow remote one and neither can cancel or
+        # starve the other.
+        self._local_ai_threads = []
+        self._local_ai_pending = {}
+        self._local_ai_scan = 0
+
+        # The last basket take-profit verdict, for the dashboard.
+        self._basket = None
+
+        # Positions closed by a stop or target on the last pass.
+        self._exits = 0
+
+    # -------------------------------------------------------
+    # LIFECYCLE
+    # -------------------------------------------------------
+
+    # -------------------------------------------------------
+    # TWO-TIER LOOP STATE
+    # -------------------------------------------------------
+    #
+    # The heartbeat and the full pass are deliberately separate. The
+    # heartbeat is cheap and runs every SCAN_INTERVAL_SECONDS; the
+    # full pass pulls history and runs the multi-timeframe analysis,
+    # and runs only when the heartbeat sees movement or the
+    # SCAN_HEAVY_MIN_INTERVAL_SECONDS floor has passed.
+    #
+    # `_in_scan` is the overlap guard. The loop is sequential so it
+    # cannot re-enter itself, but the flag is set explicitly so the
+    # dashboard reports whether a pass is genuinely in progress rather
+    # than inferring it.
+    _in_scan = False
+    last_tick = None
+    missed_intervals = 0
+
+    # -------------------------------------------------------
+    # START / STOP
+    # -------------------------------------------------------
+
+    def start(self, interval=None):
+        """Start scanning in the background."""
+        import threading
+
+        if self.running:
+            return False, "The scanner is already running."
+
+        self.running = True
+        self._stop = False
+
+        if interval is None:
+            interval = config.SCAN_INTERVAL_SECONDS
+
+        self.thread = threading.Thread(
+            target=self._loop,
+            args=(interval,),
+            daemon=True,
+            name="algo-cortex-scanner",
+        )
+
+        self.thread.start()
+
+        return True, f"Scanner started, one pass every {interval}s."
+
+    def stop(self):
+        self._stop = True
+        self.running = False
+
+        return True, "Scanner stopping."
+
+    def _loop(self, interval):
+        # Resolve providers once before the first pass.
+        try:
+            resolver.resolve()
+        except Exception:
+            pass
+
+        time.sleep(1)
+
+        last_heavy = 0.0
+        last_tick_time = None
+        last_price = None
+        seen_ticks = 0
+        missed = 0
+
+        while not self._stop:
+            started = time.time()
+
+            try:
+                # ---- cheap: is anything actually happening? ----
+                # A single tick read. No history, no indicators, no
+                # pattern scan. This is what runs every `interval`
+                # seconds, and it has to stay that cheap or the change
+                # to 3s is a change that hammers the terminal.
+                moved, tick_price, tick_time = self._heartbeat(
+                    last_tick_time, last_price
+                )
+
+                seen_ticks += 1
+
+                if config.SCAN_TICK_LOG:
+                    self._log_tick(
+                        seen_ticks, tick_price, tick_time, moved,
+                        started,
+                    )
+
+                # ---- expensive: only if something moved ----------
+                due = (
+                    (started - last_heavy)
+                    >= config.SCAN_HEAVY_MIN_INTERVAL_SECONDS
+                )
+
+                if moved or due:
+                    # The overlap guard. The loop is sequential, so
+                    # this cannot be re-entered from within itself -
+                    # but the flag is what the dashboard reads to say
+                    # honestly whether a pass is in progress, and it
+                    # is set around the call rather than inferred.
+                    if self._in_scan:
+                        missed += 1
+                    else:
+                        self._in_scan = True
+                        try:
+                            self.scan_once()
+                            last_heavy = started
+                            missed = 0
+                        finally:
+                            self._in_scan = False
+
+                self.missed_intervals = missed
+
+            except Exception as error:
+                self.last_error = {
+                    "message": str(error),
+                    "trace": traceback.format_exc(),
+                    "time": time.time(),
+                }
+
+                # Reported to the dashboard as ERROR rather than left
+                # for someone to notice in a log. A switch reading ON
+                # while silently failing every pass is the worst state
+                # this system can be in.
+                try:
+                    get_autopilot().record_error(error)
+
+                except Exception:
+                    pass
+
+            # Sleep in slices so stop() is responsive, and so a 3s
+            # interval is not quantised to something coarser.
+            remaining = interval - (time.time() - started)
+
+            while remaining > 0 and not self._stop:
+                time.sleep(min(0.25, remaining))
+                remaining = interval - (time.time() - started)
+
+    # -------------------------------------------------------
+    # THE CHEAP HALF
+    # -------------------------------------------------------
+
+    def _heartbeat(self, last_tick_time, last_price):
+        """
+        One tick read. Did price move, or has a bar closed?
+
+        Returns (moved, price, tick_time). Reads one tick and nothing
+        else - no candles, no indicators, no patterns. That is what
+        makes a 3-second interval affordable; everything expensive is
+        behind the decision this returns.
+        """
+        import MetaTrader5 as mt5
+
+        # Gold is the instrument this system is pointed at, and the
+        # heartbeat is a single symbol read - watching all of them
+        # would be a scan by another name. config is the source of
+        # truth rather than a list held on the scanner, which has no
+        # instrument list of its own.
+        canonical = "XAUUSD"
+
+        symbol = self._symbol_for(canonical)
+
+        # symbol_info_tick, NOT copy_ticks_from(symbol, 0, 1).
+        #
+        # copy_ticks_from takes a START time, and 0 means "the
+        # beginning of history", so asking for one tick from there
+        # returns the OLDEST tick the broker still holds. Measured on
+        # live XAUUSDz it returned July 15th at 4053.048 while the
+        # market was at 4185.938 - a 132-point gap, and a heartbeat
+        # that would never see a move because the timestamp never
+        # changed.
+        tick = mt5.symbol_info_tick(symbol)
+
+        if tick is None:
+            return False, last_price, last_tick_time
+
+        # Ticks carry bid and ask, not a mid. Deriving it is also the
+        # honest comparison, since every downstream price in this
+        # system is a mid.
+        try:
+            price = (float(tick.bid) + float(tick.ask)) / 2.0
+            stamp = int(tick.time_msc // 1000)
+        except (AttributeError, TypeError, ValueError):
+            return False, last_price, last_tick_time
+
+        moved = False
+
+        if last_tick_time is None:
+            moved = True                      # first reading
+        elif stamp != last_tick_time:
+            # A new print. Whether that matters is a size question.
+            pip = (
+                (config.INSTRUMENTS.get(canonical) or {}).get("pip")
+                or 0.0001
+            )
+            threshold = config.SCAN_TICK_MOVE_PIPS * pip
+
+            if last_price is None or abs(price - last_price) >= threshold:
+                moved = True
+
+        return moved, price, stamp
+
+    def _heartbeat_ok(self):
+        """Last heartbeat succeeded. Read by the dashboard."""
+        return bool(self.last_tick and self.last_tick.get("px"))
+
+    def _symbol_for(self, canonical):
+        try:
+            provider = resolver.get_provider_for(canonical)
+            if provider and hasattr(provider, "broker_symbol"):
+                return provider.broker_symbol(canonical)
+        except Exception:
+            pass
+
+        return canonical
+
+    def _log_tick(self, index, price, stamp, moved, at):
+        """One line per heartbeat, so the cadence is verifiable."""
+        line = {
+            "t": round(at, 3),
+            "i": index,
+            "px": price,
+            "tick": stamp,
+            "moved": bool(moved),
+        }
+
+        try:
+            from tools import scan_log
+            scan_log.write(line)
+        except Exception:
+            pass
+
+        self.last_tick = line
+
+    # -------------------------------------------------------
+    # ONE INSTRUMENT, IN FULL
+    # -------------------------------------------------------
+
+    def _analyse_one(self, canonical, resolution):
+        """
+        Everything one instrument needs, from quote to decision.
+
+        Runs inside a worker thread, so it touches only its own
+        instruments' data and its own return value. It writes
+        nothing shared, opens nothing, and mutates no position.
+
+        The quote is read here, at the moment this instrument's
+        decision is being made, rather than fetched up front for all
+        nine and handed out later. That is the whole point of the
+        redesign: in a serial scan the last instrument decided on a
+        quote the first instrument had already made stale, and the
+        only way to avoid that was to either cache (wrong price) or
+        go slow. Reading inside the worker means every decision is
+        made on data that is current for that decision.
+
+        The timestamp the broker published is captured before the
+        read and again after the decision, so the record shows the
+        age of the data the decision was actually made on.
+        """
+        entry = {
+            "canonical": canonical,
+            "symbol": None,
+            "tick_msc": None,
+            "quote_received": None,
+            "data_age_ms": None,
+            "analysis_start": None,
+            "analysis_ms": None,
+            "decision_at": None,
+            "total_ms": None,
+            "tick_to_decision_ms": None,
+            "error": None,
+        }
+
+        started = time.time()
+
+        try:
+            # The quote this decision will act on, read now.
+            provider = resolver.get_provider_for(canonical)
+
+            quote = provider.quote(canonical) if provider else None
+
+            received = time.time()
+
+            entry["symbol"] = (quote or {}).get("symbol") or canonical
+            entry["quote_received"] = received
+
+            tick_msc = (quote or {}).get("time_msc") or 0
+
+            if tick_msc:
+                entry["tick_msc"] = tick_msc
+                entry["data_age_ms"] = (
+                    received - tick_msc / 1000.0
+                ) * 1000.0
+
+            # The analysis, which fetches its own candles for every
+            # timeframe it needs, straight from the terminal.
+            entry["analysis_start"] = time.time()
+
+            stage = time.time()
+
+            analysis = analyse_instrument(canonical, resolution)
+
+            entry["analysis_ms"] = (time.time() - stage) * 1000.0
+
+            if analysis.get("error"):
+                entry["error"] = analysis["error"]
+                entry["decision_at"] = time.time()
+
+                return entry, {"error": analysis["error"]}
+
+            signal = signal_engine.build_signal_plan(analysis)
+
+            analysis["signal"] = signal
+
+            decided = time.time()
+
+            entry["decision_at"] = decided
+
+            if tick_msc:
+                entry["tick_to_decision_ms"] = (
+                    decided - tick_msc / 1000.0
+                ) * 1000.0
+
+            return entry, {"analysis": analysis, "signal": signal}
+
+        except Exception as error:
+            entry["error"] = f"{type(error).__name__}: {error}"
+            entry["decision_at"] = time.time()
+
+            return entry, {
+                "error": entry["error"],
+                "traceback": traceback.format_exc(),
+            }
+
+        finally:
+            entry["total_ms"] = (time.time() - started) * 1000.0
+
+    # -------------------------------------------------------
+    # THE PARALLEL PHASE
+    # -------------------------------------------------------
+
+    def _analyse_all(self, resolution, universe):
+        """
+        Analyse every instrument at once, and record the timing.
+
+        The wall clock of this phase is bounded by the slowest single
+        instrument rather than by their sum, which is the entire
+        reason the scan got faster.
+        """
+        _warm_shared_state()
+
+        collected = {}
+
+        with _latency_lock:
+            _latency.clear()
+
+        workers = max(1, min(config.MAX_SCAN_WORKERS, len(universe)))
+
+        if workers == 1 or len(universe) <= 1:
+            # A single instrument has nothing to overlap with, and a
+            # pool would only add a thread.
+            for canonical in universe:
+                if self._stop:
+                    break
+
+                entry, payload = self._analyse_one(
+                    canonical, resolution
+                )
+
+                collected[canonical] = payload
+
+                with _latency_lock:
+                    _latency[canonical] = entry
+
+            return collected
+
+        with ThreadPoolExecutor(
+            max_workers=workers, thread_name_prefix="scan"
+        ) as pool:
+            futures = {
+                pool.submit(
+                    self._analyse_one, canonical, resolution
+                ): canonical
+                for canonical in universe
+            }
+
+            for future in as_completed(futures):
+                canonical = futures[future]
+
+                try:
+                    entry, payload = future.result()
+
+                except Exception as error:
+                    entry = {
+                        "canonical": canonical,
+                        "error": f"{type(error).__name__}: {error}",
+                        "total_ms": None,
+                    }
+                    payload = {"error": entry["error"]}
+
+                with _latency_lock:
+                    _latency[canonical] = entry
+
+                if self._stop:
+                    # The pool is shut down on the way out of the
+                    # with-block. Cancelling here would leave a
+                    # half-finished worker holding a terminal read.
+                    continue
+
+                collected[canonical] = payload
+
+        return collected
+
+    # -------------------------------------------------------
+    # THE AI REVIEW, OFF THE CRITICAL PATH
+    # -------------------------------------------------------
+
+    def _dispatch_ai(self, canonical, analysis):
+        """
+        Ask the AI without waiting for it.
+
+        The review writes three annotation fields and decides
+        nothing. It was costing sixteen seconds a call, serially,
+        in front of every instrument behind it - 99% of the scan,
+        for commentary. It is now dispatched and forgotten, and it
+        lands in the record when it arrives.
+
+        Failures are swallowed on purpose. A missing opinion must
+        never be able to fail a scan, because the opinion was never
+        load-bearing.
+        """
+        import threading
+
+        def run():
+            try:
+                from ai import review
+
+                outcome = review(analysis, analysis.get("quote"))
+
+                self._ai_pending[canonical] = outcome
+
+            except Exception:
+                self._ai_pending[canonical] = None
+
+        try:
+            thread = threading.Thread(
+                target=run,
+                name=f"ai-{canonical}",
+                daemon=True,
+            )
+
+            self._ai_threads.append(thread)
+            thread.start()
+
+        except Exception:
+            # No thread means no review. Not a scan failure.
+            pass
+
+    def _dispatch_local_ai(self, canonical, analysis):
+        """
+        Ask the local model without waiting for it.
+
+        The same shape as _dispatch_ai above, and for the same
+        reasons: a language model on a two-core machine can take
+        seconds, the scan must not wait behind it, and a failure must
+        never reach the caller.
+
+        It runs on its own daemon thread rather than competing with
+        the remote review, because on this hardware the two would
+        fight over the same cores and the local call - CPU-bound, with
+        no network latency to hide behind - would cost the scan
+        exactly the freshness the provenance gate then refuses on.
+
+        LOCAL_AI_EVERY_N_SCANS throttles it further. A commentary that
+        describes a state which has since changed is worse than none.
+
+        Nothing here decides anything. The result lands in
+        _local_ai_pending and is attached to an annotation, which is
+        the only place it can go.
+        """
+        if not config.LOCAL_AI_ENABLED:
+            return
+
+        self._local_ai_scan += 1
+
+        every = max(1, int(config.LOCAL_AI_EVERY_N_SCANS))
+
+        if self._local_ai_scan % every:
+            return
+
+        import threading
+
+        def run():
+            try:
+                from ai import local as local_ai
+
+                outcome = local_ai.commentary(analysis)
+
+                self._local_ai_pending[canonical] = outcome
+
+            except Exception:
+                # Same reasoning as above, and the same conclusion.
+                # The model said nothing useful; the scan continues.
+                self._local_ai_pending[canonical] = None
+
+        try:
+            thread = threading.Thread(
+                target=run,
+                name=f"local-ai-{canonical}",
+                daemon=True,
+            )
+
+            self._local_ai_threads.append(thread)
+            thread.start()
+
+        except Exception:
+            pass
+
+    def _reap_ai(self):
+        """
+        Drop finished review threads and attach their opinions to the
+        analyses they belong to, so the record the dashboard shows
+        eventually matches what was asked.
+        """
+        import threading
+
+        self._ai_threads = [
+            t for t in self._ai_threads if t.is_alive()
+        ]
+
+        for canonical, opinion in list(self._ai_pending.items()):
+            analysis = (self.results or {}).get(canonical)
+
+            if analysis is not None:
+                analysis["ai"] = opinion
+
+        if not self._ai_threads:
+            self._ai_pending = {}
+
+        # The same for local commentary.
+        self._local_ai_threads = [
+            t for t in self._local_ai_threads if t.is_alive()
+        ]
+
+        for canonical, note in list(self._local_ai_pending.items()):
+            analysis = (self.results or {}).get(canonical)
+
+            if analysis is not None:
+                analysis["ai_local"] = note
+
+        if not self._local_ai_threads:
+            self._local_ai_pending = {}
+
+    def ai_review_pending(self):
+        """How many reviews are still in flight."""
+        return len(self._ai_threads)
+
+    def local_ai_pending(self):
+        """How many local commentary calls are still in flight."""
+        return len(self._local_ai_threads)
+
+    def scan_once(self):
+        """
+        A single full pass over every instrument.
+        """
+        started = time.time()
+
+        resolution = resolver.get_resolution()
+        db = get_db()
+        autopilot = get_autopilot()
+
+        results = {}
+        executed = []
+        candidates = []
+        signals = 0
+        self._decisions = {}
+        self._ranking = []
+
+        # The trading universe, not the configured instrument list.
+        #
+        # Twenty-one instruments are configured and all twenty-one
+        # resolve to live broker symbols. Configured is not the same
+        # as permitted to trade, and iterating the wider list here
+        # would mean a data fault on an instrument that was never
+        # meant to be live could quietly influence the scan.
+        #
+        # Deferred instruments stay configured, resolvable and
+        # visible. They are simply not offered to the trading path.
+        universe = config.trading_universe()
+
+        # ---- PHASE 1, PARALLEL -----------------------------------
+        #
+        # Quote, candles, indicators, analysis, plan and score for
+        # every instrument, all at once.
+        #
+        # This phase only reads. It opens nothing, writes nothing to
+        # the database and touches no position, so running it
+        # concurrently cannot change what any instrument decides -
+        # only how long it takes to find out.
+        #
+        # It is also where the quote for each instrument is read, so
+        # every decision is made on a quote that is current for that
+        # decision, rather than on one that was fresh when the pass
+        # began and stale by the time the queue reached it.
+        payload = self._analyse_all(resolution, universe)
+
+        # ---- PHASE 2, SERIAL -------------------------------------
+        #
+        # Ranking, gating, journaling and execution, in universe
+        # order, with every instrument's data already in hand.
+        #
+        # This part is deliberately not parallel. It reads and writes
+        # the account - open positions, the exposure caps, the
+        # position limit, the journal - and the order in which
+        # candidates are considered decides which of them gets the
+        # last slot. Parallelising it would make the account's risk
+        # depend on thread scheduling, which is not something to
+        # build on.
+        for canonical in universe:
+            if self._stop:
+                break
+
+            entry = payload.get(canonical) or {}
+
+            if entry.get("error"):
+                results[canonical] = {
+                    "canonical": canonical,
+                    "error": entry["error"],
+                }
+
+                continue
+
+            analysis = entry.get("analysis")
+            signal = entry.get("signal") or {}
+
+            if analysis is None:
+                continue
+
+            # AI, dispatched and not waited on.
+            #
+            # The review writes three annotation fields and decides
+            # nothing, so it has no business standing between a
+            # market and the decision about it. It used to: sixteen
+            # seconds a call, taken here, serially, for every
+            # instrument behind it in the queue.
+            if config.AI_ENABLED and self._should_ask_ai(analysis):
+                if config.SCAN_AI_ASYNC:
+                    self._dispatch_ai(canonical, analysis)
+
+                else:
+                    try:
+                        from ai import review
+
+                        analysis["ai"] = review(
+                            analysis, analysis.get("quote")
+                        )
+                    except Exception:
+                        analysis["ai"] = None
+
+            # Local model commentary, same arrangement.
+            #
+            # Only dispatched for a signal the engine would actually
+            # consider, so the machine is not asked about a market
+            # that was never going to be traded.
+            if config.LOCAL_AI_ENABLED and self._should_ask_ai(analysis):
+                self._dispatch_local_ai(canonical, analysis)
+
+            if signal.get("decision") == "SIGNAL":
+                signals += 1
+
+            # The autopilot is only asked about positions it would
+            # open, so the decision record stays readable rather than
+            # carrying an entry for every instrument on every pass.
+            self._decisions[canonical] = {
+                "decision": signal.get("decision"),
+                # Rounded for display. The raw score carries
+                # float-accumulator noise from the learned weighting and
+                # the regime multiplier, and 39.330000000000005 on a
+                # dashboard column reads as a broken number rather than
+                # as a score.
+                "score": _round_score(signal.get("score")),
+                "base_score": _round_score(
+                    signal.get("base_score")
+                ),
+                "bias": signal.get("bias"),
+                "timeframe_band": (
+                    signal.get("timeframe_grade") or {}
+                ).get("band"),
+                "direction": (signal.get("plan") or {}).get(
+                    "direction"
+                ) or signal.get("direction"),
+                "reason": "; ".join(signal.get("reasons") or [])[:200],
+                "all_reasons": list(signal.get("reasons") or []),
+                # The entry quality checklist, forwarded so it is
+                # visible on the dashboard and not only in a backtest.
+                #
+                # This row is built by hand, field by field, so a new
+                # piece of the decision does not appear here by being
+                # calculated - it has to be added. The gate was live
+                # and refusing correctly while showing nothing at all,
+                # which is the hardest kind of bug to notice: the
+                # system looked idle when it was busy refusing.
+                "quality_score": signal.get("quality_score"),
+                "quality_maximum": signal.get("quality_maximum"),
+                "quality": signal.get("quality"),
+                "blocking_rule": signal.get("blocking_rule"),
+                "regime": (signal.get("regime") or {}).get("regime"),
+            }
+
+            # Log the scan either way.
+            try:
+                setup_tf = config.TF_ROLES.get("setup", "M15")
+                setup = (analysis.get("timeframes") or {}).get(setup_tf, {})
+                indicators = setup.get("indicators") or {}
+
+                db.log_scan({
+                    "canonical": canonical,
+                    "bias": signal.get("bias"),
+                    "score": signal.get("score"),
+                    "agreement": signal.get("agreement"),
+                    "rsi": (indicators.get("rsi") or {}).get("value"),
+                    "atr": (indicators.get("atr") or {}).get("value"),
+                    "spread_points": (analysis.get("quote") or {}).get(
+                        "spread_points"
+                    ),
+                    "decision": signal.get("decision"),
+                })
+
+            except Exception:
+                pass
+
+            if signal.get("decision") == "SIGNAL":
+                # ---- Autopilot gate ------------------------------------------------
+                allowed, blocked_reason = autopilot.may_open()
+
+                # ---- Exposure / correlation protection ---------------------------
+                exposed, exposure_reason = may_open_with_exposure(canonical)
+
+                # Allow if BOTH gates pass.  The exposure gate is checked
+                # second so its reason is the one displayed when the
+                # autopilot is on but nothing opens because of limits.
+                if not allowed:
+                    self._decisions[canonical] |= {
+                        "skipped": blocked_reason,
+                    }
+                elif not exposed:
+                    self._decisions[canonical] |= {
+                        "skipped": exposure_reason,
+                    }
+                else:
+                    # Collected, not opened.
+                    #
+                    # Opening here would decide the account's risk
+                    # from the order of config.INSTRUMENTS, so the
+                    # position limit would be filled by alphabetical
+                    # position rather than by merit. Everything that
+                    # passed the gates is gathered first, ranked by
+                    # score, and opened in that order below.
+                    candidates.append({
+                        "canonical": canonical,
+                        "analysis": analysis,
+                        "signal": signal,
+                    })
+
+                    self._decisions[canonical] |= {
+                        "queued": True,
+                        "reason": "Passed every gate, awaiting rank.",
+                    }
+
+            results[canonical] = analysis
+
+            # Record the refusal, with the complete reason list.
+            #
+            # Every pass writes one of these for every instrument that
+            # did not trade. That is the overwhelming majority of
+            # decisions the engine makes, and logging only fills would
+            # produce a record that is silent about almost all of them.
+            if signal.get("decision") != "SIGNAL":
+                try:
+                    journal.rejected(
+                        canonical, analysis, signal,
+                        signal.get("decision"),
+                        extra=self._decisions.get(canonical),
+                    )
+                except Exception:
+                    pass
+
+        # ---- Rank, then trade -------------------------------------
+        #
+        # The strongest qualifying setups first, subject to the
+        # autopilot switch, the exposure cap and the position limit
+        # re-checked at the moment of opening.
+        ordered = ranking.rank(
+            candidates,
+            already_held={
+                p.canonical for p in get_broker().open_positions()
+            },
+        )
+
+        self._ranking = ranking.explain(ordered)
+
+        broker = get_broker()
+
+        for entry in ordered:
+            canonical = entry["canonical"]
+
+            if not autopilot.is_on():
+                break
+
+            if len(broker.open_positions()) >= config.MAX_OPEN_POSITIONS:
+                self._decisions[canonical] |= {
+                    "skipped": (
+                        f"Rank {entry['rank']} but the account already "
+                        f"holds {config.MAX_OPEN_POSITIONS} positions."
+                    ),
+                }
+                continue
+
+            exposed, exposure_reason = may_open_with_exposure(
+                canonical
+            )
+
+            if not exposed:
+                self._decisions[canonical] |= {
+                    "skipped": exposure_reason,
+                }
+                continue
+
+            outcome = signal_engine.open_position(
+                entry["analysis"]
+            )
+
+            entry["analysis"]["execution"] = outcome
+            executed.append(outcome)
+
+            self._decisions[canonical] |= {
+                "opened": bool(outcome.get("opened")),
+                "rank": entry["rank"],
+                "score": _round_score(entry["score"]),
+                "outcome": outcome.get("decision"),
+                "reason": str(outcome.get("reason") or "")[:200],
+            }
+
+        # ---- Basket profit taking ------------------------------
+        #
+        # Runs after every instrument has been analysed, so the
+        # decision uses the whole picture rather than whatever was in
+        # hand when a position opened, and before the next scan, so a
+        # basket close is never immediately followed by a re-entry
+        # into the market it was just shaken out of.
+        try:
+            basket = get_basket_manager()
+            basket.tick()
+
+            broker = get_broker()
+
+            if broker.open_positions():
+                verdict = basket.evaluate(broker, results)
+
+                self._basket = verdict
+
+                if verdict["action"] == "CLOSE_ALL":
+                    records = signal_engine.close_all()
+
+                    basket.record_close(broker, records, "PROFIT TARGET")
+
+        except Exception as error:
+            # Take-profit failing must never stop the scanner or
+            # prevent a stop loss being honoured. The open positions
+            # are still protected by their own stops.
+            self._basket = {
+                "action": "HOLD",
+                "reason": (
+                    f"Profit taking could not be evaluated: {error}"
+                ),
+            }
+
+        # Mark positions to market.
+        try:
+            signal_engine.refresh_positions()
+        except Exception:
+            pass
+
+        # Honour stops and targets.
+        #
+        # Separate from refresh_positions() above, which is
+        # display-only by design. This is the pass that actually closes
+        # a position the market has taken out, and until it existed
+        # nothing in the live loop ever did: a stop could be breached
+        # and the position stayed open, showing a stop it had already
+        # violated.
+        #
+        # It runs after the basket decision rather than before, so a
+        # basket close and a stop-out cannot both fire on the same
+        # position in one pass - and it runs last so a stop is always
+        # honoured even when the basket logic has thrown.
+        try:
+            stopped = signal_engine.enforce_exits()
+
+            if stopped:
+                self._exits = len(stopped)
+        except Exception:
+            pass
+
+        # A new candle may have closed during this pass, so the
+        # chart cache is dropped rather than served stale for its
+        # full lifetime.
+        try:
+            from server import clear_candle_cache
+
+            clear_candle_cache()
+        except Exception:
+            pass
+
+        self.results = results
+        self.last_scan = time.time()
+        self.duration = round(time.time() - started, 2)
+        self.scan_count += 1
+        self.last_error = None
+
+        # ---- Reap finished AI reviews ----------------------------
+        #
+        # After self.results is assigned, not before. Reaping earlier
+        # meant attaching each opinion to the previous pass's
+        # analysis - the instrument names line up, so it would have
+        # looked like it worked while showing a stale verdict beside
+        # a current score.
+        try:
+            self._reap_ai()
+        except Exception:
+            pass
+
+        autopilot.last_decisions = dict(self._decisions)
+        autopilot.record_pass(self._outcome(len(results), signals, executed))
+
+        return {
+            "ok": True,
+            "duration": self.duration,
+            "instruments": len(results),
+            "signals": signals,
+            "opened": sum(1 for e in executed if e.get("opened")),
+        }
+
+    def _outcome(self, instruments, signals, executed):
+        return {
+            "instruments": instruments,
+            "signals": signals,
+            "opened": sum(1 for e in executed if e.get("opened")),
+            "executed": executed,
+        }
+
+    # -------------------------------------------------------
+    # AI GATING
+    # -------------------------------------------------------
+
+    def _should_ask_ai(self, analysis):
+        """
+        Only spend an AI call when there is a real question.
+
+        A scan walking fourteen instruments would exhaust the rate
+        limit in a single pass, so neutral markets and distant scores
+        are skipped.
+        """
+        if not config.AI_ENABLED:
+            return False
+
+        # Availability is decided by the analyst, which knows about
+        # both providers and the fallback order. Gating on a single
+        # provider's key here meant the scanner never asked the AI at
+        # all once the primary moved to OpenRouter and Gemini had no
+        # key: silent, total, and invisible. The AI panel would be
+        # blank with nothing in the status saying why.
+        if not ai_analyst._providers():
+            return False
+
+        overall = analysis.get("overall") or {}
+
+        if overall.get("bias") not in ("BULLISH", "BEARISH"):
+            return False
+
+        if overall.get("conflicting"):
+            return True
+
+        # The score gate is disabled (MIN_SIGNAL_SCORE is None), so there is
+        # no score floor for the 0.7 scaling to apply to. Directional
+        # signals reach the AI the same way conflicting ones already do
+        # above. Guarded because `None * 0.7` raised TypeError and
+        # took down every scan on a directional, non-conflicting signal.
+        threshold = config.MIN_SIGNAL_SCORE
+
+        if threshold is None:
+            return True
+
+        return overall.get("score", 0) >= (threshold * 0.7)
+
+    # -------------------------------------------------------
+    # STATUS
+    # -------------------------------------------------------
+
+    def status(self):
+        broker = get_broker()
+
+        return {
+            "running": self.running,
+            "last_scan": self.last_scan,
+            "duration": self.duration,
+            "scan_count": self.scan_count,
+            "last_error": self.last_error,
+            "interval": config.SCAN_INTERVAL_SECONDS,
+            "instruments_scanned": len(self.results),
+            "open_positions": len(broker.open_positions()),
+            "basket": self._basket,
+            "basket_status": get_basket_manager().status(),
+            "ranking": self._ranking,
+            "ranking_note": ranking.note(),
+            "latency": latency_summary(),
+            "latency_by_instrument": latency_report(),
+            "ai_pending": len(self._ai_threads),
+        }
+
+
+_scanner = Scanner()
+
+
+def get_scanner():
+    return _scanner

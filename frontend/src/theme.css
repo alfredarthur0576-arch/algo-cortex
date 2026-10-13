@@ -1,0 +1,1710 @@
+/* ============================================================
+   ALgO-CORTEX theme.
+
+   Two display modes over one palette contract. Every colour the UI
+   uses is a custom property declared in :root below, so switching
+   modes is a single attribute change on <html> and nothing
+   recomputes.
+
+   The dark values are the terminal look: near-black canvas, burgundy
+   chrome, orange bullish candles. They are the default because a
+   chart that has been stared at for hours is easier on a dark
+   background.
+
+   Light mode is not a naive inversion. Market colours are darkened
+   rather than kept: orange at its dark-mode brightness sits near
+   2.3:1 on white, which is unreadable for a 1px wick, so light mode
+   uses a deeper amber for bullish strokes. Same for the reds.
+
+   config.THEME on the Python side is a brand palette served from
+   /api/theme, and is unrelated to this display choice. Nothing here
+   changes it.
+
+   Adding a rule that hardcodes a colour rather than using a variable
+   is how a page ends up half-themed, so the tints used by pills,
+   badges and the danger button are variables too.
+   ============================================================ */
+
+:root,
+:root[data-theme='dark'] {
+  /* Surfaces */
+  --bg: #0f1116;
+  --surface: #161922;
+  --surface-alt: #1c202b;
+  --chart-panel: #12151d;
+
+  /* Lines */
+  --border: #262b38;
+  --border-strong: #333a4b;
+  --grid-line: #20242f;
+
+  /* Brand */
+  --menu: #8b0a28;
+  --menu-hover: #a50d30;
+  --menu-active: #6d0619;
+  --menu-text: #ffffff;
+  --menu-text-dim: rgba(255, 255, 255, 0.72);
+
+  /* Type */
+  --text: #e8e9ee;
+  --text-muted: #9aa1b2;
+  --text-faint: #8a93a6;
+
+  /* Market */
+  --bull: #ff9d2e;
+  --bull-soft: rgba(255, 157, 46, 0.14);
+  --bull-stroke: #ff9d2e;
+  --bear: #e86778;
+  --bear-soft: rgba(224, 56, 79, 0.14);
+  --bear-stroke: #e86778;
+
+  /* Outcomes. Distinct from bull/bear: a losing position and a
+     bearish candle are different claims.
+
+     --bear and --negative were lightened twice over. At their
+     original values they measured 3.76:1 on --surface-alt, and even
+     once lightened they fell under 4.5:1 on the 14-16% wash of
+     their own colour that badges and pills sit on. A wash is a
+     background too, and it is darker here, so the text has to carry
+     further. */
+  --positive: #35c46b;
+  --positive-soft: rgba(27, 127, 59, 0.14);
+  --negative: #ef5163;
+  --negative-soft: rgba(176, 0, 32, 0.16);
+
+  /* Status */
+  --warn: #e0a12a;
+  --warn-soft: rgba(224, 161, 42, 0.14);
+  /* --info is a BORDER colour (.btn.on, .pill.info). Burgundy at its
+     brand value is 1.68:1 on this canvas, so a button carrying one
+     looks unselected. Lightened to clear 3:1, which is the bar for a
+     non-text indicator. The burgundy identity is kept by --menu-ink
+     and by the nav background, which are unaffected. */
+  --info: #c05068;
+  --info-soft: rgba(139, 10, 40, 0.16);
+
+  --accent: #c9a227;
+
+  /* Fills that carry white text on top of them.
+     A colour that has to read as TEXT on a dark surface and also as a
+     BACKGROUND under white text cannot be one value: white on the
+     lightened --bear measured 3.16:1. These are the darker cousins
+     used only where something is painted on top. */
+  --bull-fill: #b36100;
+  --bear-fill: #c02340;
+  --positive-fill: #1f7a45;
+  --negative-fill: #c02340;
+
+  /* Menu colour when it has to work as TEXT rather than as the nav
+     background. See the note on the light palette. */
+  --menu-ink: #d2677c;
+
+  /* Overlay, for the toast and anything that floats above content */
+  --overlay: rgba(10, 12, 17, 0.72);
+  --on-accent: #12151d;
+}
+
+:root[data-theme='light'] {
+  /* Surfaces. Warm off-white rather than pure white: a full page of
+     #fff is glaring, and it gives the chart nowhere to sit. */
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --surface-alt: #eef0f3;
+  --chart-panel: #fbfbfc;
+
+  /* Lines */
+  --border: #d9dde3;
+  --border-strong: #b9c0ca;
+  --grid-line: #e6e9ee;
+
+  /* Brand. Deepened for contrast against white. */
+  --menu: #8b0a28;
+  --menu-hover: #a50d30;
+  --menu-active: #6d0619;
+  --menu-text: #ffffff;
+  --menu-text-dim: rgba(255, 255, 255, 0.78);
+
+  /* Type. --text-faint darkened to clear 4.5:1 on surface-alt as well
+     as white; it was 4.13:1 there, which fails for body-size text. */
+  --text: #14171c;
+  --text-muted: #4a5261;
+  --text-faint: #626a79;
+
+  /* Market and status colours are darkened from a first guess until
+     each clears 4.5:1 against BOTH the white surface and the tinted
+     surface-alt. The tints are backgrounds too: amber text on a 12%
+     amber wash is a different contrast pair than amber on white, and
+     measuring only against white leaves the badges unreadable.
+
+     Values below were computed, not chosen by eye. */
+  --bull: #9a4f00;
+  --bull-soft: rgba(154, 79, 0, 0.10);
+  --bull-stroke: #9a4f00;
+  --bear: #ba2336;
+  --bear-soft: rgba(186, 35, 54, 0.10);
+  --bear-stroke: #ba2336;
+
+  /* Outcomes */
+  --positive: #17723c;
+  --positive-soft: rgba(23, 114, 60, 0.10);
+  --negative: #bc2639;
+  --negative-soft: rgba(188, 38, 57, 0.10);
+
+  /* Status. --warn and --accent are darkened slightly further than
+     their plain-surface requirement, because they are usually read
+     on their own 10% wash rather than on white. */
+  --warn: #865c05;
+  --warn-soft: rgba(134, 92, 5, 0.10);
+  --info: #8b0a28;
+  --info-soft: rgba(139, 10, 40, 0.10);
+
+  --accent: #775e0c;
+
+  /* Light fills carrying white text. See the dark palette note. In light
+     mode the outcome colours are already dark enough, so these match
+     them rather than being a second value for the same job. */
+  --bull-fill: #9a4f00;
+  --bear-fill: #a81c33;
+  --positive-fill: #17723c;
+  --negative-fill: #bc2639;
+
+  /* --menu is the burgundy nav BACKGROUND. The same value used as
+     text - .pill.info does exactly that - is 1.65:1 on the dark
+     canvas and effectively invisible. A separate ink colour is the
+     fix; lightening --menu itself would repaint the navigation. */
+  --menu-ink: #8b0a28;
+
+  --overlay: rgba(20, 23, 28, 0.35);
+  --on-accent: #ffffff;
+}
+
+:root {
+  --radius: 8px;
+  --radius-sm: 5px;
+  --mono: 'SF Mono', 'Cascadia Code', Consolas, 'Roboto Mono', monospace;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-lg: 0 8px 28px rgba(0, 0, 0, 0.55);
+}
+
+/* Shadows are darker in light mode, where a shadow has to do the
+   work that a border does against a dark background. */
+:root[data-theme='light'] {
+  --shadow: 0 1px 2px rgba(20, 23, 28, 0.10);
+  --shadow-lg: 0 8px 28px rgba(20, 23, 28, 0.14);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4 {
+  font-weight: 600;
+}
+
+h2 {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-muted);
+}
+
+h3 {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-muted);
+}
+
+code {
+  font-family: var(--mono);
+  background: var(--surface-alt);
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 11px;
+}
+
+.mono { font-family: var(--mono); }
+.dim { color: var(--text-muted); }
+.faint { color: var(--text-faint); }
+.small { font-size: 11px; }
+.tiny { font-size: 10px; }
+.right { text-align: right; }
+.nowrap { white-space: nowrap; }
+.row { display: flex; align-items: center; gap: 8px; }
+.col { display: flex; flex-direction: column; gap: 8px; }
+.spread { justify-content: space-between; }
+.grow { flex: 1; }
+.wrap { flex-wrap: wrap; }
+
+.up { color: var(--positive); }
+.down { color: var(--negative); }
+.bull { color: var(--bull-stroke); }
+.bear { color: var(--bear); }
+.muted { color: var(--text-muted); }
+.warnc { color: var(--warn); }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 13px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ============================================================
+   APP SHELL
+   ============================================================ */
+
+.app {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* --- Header --- */
+
+.header {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 0 18px;
+  height: 58px;
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  position: sticky;
+  top: 0;
+  z-index: 50;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.brand img {
+  height: 36px;
+  width: auto;
+  border-radius: 6px;
+  object-fit: contain;
+}
+
+.brand-text h1 {
+  font-size: 15px;
+  letter-spacing: -0.2px;
+  line-height: 1.1;
+  color: var(--text);
+}
+
+.brand-text p {
+  font-size: 10px;
+  color: var(--text-faint);
+  line-height: 1.2;
+}
+
+.header-metrics {
+  display: flex;
+  gap: 22px;
+  flex: 1;
+  overflow-x: auto;
+}
+
+.metric {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+  flex-shrink: 0;
+}
+
+.metric .label {
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-faint);
+}
+
+.metric strong {
+  font-family: var(--mono);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* --- Mode switch --- */
+
+.mode {
+  display: flex;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.mode button {
+  padding: 5px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.15s;
+}
+
+.mode button.active[data-mode='DEMO'] {
+  background: var(--positive-fill);
+  color: #fff;
+}
+
+.mode button.active[data-mode='REAL'] {
+  background: var(--negative-fill);
+  color: #fff;
+}
+
+.mode button:not(.active):hover {
+  color: var(--text);
+}
+
+/* --- Trading mode: AUTOMATIC / MANUAL --- */
+
+/* The badge states who is trading without anything being clicked.
+
+   Amber for MANUAL, not red. Manual is a deliberate choice, not a
+   fault, and red would read as "something is wrong" at exactly the
+   moment the operator has taken control on purpose. Red is reserved
+   for things that ARE wrong. */
+.trade-mode {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+}
+
+.trade-mode-label {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  line-height: 1;
+}
+
+.trade-mode[data-mode='auto'] .trade-mode-label {
+  color: var(--positive);
+}
+
+.trade-mode[data-mode='auto'] {
+  border-color: var(--positive-fill);
+}
+
+.trade-mode[data-mode='manual'] .trade-mode-label {
+  color: var(--warn);
+}
+
+.trade-mode[data-mode='manual'] {
+  border-color: var(--warn);
+}
+
+/* Before the first poll returns we do not know which mode this is.
+   Neither colour would be true, so it stays grey rather than guessing
+   - a badge that lies during every reload is worse than one that is
+   briefly blank. */
+.trade-mode[data-mode='unknown'] {
+  opacity: 0.5;
+}
+
+.trade-mode[data-mode='unknown'] .trade-mode-label {
+  color: var(--text-faint);
+}
+
+/* The inner switch reuses .mode, but without its own border - it sits
+   inside the badge and a second frame around it reads as two separate
+   controls. */
+.trade-mode .mode {
+  border: 0;
+  background: transparent;
+}
+
+.trade-mode .mode button.active[data-mode='AUTO'] {
+  background: var(--positive-fill);
+  color: #fff;
+}
+
+.trade-mode .mode button.active[data-mode='MANUAL'] {
+  background: var(--warn);
+  color: var(--bg);
+}
+
+/* --- Pills --- */
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 20px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  white-space: nowrap;
+}
+
+.pill .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.pill.ok {
+  border-color: var(--positive);
+  color: var(--positive);
+  background: var(--positive-soft);
+}
+.pill.ok .dot { background: var(--positive); }
+
+.pill.bad {
+  border-color: var(--negative);
+  color: var(--negative);
+  background: var(--negative-soft);
+}
+.pill.bad .dot { background: var(--negative); }
+
+.pill.warn {
+  border-color: var(--warn);
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.pill.info {
+  border-color: var(--menu);
+  color: var(--menu-ink);
+  background: var(--info-soft);
+}
+
+/* --- News strip --- */
+
+.strip {
+  background: var(--surface-alt);
+  border-bottom: 1px solid var(--border);
+  padding: 6px 18px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.strip b { color: var(--text); font-weight: 600; }
+
+/* --- Nav pills --- */
+
+.nav {
+  background: var(--menu);
+  padding: 0 18px;
+  display: flex;
+  gap: 3px;
+  overflow-x: auto;
+  position: sticky;
+  top: 56px;
+  z-index: 40;
+}
+
+.nav button {
+  padding: 10px 15px;
+  border: 0;
+  background: transparent;
+  color: var(--menu-text-dim);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+  border-bottom: 3px solid transparent;
+  transition: all 0.15s;
+}
+
+.nav button:hover {
+  color: #fff;
+  background: var(--menu-hover);
+}
+
+.nav button.active {
+  color: #fff;
+  border-bottom-color: #fff;
+  background: var(--menu-active);
+  font-weight: 600;
+}
+
+/* ============================================================
+   LAYOUT
+   ============================================================ */
+
+.content {
+  padding: 16px 18px 48px;
+  flex: 1;
+}
+
+.two-col {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  gap: 14px;
+  align-items: start;
+}
+
+.stack { display: flex; flex-direction: column; gap: 14px; }
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px;
+  box-shadow: var(--shadow);
+}
+
+.panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.panel-head p {
+  font-size: 11px;
+  color: var(--text-faint);
+  margin-top: 2px;
+}
+
+/* --- Stat tiles --- */
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 10px;
+}
+
+.stat {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.stat .label {
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+  color: var(--text-faint);
+}
+
+.stat strong {
+  font-family: var(--mono);
+  font-size: 19px;
+  font-weight: 600;
+  letter-spacing: -0.5px;
+  line-height: 1.2;
+}
+
+.stat .note {
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+.stat.accent {
+  border-color: var(--menu);
+  background: var(--info-soft);
+}
+
+/* ============================================================
+   BADGES AND BARS
+   ============================================================ */
+
+.badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.badge.bull { background: var(--bull-soft); color: var(--bull-stroke); }
+.badge.bear { background: var(--bear-soft); color: var(--bear); }
+.badge.neutral { background: var(--surface-alt); color: var(--text-muted); }
+.badge.pos { background: var(--positive-soft); color: var(--positive); }
+.badge.neg { background: var(--negative-soft); color: var(--negative); }
+.badge.warn { background: var(--warn-soft); color: var(--warn); }
+/* Uses --menu-ink, not --menu: the badge paints text on the burgundy
+   wash, and burgundy on that wash is 1.65:1 in dark mode. */
+.badge.menu { background: var(--info-soft); color: var(--menu-ink); }
+
+.bar {
+  width: 46px;
+  height: 4px;
+  background: var(--surface-alt);
+  border-radius: 2px;
+  overflow: hidden;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+}
+
+.bar span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  transition: width 0.3s;
+}
+
+/* ============================================================
+   LISTS
+   ============================================================ */
+
+.list { display: flex; flex-direction: column; gap: 6px; }
+
+.list.tall { max-height: 66vh; overflow-y: auto; }
+
+.item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 11px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.item.click { cursor: pointer; }
+
+.item.click:hover {
+  border-color: var(--menu);
+  background: var(--info-soft);
+}
+
+/* A context timeframe (D1/H4/H1) gets a visible left edge, because
+   these are the only rows allowed to veto everything below them and
+   that distinction should not depend on reading the badge. Border and
+   background only - no new colours, so both themes stay consistent. */
+.item.mtf-context {
+  border-left: 3px solid var(--border-strong);
+  padding-left: 9px;
+}
+
+.item.mtf-context .item-title { font-weight: 700; }
+
+.item-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+
+.item-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.item-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-family: var(--mono);
+}
+
+.item-sub.text { font-family: inherit; }
+
+.item-side {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.price {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* ============================================================
+   TABLE
+   ============================================================ */
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+th {
+  text-align: left;
+  padding: 7px 9px;
+  color: var(--text-faint);
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+td {
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--border);
+  font-family: var(--mono);
+  white-space: nowrap;
+}
+
+td.text { font-family: inherit; }
+
+tbody tr:hover { background: var(--surface-alt); }
+
+/* ============================================================
+   CONTROLS
+   ============================================================ */
+
+.btn {
+  padding: 7px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.15s;
+  white-space: nowrap;
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--menu);
+  background: var(--info-soft);
+}
+
+.btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.btn.sm { padding: 5px 10px; font-size: 11px; }
+.btn.lg { padding: 10px 20px; font-size: 13px; }
+
+.btn.primary {
+  background: var(--menu);
+  border-color: var(--menu);
+  color: #fff;
+  font-weight: 600;
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: var(--menu-hover);
+  border-color: var(--menu-hover);
+}
+
+.btn.danger {
+  border-color: var(--negative);
+  color: var(--negative);
+  background: var(--negative-soft);
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: var(--negative-fill);
+  color: #fff;
+  border-color: var(--negative-fill);
+}
+
+input, select {
+  padding: 6px 10px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+input:focus, select:focus { border-color: var(--menu); }
+
+.toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.toolbar input[type='search'] { flex: 1; min-width: 140px; }
+
+.notice {
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 10px;
+}
+
+.notice.ok { border-color: var(--positive); color: var(--positive); background: var(--positive-soft); }
+.notice.err { border-color: var(--negative); color: var(--negative); background: var(--negative-soft); }
+.notice.warn { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
+
+.empty {
+  padding: 26px 16px;
+  text-align: center;
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+
+.gate {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border-left: 3px solid var(--text-faint);
+}
+
+.gate.pass { border-left-color: var(--positive); }
+.gate.block { border-left-color: var(--negative); }
+
+.gate-icon {
+  font-weight: 700;
+  font-size: 12px;
+  width: 14px;
+  flex-shrink: 0;
+  line-height: 1.4;
+}
+
+.gate.pass .gate-icon { color: var(--positive); }
+.gate.block .gate-icon { color: var(--negative); }
+
+.gate-name { font-size: 11.5px; font-weight: 600; }
+.gate-detail { font-size: 10.5px; color: var(--text-muted); }
+
+/* ============================================================
+   MARKET INTELLIGENCE GRID
+   ============================================================ */
+
+.mi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 12px;
+}
+
+.mi-card {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.mi-card:hover {
+  border-color: var(--menu);
+  box-shadow: var(--shadow-lg);
+}
+
+.mi-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.mi-name { font-size: 13px; font-weight: 600; }
+.mi-sym { font-family: var(--mono); font-size: 9.5px; color: var(--text-faint); }
+
+.mi-cells {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.mi-cell { display: flex; flex-direction: column; gap: 0; }
+
+.mi-cell .k {
+  font-size: 8.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-faint);
+}
+
+.mi-cell .v {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.level {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  font-family: var(--mono);
+  padding: 3px 0;
+  border-top: 1px solid var(--border);
+}
+
+.tags { display: flex; flex-wrap: wrap; gap: 4px; }
+
+/* ============================================================
+   LIVE CHART
+
+   The chart gets room to be a chart. Sized in viewport units rather
+   than fixed pixels, because "big enough for all the candles" was
+   the ask and a 220px strip does not serve that.
+   ============================================================ */
+
+.live-chart {
+  background: var(--chart-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.live-chart canvas {
+  width: 100%;
+  display: block;
+}
+
+.chart-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-alt);
+  min-height: 38px;
+}
+
+.chart-readout {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.ohlc {
+  display: inline-flex;
+  gap: 4px;
+  align-items: baseline;
+  color: var(--text-muted);
+}
+
+.ohlc b { color: var(--text); font-weight: 600; }
+.ohlc.o b { color: var(--accent); }
+.ohlc.h b { color: var(--positive); }
+.ohlc.l b { color: var(--negative); }
+.ohlc.c.up b { color: var(--positive); }
+.ohlc.c.down b { color: var(--negative); }
+
+.chart-tools {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.chart-tools .btn {
+  padding: 3px 8px;
+  font-size: 10px;
+  min-width: 26px;
+}
+
+.chart-tools .btn.on {
+  background: var(--info-soft);
+  border-color: var(--info);
+  color: var(--accent);
+}
+
+.chart-foot {
+  display: flex;
+  gap: 14px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-alt);
+  font-size: 10px;
+  font-family: var(--mono);
+  color: var(--text-faint);
+}
+
+.chart-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+
+.chart-controls .btn.on {
+  background: var(--info-soft);
+  border-color: var(--info);
+  color: var(--accent);
+}
+
+/* --- Book knowledge --- */
+
+.book-entry {
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+
+.book-entry summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  list-style: none;
+  font-size: 12px;
+}
+
+.book-entry summary::-webkit-details-marker { display: none; }
+
+.book-entry summary::before {
+  content: '▸';
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+.book-entry[open] summary::before { content: '▾'; }
+
+/* Labels separate what the author wrote from what the engine does.
+   Conflating the two is how a book passage ends up being read as a
+   rule the bot is already following. */
+.book-label {
+  margin-top: 12px;
+  font-size: 9.5px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.book-label:first-of-type { margin-top: 10px; }
+
+.book-text {
+  margin-top: 5px;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  border-left: 2px solid var(--border-strong);
+  padding-left: 10px;
+}
+
+.book-code {
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--text-faint);
+  font-family: var(--mono);
+  border-left: 2px solid var(--border-strong);
+  padding-left: 10px;
+}
+
+/* --- Chart workspace
+
+     The selected instrument's chart is the primary content, so it
+     takes the full width with the analysis below it, rather than
+     being squeezed into a side rail. --- */
+
+.workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.workspace-chart {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 12px;
+}
+
+.workspace-grid {
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+
+@media (max-width: 1200px) {
+  .workspace-grid { grid-template-columns: 1fr; }
+}
+
+/* --- Positions table: room for many rows --- */
+
+.positions-full {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.chart-box {
+  position: relative;
+  background: var(--chart-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px;
+}
+
+.chart-box canvas {
+  width: 100%;
+  display: block;
+}
+
+.chart-legend {
+  display: flex;
+  gap: 12px;
+  font-size: 9.5px;
+  font-family: var(--mono);
+  color: var(--text-muted);
+  margin-top: 5px;
+  flex-wrap: wrap;
+}
+
+/* --- Candle anatomy bar --- */
+
+.anatomy-bar {
+  display: flex;
+  height: 26px;
+  border-radius: 4px;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 9px;
+  border: 1px solid var(--border);
+}
+
+.anatomy-bar div {
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-weight: 700;
+  min-width: 0;
+}
+
+.anatomy-upper { background: var(--bear-fill); }
+.anatomy-lower { background: var(--bull-fill); }
+
+.anatomy-legend {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9.5px;
+  font-family: var(--mono);
+  color: var(--text-muted);
+  margin-top: 4px;
+}
+
+/* ============================================================
+   INDICATOR GRID
+   ============================================================ */
+
+.ind-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 6px;
+}
+
+.ind {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 9px;
+  background: var(--surface-alt);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  gap: 8px;
+}
+
+.ind .k { color: var(--text-muted); }
+.ind .v { font-family: var(--mono); font-weight: 600; }
+
+.kv {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 9px;
+  background: var(--surface-alt);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+}
+
+.kv .k { color: var(--text-muted); }
+.kv .v { font-family: var(--mono); font-weight: 600; }
+
+.kv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 5px;
+}
+
+.cf {
+  display: flex;
+  gap: 7px;
+  align-items: flex-start;
+  font-size: 11px;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+}
+
+.cf.plus { background: var(--positive-soft); color: var(--positive); }
+.cf.minus { background: var(--negative-soft); color: var(--negative); }
+.cf span:first-child { font-weight: 700; flex-shrink: 0; }
+
+/* ============================================================
+   MISC
+   ============================================================ */
+
+.tf-tabs, .inst-tabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.tf, .inst {
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  cursor: pointer;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.tf:hover, .inst:hover { color: var(--text); }
+
+.tf.active, .inst.active {
+  background: var(--menu);
+  border-color: var(--menu);
+  color: #fff;
+  font-weight: 600;
+}
+
+.toast {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  z-index: 200;
+  padding: 11px 16px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  border: 1px solid var(--menu);
+  box-shadow: var(--shadow-lg);
+  font-size: 12px;
+  max-width: 400px;
+  opacity: 0;
+  transform: translateY(14px);
+  pointer-events: none;
+  transition: all 0.25s;
+}
+
+.toast.show { opacity: 1; transform: translateY(0); }
+.toast.ok { border-color: var(--positive); }
+.toast.err { border-color: var(--negative); }
+
+.spinner {
+  width: 15px;
+  height: 15px;
+  border: 2px solid var(--border);
+  border-top-color: var(--menu);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 40px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-track { background: var(--surface-alt); }
+::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 5px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-faint); }
+
+@media (max-width: 1080px) {
+  .two-col { grid-template-columns: 1fr; }
+}
+
+/* ============================================================
+   NAVIGATOR
+
+   The instrument browser. Grid of tiles rather than a table,
+   because the thing you do with it is pick one, not compare
+   fourteen rows of numbers.
+   ============================================================ */
+.nav-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+  gap: 8px;
+}
+
+.nav-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  text-align: left;
+  color: var(--text);
+  font-family: inherit;
+  transition: border-color 0.12s, background 0.12s;
+}
+
+.nav-tile:hover { border-color: var(--menu); background: var(--surface-3); }
+.nav-tile.active { border-color: var(--menu); background: var(--menu-soft); }
+.nav-tile:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.nav-tile-top { display: flex; align-items: baseline; gap: 6px; }
+.nav-tile-sym { font-weight: 600; font-size: 12px; }
+.nav-tile-price { margin-left: auto; font-family: var(--mono); font-size: 12px; }
+.nav-tile-sub { display: flex; align-items: center; gap: 5px; font-size: 10px; color: var(--text-dim); }
+
+/* Live dot. Small, but the difference between "this price is
+   current" and "this price is fifteen minutes old" is the whole
+   point of showing it. */
+.dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.dot.live { background: var(--positive); }
+.dot.delayed { background: var(--warn); }
+
+/* ============================================================
+   PLATFORM CARDS
+   ============================================================ */
+.plat-card {
+  padding: 11px 13px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.plat-card.active { border-color: var(--positive); }
+.plat-top { display: flex; align-items: center; gap: 7px; }
+.plat-name { font-weight: 600; font-size: 12px; }
+.plat-meta { font-size: 10px; color: var(--text-dim); }
+.plat-note { font-size: 11px; color: var(--text-muted); line-height: 1.5; }
+
+/* ============================================================
+   TRADE IDEAS
+   ============================================================ */
+.idea {
+  padding: 12px 14px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.idea.buy { border-left-color: var(--bull-stroke); }
+.idea.sell { border-left-color: var(--bear-stroke); }
+.idea.wait { border-left-color: var(--warn); }
+
+.idea-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.idea-name { font-weight: 600; font-size: 13px; }
+.idea-why { font-size: 11px; color: var(--text-muted); line-height: 1.55; }
+
+/* --- Candle shapes, grouped by what they claim ---
+   Rendered as flat bullets they made a NEUTRAL card read as a Sell
+   call: gold listed THREE BLACK CROWS and BULLISH BELT on the same M15
+   candles, identically styled, one after the other. Whichever you read
+   first "won". Grouping and counting turns the same data back into
+   what it is - a coin flip - instead of a verdict. */
+
+.pat-groups {
+  margin: 8px 0 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pat-head {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.pat-group {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-left: 8px;
+  border-left: 2px solid var(--border);
+}
+
+.pat-group[data-kind='bear'] { border-left-color: var(--negative); }
+.pat-group[data-kind='bull'] { border-left-color: var(--positive); }
+.pat-group[data-kind='neutral'] { border-left-color: var(--border); }
+
+.pat-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: var(--text-muted);
+}
+
+.pat-group[data-kind='bear'] .pat-label { color: var(--negative); }
+.pat-group[data-kind='bull'] .pat-label { color: var(--positive); }
+
+.pat {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.pat-name {
+  font-weight: 700;
+  color: var(--text);
+  margin-right: 6px;
+}
+
+/* Confidence is the number that tells the two apart. Without it,
+   THREE BLACK CROWS at 66% looks identical to BULLISH BELT at 26%. */
+.pat-conf {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--text-faint);
+  margin-right: 6px;
+}
+
+.pat-desc { color: var(--text-muted); }
+
+.notice.tight {
+  padding: 5px 8px;
+  font-size: 10.5px;
+  margin: 2px 0;
+}
+
+/* The three numbers that turn an opinion into a trade. Given the
+   most weight on the screen because they are what gets acted on. */
+.levels { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+
+.level-cell { padding: 8px 10px; background: var(--surface-3); }
+.level-cell .k { font-size: 9px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); }
+.level-cell .v { font-family: var(--mono); font-size: 13px; margin-top: 2px; }
+.level-cell .n { font-size: 9px; color: var(--text-faint); margin-top: 1px; }
+.level-cell.entry .v { color: var(--text); }
+.level-cell.sl .v { color: var(--bear-stroke); }
+.level-cell.tp .v { color: var(--bull-stroke); }
+
+/* ============================================================
+   FORM LAYOUT
+
+   Shared by the manual order form and the tuning controls.
+   ============================================================ */
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+
+.field { display: flex; flex-direction: column; gap: 4px; }
+.field label { font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-dim); }
+.field input, .field select { width: 100%; }
+.field .hint { font-size: 10px; color: var(--text-faint); }
+
+/* Direction toggle. Two big targets, because this is the one
+   choice on the form that cannot be undone by editing a number. */
+.dir-toggle { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+
+.dir-btn {
+  padding: 11px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+
+.dir-btn.buy.on { border-color: var(--bull-stroke); background: var(--bull-soft); color: var(--bull-stroke); }
+.dir-btn.sell.on { border-color: var(--bear-stroke); background: var(--bear-soft); color: var(--bear-stroke); }
+
+/* ============================================================
+   0.1 STEP CONTROLS
+
+   The spread tolerance control. Rendered as discrete buttons
+   rather than a slider, because a slider hides the actual
+   allowed values and there are only seven of them.
+   ============================================================ */
+.steps { display: flex; gap: 4px; flex-wrap: wrap; }
+
+.step-btn {
+  padding: 5px 9px;
+  min-width: 40px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.step-btn:hover { border-color: var(--menu); }
+.step-btn.on { border-color: var(--menu); background: var(--menu-soft); color: var(--text); font-weight: 600; }
+.step-btn.wide { min-width: 58px; }
+
+/* ============================================================
+   LOT LADDER
+
+   Stop distance against the size it implies. Clicking a row
+   fills the order form, which is the whole reason it is a table
+   rather than a paragraph.
+   ============================================================ */
+.ladder-row { cursor: pointer; }
+.ladder-row:hover td { background: var(--surface-3); }
+.ladder-row.on td { background: var(--menu-soft); }
+
+/* ============================================================
+   NEWS
+   ============================================================ */
+.news-row { display: flex; align-items: center; gap: 9px; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 11px; }
+.news-row:last-child { border-bottom: none; }
+.news-cur { font-family: var(--mono); font-weight: 600; min-width: 34px; }
+.news-title { flex: 1; color: var(--text-muted); }
+.news-when { font-family: var(--mono); font-size: 10px; color: var(--text-dim); min-width: 62px; text-align: right; }
+.news-fig { font-family: var(--mono); font-size: 10px; color: var(--text-faint); min-width: 92px; text-align: right; }
+
+/* ============================================================
+   CODE
+
+   The generated MQL. Monospace, scrollable, and selectable so it
+   can be copied out.
+   ============================================================ */
+.code-block {
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.6;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  max-height: 560px;
+  overflow: auto;
+  white-space: pre;
+  color: var(--text-muted);
+  user-select: all;
+}
+
+@media (max-width: 860px) {
+  .levels { grid-template-columns: repeat(2, 1fr); }
+  .nav-grid { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+}
+
+/* ============================================================
+   THEME TOGGLE
+
+   Sits in the header, right of the safety pills. The icon shows the
+   mode you would switch TO, not the one you are in: clicking a sun
+   in a dark room means "make it light". Labelled for screen readers
+   because an icon alone says nothing out loud.
+   ============================================================ */
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  color: var(--text-muted);
+  cursor: pointer;
+  flex: none;
+  transition: background 0.14s ease, color 0.14s ease,
+              border-color 0.14s ease;
+}
+
+.theme-toggle:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--text-faint);
+}
+
+.theme-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.theme-toggle svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+/* Both icons are rendered and one is hidden, rather than swapping
+   the icon in JS. That way the button cannot briefly render empty
+   between the click and the re-render. */
+.theme-toggle .icon-sun { display: block; }
+.theme-toggle .icon-moon { display: none; }
+
+:root[data-theme='light'] .theme-toggle .icon-sun { display: none; }
+:root[data-theme='light'] .theme-toggle .icon-moon { display: block; }
+
+@media (prefers-reduced-motion: reduce) {
+  .theme-toggle { transition: none; }
+}

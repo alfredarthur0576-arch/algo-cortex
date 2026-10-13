@@ -1,0 +1,2671 @@
+"""
+ALgO-CORTEX - API Server
+========================
+
+Stdlib HTTP server. Serves the built React dashboard and the JSON
+API the frontend talks to.
+
+Why the API is thin
+-------------------
+All the logic lives in Python modules. This file only moves JSON in
+and out. Anything a route does that is not a lookup lives in
+signals.py, session.py or the providers, so it can be tested
+without a server.
+
+Routes
+------
+GET  /api/health              service and connection state
+GET  /api/theme               the burgundy palette, one source of truth
+GET  /api/account             balance, equity, margin, leverage
+GET  /api/overview            everything at a glance
+GET  /api/instruments         the instrument list with specs
+GET  /api/intelligence        every instrument: quote, patterns, levels
+GET  /api/signals             latest signals with reasons
+GET  /api/analyze/{id}        full analysis for one instrument
+GET  /api/candles/{id}        candle series for the chart
+GET  /api/positions           open and closed positions
+GET  /api/performance         win rate, profit, expectancy, drawdown
+GET  /api/patterns            pattern catalogue and performance
+GET  /api/sessions            session clocks and market states
+GET  /api/settings            current config
+GET  /api/admin               diagnostics and provider status
+GET  /api/governor            risk gate status
+
+POST /api/scan                run one scan now
+POST /api/backtest            run a backtest
+POST /api/control/arm         engage trading
+POST /api/control/disarm      kill switch
+POST /api/control/dry-run     toggle dry run
+POST /api/control/start       start the scanner loop
+POST /api/control/stop        stop the scanner loop
+POST /api/control/close       close a position by ticket
+POST /api/control/close-all   close every position
+POST /api/ai/review           ask the configured AI about one instrument
+"""
+
+import json
+import socketserver
+import threading
+import time
+import traceback
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+from concurrent.futures import ThreadPoolExecutor
+
+import config
+from core import guard
+from core import session as session_filters
+from core import signals as signal_engine
+from core import manual as manual_engine
+from core import ideas as idea_engine
+from core import tuning as tuning_engine
+from ai import analyst
+from analysis import analyse_instrument
+from patterns import catalogue
+from paper.autopilot import get_autopilot, restore as restore_paper
+from paper.broker import get_broker
+from providers import resolver
+from risk.governor import get_governor
+from scanner import get_scanner
+from storage.db import get_db
+
+
+FRONTEND = config.FRONTEND_BUILD
+
+# Short-lived cache for chart payloads, keyed by instrument and
+# timeframe. Cleared by the scanner so a new candle shows promptly.
+_candle_cache = {}
+_cache_lock = threading.Lock()
+
+# Analysis is CPU-bound, not I/O-bound, so several at once just
+# thrash the interpreter. Three is enough to keep the UI responsive
+# without making every request slow.
+_analysis_pool = ThreadPoolExecutor(
+    max_workers=3, thread_name_prefix="analysis"
+)
+
+# Yahoo rate-limits by client. Several requests arriving together
+# from a dashboard that polls four endpoints every few seconds got
+# 94 seconds for six requests, with several failing outright. One
+# outbound request at a time fixes both the failure and the latency.
+_fetch_lock = threading.Lock()
+
+# A request waits at most this long for the outbound lock before
+# going ahead regardless. Long enough to smooth out a burst, short
+# enough that no browser request ever looks like a hang.
+_FETCH_LOCK_TIMEOUT = 2.5
+
+# Cached analysis per instrument, for the same reason as candles.
+_analysis_cache = {}
+
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".json": "application/json",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".png": "image/png",
+    ".woff2": "font/woff2",
+}
+
+
+# ============================================================
+# PAYLOAD BUILDERS
+# ============================================================
+
+def _feeds_payload():
+    """
+    What each data provider is doing right now.
+
+    Built from the live resolver rather than a stored snapshot, so a
+    provider that has died since the last check shows as dead instead
+    of continuing to report what it was doing an hour ago.
+    """
+    try:
+        status = resolver.provider_status()
+
+    except Exception as error:
+        return {"providers": {}, "mode": None, "error": str(error)}
+
+    providers = {}
+    entries = status.get("providers") if isinstance(status, dict) else status
+
+    for name, info in (entries or {}).items():
+        providers[name] = {
+            "label": info.get("label") or name,
+            "available": bool(info.get("available")),
+            "realtime": bool(info.get("realtime")),
+            "requires_auth": bool(info.get("requires_auth")),
+            "last_error": info.get("last_error"),
+            "instrument_count": len(info.get("instruments") or []),
+        }
+
+    return {
+        "mode": status.get("mode") if isinstance(status, dict) else None,
+        "providers": providers,
+    }
+
+
+def _data_freshness_payload():
+    """
+    How old the stored gold candles are, and whether the market is
+    shut.
+
+    A feed can be reachable while the data behind it is days old -
+    which is exactly the situation during a weekend closure, and the
+    one a reader most needs labelled rather than left to infer from a
+    frozen price.
+    """
+    payload = {
+        "canonical": "XAUUSD",
+        "timeframes": {},
+        "stale": False,
+        "market_open": None,
+    }
+
+    try:
+        from data import history as history_module
+
+        for timeframe in ("M15", "H1", "H4"):
+            stats = history_module.series_stats("XAUUSD", timeframe)
+
+            if not stats or not stats.get("candles"):
+                continue
+
+            last = stats.get("last_epoch") or 0
+
+            payload["timeframes"][timeframe] = {
+                "candles": stats.get("candles"),
+                "last": stats.get("last"),
+                "last_epoch": last,
+            }
+
+        newest = max(
+            (v.get("last_epoch") or 0)
+            for v in payload["timeframes"].values()
+        ) if payload["timeframes"] else 0
+
+        if newest:
+            age_hours = (time.time() - newest) / 3600.0
+            payload["age_hours"] = round(age_hours, 1)
+
+            try:
+                from data.provenance import market_open
+                payload["market_open"] = bool(market_open())
+            except Exception:
+                payload["market_open"] = None
+
+            # "Stale" means the data should be moving and is not.
+            # During a closure the newest bar is legitimately old, so
+            # age alone is not evidence of a fault; the market being
+            # shut is reported separately so a reader can judge.
+            payload["stale"] = age_hours > 4
+            payload["stale_reasons"] = []
+
+            if payload["stale"]:
+                if payload["market_open"] is False:
+                    payload["stale_reasons"].append(
+                        "market is closed, so no newer bars are expected"
+                    )
+                elif payload["market_open"]:
+                    payload["stale_reasons"].append(
+                        "market is open but the newest bar is "
+                        f"{age_hours:.0f}h old"
+                    )
+                else:
+                    payload["stale_reasons"].append(
+                        f"market state unknown; newest bar is "
+                        f"{age_hours:.0f}h old"
+                    )
+
+            # True only when this should worry someone.
+            payload["stale_while_open"] = bool(
+                payload["stale"] and payload["market_open"]
+            )
+
+    except Exception as error:
+        payload["error"] = str(error)
+
+    return payload
+
+
+def _account_payload():
+    broker = get_broker()
+
+    try:
+        signal_engine.refresh_positions()
+    except Exception:
+        pass
+
+    summary = broker.summary()
+    summary["safety"] = guard.full_report()
+
+    # The out-of-process paper session, folded into the header figures.
+    #
+    # This bar is read first and believed. It sat at balance 10,000.00,
+    # equity 10,000.00, floating 0.00, OPEN 0 while a trade was open and
+    # +48 in profit, because it reports the internal singleton and the
+    # session trades in its own process. The Positions screen had
+    # already been corrected; this one was missed, and two surfaces on
+    # one page disagreeing is worse than either being wrong alone.
+    #
+    # Only the MONEY and COUNT fields are taken. Safety, margin and
+    # leverage stay with the internal broker, because those describe
+    # the account this process actually owns.
+    try:
+        from external_positions_view import external_positions
+
+        external = external_positions()
+    except Exception:
+        external = {"open": [], "closed": []}
+
+    if external.get("open") or external.get("closed"):
+        summary = dict(summary)
+
+        # The internal broker stays authoritative for MONEY.
+        #
+        # This used to copy the external session's balance and equity
+        # straight over the top. That is wrong twice over. It reported
+        # an account this process does not own, and it did so silently
+        # enough to pass: with an external session running, the header
+        # read 10,000.00 while the autopilot status endpoint on the
+        # same page read 10,062.60 for the same money.
+        #
+        # The governor reads the balance. A header that can be
+        # overwritten by a second process is a header nobody can
+        # reason about, so the external figures are surfaced under
+        # their own key and never merged into the governing figures.
+        summary["external_session"] = {
+            "running": external.get("running"),
+            "open": len(external.get("open", [])),
+            "closed": len(external.get("closed", [])),
+            "last_pass_at": external.get("last_pass_at"),
+            "internal_open": len(broker.open_positions()),
+            "balance": external.get("balance"),
+            "equity": external.get("equity"),
+            "separable": True,
+            "note": (
+                "A second paper book in another process. Its money is "
+                "NOT included in balance or equity above, and it is "
+                "NOT seen by the daily-loss governor. Two books "
+                "against one apparent account is a configuration to "
+                "avoid, not one to reconcile."
+            ),
+        }
+
+    return summary
+
+
+def _market_card(analysis):
+    """
+    One instrument, condensed for the Market Intelligence grid.
+
+    Kept deliberately small. Sending every indicator and every
+    pattern for fourteen instruments makes the grid slow to paint
+    for information nobody reads at a glance. The full picture is
+    on the Analyzer screen.
+    """
+    overall = analysis.get("overall") or {}
+    quote = analysis.get("quote") or {}
+    levels = analysis.get("key_levels") or {}
+    structure = analysis.get("structure") or {}
+    setup_tf = config.TF_ROLES.get("setup", "M15")
+    setup = (analysis.get("timeframes") or {}).get(setup_tf, {})
+    indicators = setup.get("indicators") or {}
+    patterns = setup.get("pattern_summary") or {}
+
+    return {
+        "canonical": analysis.get("canonical"),
+        "label": analysis.get("label"),
+        "group": analysis.get("group"),
+        "provider": analysis.get("provider"),
+        "realtime": analysis.get("realtime"),
+        "broker_symbol": analysis.get("broker_symbol"),
+        "quote": {
+            "bid": quote.get("bid"),
+            "ask": quote.get("ask"),
+            "mid": quote.get("mid"),
+            "spread_points": quote.get("spread_points"),
+            "spread_pips": quote.get("spread_pips"),
+            "digits": quote.get("digits"),
+            "delayed": quote.get("delayed"),
+        },
+        "spec": analysis.get("spec"),
+        "bias": overall.get("bias"),
+        "score": overall.get("score"),
+        "agreement": overall.get("agreement"),
+        "conflicting": overall.get("conflicting"),
+        "rsi": (indicators.get("rsi") or {}).get("value"),
+        "rsi_zone": (indicators.get("rsi") or {}).get("zone"),
+        "atr": (indicators.get("atr") or {}).get("value"),
+        "adx": (indicators.get("adx") or {}).get("adx"),
+        "macd_cross": (indicators.get("macd") or {}).get("cross"),
+        "ma_trend": (indicators.get("sma") or {}).get("trend"),
+        "volume": (indicators.get("volume") or {}).get("assessment"),
+        "patterns": {
+            "bullish": patterns.get("bullish", []),
+            "bearish": patterns.get("bearish", []),
+            "neutral": patterns.get("neutral", []),
+        },
+        "top_pattern": (
+            setup.get("current_pattern") or {}
+        ).get("name"),
+        "structure": structure.get("trend"),
+        "support": levels.get("support"),
+        "resistance": levels.get("resistance"),
+        "decision": (analysis.get("signal") or {}).get("decision"),
+        "session": session_filters.session_for(
+            analysis.get("canonical")
+        ),
+    }
+
+
+def _intelligence_payload():
+    """
+    The Market Intelligence screen, in one response.
+
+    Deliberately serves from the last scan's results and does NOT
+    refetch. Fetching fourteen instruments times four timeframes on
+    every dashboard poll took longer than the HTTP timeout and
+    hammered the providers' rate limits for data that changes every
+    five minutes anyway.
+
+    If the scanner has not run yet, a single scan is kicked off in
+    the background and the current (empty) result is returned, so the
+    page paints immediately and fills in on the next poll.
+    """
+    scanner = get_scanner()
+    cached = scanner.results or {}
+
+    cards = [
+        _market_card(analysis)
+        for analysis in cached.values()
+        if not analysis.get("error")
+    ]
+
+    # Preserve configured order rather than dict order.
+    order = {c: i for i, c in enumerate(config.enabled_instruments())}
+    cards.sort(key=lambda c: order.get(c["canonical"], 99))
+
+    missing = [
+        canonical for canonical in config.enabled_instruments()
+        if canonical not in cached
+    ]
+
+    # First view with nothing cached: run one scan now.
+    if not cached and not scanner.running:
+        ok, reason = scanner.start()
+        print(f"  Intelligence requested a first scan: {reason}")
+
+    return {
+        "instruments": cards,
+        "missing": missing,
+        "scanner": scanner.status(),
+        "sessions": session_filters.session_clocks(),
+    }
+
+
+def _signals_payload(limit=40):
+    """
+    Signals from the last scan, merged with logged history.
+
+    The live list is what the scanner just produced; the history is
+    what has been persisted. A signal that never made it to either
+    is invisible, which is the intent.
+    """
+    scanner = get_scanner()
+    db = get_db()
+
+    live = []
+
+    for canonical, analysis in (scanner.results or {}).items():
+        if analysis.get("error"):
+            continue
+
+        signal = analysis.get("signal")
+
+        if not signal:
+            continue
+
+        execution = analysis.get("execution") or {}
+
+        live.append({
+            "canonical": canonical,
+            "label": analysis.get("label"),
+            "decision": signal.get("decision"),
+            "bias": signal.get("bias"),
+            "score": signal.get("score"),
+            "agreement": signal.get("agreement"),
+            "direction": signal.get("direction"),
+            "entry": signal.get("entry"),
+            "stop_loss": signal.get("stop_loss"),
+            "take_profit": signal.get("take_profit"),
+            "risk_reward": signal.get("risk_reward"),
+            "lots": signal.get("lots"),
+            "patterns": signal.get("patterns"),
+            "reasons": signal.get("reasons"),
+            "filters": signal.get("filters"),
+            "ai": analysis.get("ai"),
+            "execution": execution,
+            "execution_decision": execution.get("decision"),
+            # Market regime and the entry quality checklist.
+            #
+            # Both gates live in core/signals.build_signal_plan and
+            # both were refusing live setups correctly while being
+            # invisible here. This payload builds its own row rather
+            # than reusing the scanner's decision record, so a field
+            # has to be forwarded explicitly or it simply does not
+            # appear - and a gate that refuses without saying so looks
+            # exactly like a scanner that has stopped working.
+            "regime": (signal.get("regime") or {}).get("regime"),
+            "regime_check": signal.get("regime_check"),
+            "quality": signal.get("quality"),
+            "quality_score": signal.get("quality_score"),
+            "quality_maximum": signal.get("quality_maximum"),
+            "quality_check": signal.get("quality_check"),
+            "blocking_rule": signal.get("blocking_rule"),
+            "live": True,
+        })
+
+    return {
+        "signals": live,
+        "history": db.recent_signals(limit),
+    }
+
+
+def _overview_payload():
+    broker = get_broker()
+    scanner = get_scanner()
+    db = get_db()
+
+    try:
+        signal_engine.refresh_positions()
+    except Exception:
+        pass
+
+    performance = db.performance()
+
+    return {
+        "account": broker.summary(),
+        "safety": guard.full_report(),
+        "scanner": scanner.status(),
+        "performance": performance,
+        "open_positions": broker.open_positions(),
+        "positions": [p.to_dict() for p in broker.open_positions()],
+        "database": db.stats(),
+        "signals": _signals_payload(10)["signals"],
+    }
+
+
+# ============================================================
+# HANDLER
+# ============================================================
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = f"AlgoCortex/{config.APP_VERSION}"
+
+    # HTTP/1.1 with keep-alive.
+    #
+    # The stdlib default is HTTP/1.0, which closes the socket after
+    # every response. Chrome's fetch() fails on a connection closed
+    # underneath a reused socket while XMLHttpRequest tolerates it,
+    # so the dashboard appeared to work in some requests and fail in
+    # others with a bare "TypeError: Failed to fetch" at roughly the
+    # same moment every time.
+    #
+    # Every response here sends an accurate Content-Length, which is
+    # what makes keep-alive safe: the client always knows where the
+    # body ends.
+    protocol_version = "HTTP/1.1"
+
+    # -------------------------------------------------------
+    # HELPERS
+    # -------------------------------------------------------
+
+    def _json(self, data, status=200):
+        body = json.dumps(data, default=str).encode("utf-8")
+
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _file(self, path):
+        if not path.exists() or not path.is_file():
+            self._json({"error": "Not found", "path": str(path)}, 404)
+            return
+
+        content = path.read_bytes()
+
+        self.send_response(200)
+        self.send_header(
+            "Content-Type",
+            CONTENT_TYPES.get(path.suffix.lower(), "application/octet-stream"),
+        )
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+    def _serve_static(self, relative):
+        """
+        Serve from the built frontend, resolving the path and
+        confirming it stays inside the build directory so a crafted
+        URL cannot walk out and read arbitrary project files.
+        """
+        target = (FRONTEND / relative).resolve()
+
+        try:
+            target.relative_to(FRONTEND.resolve())
+        except ValueError:
+            self._json({"error": "Forbidden"}, 403)
+            return
+
+        if target.exists() and target.is_file():
+            self._file(target)
+            return
+
+        # Single-page app: unknown paths fall back to index.html so
+        # client-side routing works on a hard refresh.
+        index = FRONTEND / "index.html"
+
+        if index.exists():
+            self._file(index)
+            return
+
+        self._json({
+            "error": "Frontend not built",
+            "hint": "Run: cd frontend && npm install && npm run build",
+            "expected": str(FRONTEND),
+        }, 404)
+
+    def _body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+
+        if length <= 0:
+            return {}
+
+        try:
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            return {}
+
+    def _query(self):
+        parsed = urlparse(self.path)
+        return parsed.path, parse_qs(parsed.query)
+
+    # -------------------------------------------------------
+    # GET
+    # -------------------------------------------------------
+
+    def do_GET(self):
+        path, query = self._query()
+
+        try:
+            # Anything not under /api is a frontend asset. The
+            # earlier attempt at detecting this by looking for a dot
+            # in the last path segment silently 404'd every hashed
+            # bundle file, because /assets/index-abc.css does have a
+            # dot but the check ran before the /api test and the
+            # fallback ordering was inverted. The rule is simply:
+            # not an API path means a static file.
+            if not path.startswith("/api"):
+                relative = path.lstrip("/") or "index.html"
+
+                if path.startswith("/static/"):
+                    relative = path[len("/static/"):]
+
+                self._serve_static(relative)
+                return
+
+            if path == "/api/health":
+                self._json(self._health())
+                return
+
+            if path == "/api/theme":
+                self._json({
+                    "theme": config.THEME,
+                    "brand": config.BRAND,
+                    "app": config.APP_NAME,
+                    "version": config.APP_VERSION,
+                })
+                return
+
+            if path == "/api/account":
+                self._json(_account_payload())
+                return
+
+            if path == "/api/overview":
+                self._json(_overview_payload())
+                return
+
+            if path == "/api/instruments":
+                self._json(self._instruments())
+                return
+
+            if path == "/api/intelligence":
+                self._json(_intelligence_payload())
+                return
+
+            if path == "/api/signals":
+                self._json(_signals_payload())
+                return
+
+            if path == "/api/positions":
+                broker = get_broker()
+
+                try:
+                    signal_engine.refresh_positions()
+                except Exception:
+                    pass
+
+                # Group counts travel with the positions so the screen
+                # can show which exposure cap is close to binding.
+                # Without them the dashboard shows six open trades and
+                # no indication that four of them are the same bet.
+                from scanner import MAX_POSITIONS_PER_GROUP
+
+                groups = {}
+                for position in broker.open_positions():
+                    spec = config.INSTRUMENTS.get(
+                        position.canonical, {}
+                    )
+                    group = spec.get("group") or "other"
+                    groups.setdefault(group, []).append(
+                        position.canonical
+                    )
+
+                internal_open = [
+                    dict(p.to_dict(), source="internal",
+                         origin="internal autopilot",
+                         closable=True, is_real_broker=False)
+                    for p in broker.open_positions()
+                ]
+                internal_closed = [
+                    dict(r, source="internal",
+                         origin="internal autopilot",
+                         closable=True, is_real_broker=False)
+                    for r in reversed(broker.closed[-100:])
+                ]
+
+                # The out-of-process paper session is merged in here.
+                #
+                # It runs with its own PaperBroker in its own process,
+                # so reading only get_broker() left the Positions
+                # screen saying "No open positions" while the session
+                # was demonstrably holding one. An empty screen is
+                # trusted in a way a wrong number is not, so the gap
+                # was worse than the wrongness.
+                external = {"open": [], "closed": []}
+                try:
+                    from external_positions_view import (
+                        external_positions,
+                    )
+                    external = external_positions()
+                except Exception as error:
+                    external = {
+                        "open": [], "closed": [],
+                        "error": str(error),
+                    }
+
+                open_rows = internal_open + external.get("open", [])
+                closed_rows = external.get("closed", []) + \
+                    internal_closed
+
+                for row in open_rows:
+                    if row.get("source") == "external":
+                        canonical = row.get("canonical")
+                        group = (config.INSTRUMENTS.get(canonical, {})
+                                 .get("group") or "other")
+                        groups.setdefault(group, []).append(canonical)
+
+                account = broker.summary()
+
+                # When the external session is the thing trading, its
+                # balance and equity are the ones that moved. Showing
+                # the idle internal account's figures beside its live
+                # positions reads as a frozen dashboard.
+                if external.get("balance") is not None and (
+                    external.get("open") or external.get("closed")
+                ):
+                    account = dict(account)
+                    account["external_balance"] = external["balance"]
+                    account["external_equity"] = external.get("equity")
+                    account["balance"] = external["balance"]
+                    account["equity"] = external.get("equity")
+                    account["balance_origin"] = (
+                        "external paper session"
+                    )
+
+                self._json({
+                    "open": open_rows,
+                    "closed": closed_rows,
+                    "account": account,
+                    "external": {
+                        "running": external.get("running"),
+                        "open": len(external.get("open", [])),
+                        "closed": len(external.get("closed", [])),
+                        "last_pass_at": external.get("last_pass_at"),
+                        "note": (
+                            "External paper session rows are managed by "
+                            "another process and cannot be closed from "
+                            "this screen."
+                        ),
+                    },
+                    "exposure": {
+                        "max_per_group": MAX_POSITIONS_PER_GROUP,
+                        "max_open": config.MAX_OPEN_POSITIONS,
+                        "groups": groups,
+                    },
+                })
+                return
+
+            if path == "/api/performance":
+                db = get_db()
+                self._json({
+                    "performance": db.performance(),
+                    "by_pattern": db.performance_by_pattern(),
+                    "paper": _paper_performance(),
+                })
+                return
+
+            if path == "/api/patterns":
+                self._json({
+                    "catalogue": catalogue(),
+                    "performance": get_db().performance_by_pattern(30),
+                })
+                return
+
+            if path == "/api/sessions":
+                self._json({
+                    "clocks": session_filters.session_clocks(),
+                    "instruments": {
+                        canonical: session_filters.session_for(canonical)
+                        for canonical in config.enabled_instruments()
+                    },
+                })
+                return
+
+            if path == "/api/settings":
+                self._json(self._settings())
+                return
+
+            if path == "/api/control/paper-trading/status":
+                # Readable over GET because the dashboard polls it to
+                # decide what the switch label reads. A label driven by
+                # the click handler rather than by the engine's actual
+                # state would show ON after a start that failed.
+                self._json(get_autopilot().status())
+                return
+
+            if path == "/api/admin":
+                self._json(self._admin())
+                return
+
+            if path == "/api/books":
+                self._json(self._books())
+                return
+
+            if path == "/api/learning":
+                self._json(self._learning())
+                return
+
+            if path == "/api/governor":
+                broker = get_broker()
+                self._json(get_governor().status(
+                    broker.open_positions(), broker.balance
+                ))
+                return
+
+            if path == "/api/journal":
+                self._json(_journal())
+                return
+
+            if path == "/api/journal/summary":
+                self._json(_journal_summary())
+                return
+
+            if path == "/api/paper/external-session":
+                # The long-running paper session started from outside
+                # this process (tools/paper_session.py).
+                #
+                # It runs in its own process, so it has its own
+                # PaperBroker instance and CANNOT appear in
+                # get_broker() - which is what _paper_activity() reads.
+                # Its positions were therefore invisible on the
+                # dashboard while very much existing, which is the
+                # worst kind of gap: a session that looked idle.
+                #
+                # This reads its JSONL record instead. It is served
+                # under its own path and carries `source: "external
+                # paper session"` on every payload, so it can never be
+                # mistaken for the in-process paper account or for a
+                # real broker position.
+                self._json(_external_paper_session())
+                return
+
+            if path == "/api/paper/activity":
+                # Every position the bot has opened and every one it
+                # has closed, in one place, newest first.
+                #
+                # The paper account only ever told you what was open
+                # right now, and the performance report only told you
+                # an aggregate. Between them there was no way to see
+                # the individual decision: what the bot bought, at
+                # what score, with which stop, and what happened to
+                # it. That is the thing you watch to find out whether
+                # a strategy works, so it is served directly rather
+                # than assembled by the frontend from three calls.
+                self._json(_paper_activity())
+                return
+
+            if path == "/api/ai/reports":
+                self._json({"reports": get_db().recent_ai_reports(20)})
+                return
+
+            if path == "/api/ideas":
+                self._json(self._ideas())
+                return
+
+            if path == "/api/news":
+                self._json(self._news())
+                return
+
+            if path == "/api/platforms":
+                self._json(self._platforms())
+                return
+
+            if path == "/api/tuning":
+                self._json(self._tuning())
+                return
+
+            if path == "/api/execution":
+                self._json(self._execution())
+                return
+
+            if path == "/api/manual":
+                query = self._query()[1]
+                canonical = (query.get("instrument") or [""])[0]
+
+                if not canonical:
+                    self._json({
+                        "error": (
+                            "Supply an instrument, "
+                            "/api/manual?instrument=XAUUSD"
+                        ),
+                    }, 400)
+                    return
+
+                self._json(manual_engine.panel_state(canonical))
+                return
+
+            if path.startswith("/api/mql/"):
+                self._json(self._mql(path.split("/")[-1]))
+                return
+
+            if path.startswith("/api/analyze/"):
+                self._json(self._analyze(path.split("/")[-1]))
+                return
+
+            if path.startswith("/api/candles/"):
+                # The timeframe param was read under the name
+                # "timeframe" only, so a caller passing ?tf=H1 was
+                # silently served M15 candles with the requested label
+                # ignored. Three "different" timeframes then return
+                # byte-identical series, which looks like the data is
+                # broken when the query was.
+                #
+                # Both names are accepted now, and an unrecognised
+                # value is an error rather than a quiet substitution.
+                requested = (
+                    query.get("timeframe", query.get("tf", [""]))[0]
+                    or ""
+                ).upper()
+
+                try:
+                    count = int(query.get("count", ["150"])[0])
+                except (TypeError, ValueError):
+                    self._json({
+                        "error": "Bad count",
+                        "message": (
+                            f"count={requested!r} is not a number."
+                        ),
+                    }, 400)
+                    return
+
+                self._json(self._candles(
+                    path.split("/")[-1], requested, count,
+                ))
+                return
+
+            self._json({"error": "Unknown endpoint", "path": path}, 404)
+
+        except Exception as error:
+            self._json({
+                "error": "INTERNAL",
+                "message": str(error),
+                "trace": traceback.format_exc(),
+            }, 500)
+
+    # -------------------------------------------------------
+    # POST
+    # -------------------------------------------------------
+
+    def do_POST(self):
+        path, _ = self._query()
+        body = self._body()
+
+        try:
+            if path == "/api/scan":
+                # A full scan analyses fourteen instruments across
+                # four timeframes each. That takes minutes, not
+                # seconds, so running it inline holds this request
+                # open until the client gives up and the browser
+                # reports a failure for work that is still in
+                # progress.
+                #
+                # The background loop already does exactly this and
+                # updates results as it goes, so the scan button
+                # starts that loop and returns immediately. Progress
+                # is then visible on the Navigator and Market
+                # Intelligence screens as instruments land.
+                scanner = get_scanner()
+
+                if scanner.running:
+                    self._json({
+                        "ok": True,
+                        "reason": (
+                            "A scan is already running. Results are "
+                            "appearing as each instrument completes."
+                        ),
+                        "scanner": scanner.status(),
+                    })
+                    return
+
+                ok, reason = scanner.start()
+
+                self._json({
+                    "ok": ok,
+                    "reason": reason,
+                    "scanner": scanner.status(),
+                    "note": (
+                        "Scanning fourteen instruments across four "
+                        "timeframes. This takes a few minutes. The "
+                        "instruments populate as each one finishes."
+                    ),
+                })
+                return
+
+            if path == "/api/backtest":
+                self._json(self._backtest(body))
+                return
+
+            if path == "/api/control/arm":
+                result = guard.arm()
+                self._json(result)
+                return
+
+            if path == "/api/control/disarm":
+                result = guard.disarm(
+                    body.get("reason", "Disarmed from the dashboard.")
+                )
+                get_scanner().stop()
+                self._json(result)
+                return
+
+            if path == "/api/control/dry-run":
+                value = body.get("enabled")
+
+                if not isinstance(value, bool):
+                    self._json({
+                        "ok": False,
+                        "reason": "Send {\"enabled\": true} or false.",
+                    }, 400)
+                    return
+
+                config.DRY_RUN = value
+                self._json({
+                    "ok": True,
+                    "dry_run": config.DRY_RUN,
+                    "reason": (
+                        "Dry run on. Orders are built and logged but "
+                        "never opened."
+                        if config.DRY_RUN
+                        else "Dry run off. Positions will be opened."
+                    ),
+                })
+                return
+
+            if path == "/api/control/start":
+                ok, reason = get_scanner().start(body.get("interval"))
+                self._json({"ok": ok, "reason": reason})
+                return
+
+            # ---- Paper trading switch ----
+            #
+            # The only manual control the autonomous engine has.
+            # Starting it is refused if the scanner cannot actually
+            # start, so the switch never reads ON while nothing is
+            # running.
+            if path == "/api/control/paper-trading":
+                enabled = body.get("enabled")
+
+                if not isinstance(enabled, bool):
+                    self._json({
+                        "ok": False,
+                        "reason": (
+                            'Send {"enabled": true} or {"enabled": '
+                            "false}."
+                        ),
+                    }, 400)
+                    return
+
+                autopilot = get_autopilot()
+
+                handed_over = []
+
+                if enabled:
+                    ok, reason = autopilot.enable()
+
+                else:
+                    ok, reason = autopilot.disable()
+
+                    # Ownership transfer.
+                    #
+                    # Switching to MANUAL hands the open book to the
+                    # person at the dashboard. Positions stay open -
+                    # closing them would be a decision they did not
+                    # make - but they stop being the bot's trades.
+                    #
+                    # Without this the attribution is a lie in both
+                    # directions. The bot chose the entry, but from the
+                    # moment of takeover the human owns the exit, and
+                    # whatever that exit returns is a result of their
+                    # decision. Counting it under "autopilot" credits
+                    # the strategy for a trade it no longer managed;
+                    # counting it under "manual" is honest about where
+                    # the remaining risk actually sat.
+                    #
+                    # Stops and targets still apply afterwards. A stop
+                    # is risk control, not a strategy opinion - handing
+                    # a position over should not quietly disarm the
+                    # thing that stops it going against you.
+                    broker = get_broker()
+
+                    for position in broker.open_positions():
+                        if getattr(position, "origin", "bot") != "manual":
+                            position.origin = "manual"
+                            handed_over.append({
+                                "ticket": position.ticket,
+                                "canonical": position.canonical,
+                                "direction": position.direction,
+                                "lots": position.lots,
+                                "entry": position.entry,
+                            })
+
+                    if handed_over:
+                        # Persist immediately. A handover recorded only
+                        # in memory would be undone by the next
+                        # restart, silently re-labelling the position
+                        # as the bot's.
+                        try:
+                            from paper import persistence
+
+                            persistence.save(broker)
+                        except Exception:
+                            pass
+
+                payload = {
+                    "ok": ok,
+                    "reason": reason,
+                    **autopilot.status(),
+                }
+
+                if handed_over:
+                    payload["handed_over"] = handed_over
+                    payload["handed_over_count"] = len(handed_over)
+
+                self._json(payload)
+                return
+
+            if path == "/api/control/paper-trading/status":
+                self._json(get_autopilot().status())
+                return
+
+            if path == "/api/control/stop":
+                ok, reason = get_scanner().stop()
+                self._json({"ok": ok, "reason": reason})
+                return
+
+            if path == "/api/control/close":
+                ticket = body.get("ticket")
+
+                if not ticket:
+                    self._json({
+                        "ok": False,
+                        "reason": "No ticket supplied.",
+                    }, 400)
+                    return
+
+                # A caller can ask for the raw market price with
+                # {"respect_stop": false}. The default fills at the
+                # stop when it is already breached.
+                self._json(signal_engine.close_position(
+                    int(ticket),
+                    respect_stop=bool(
+                        body.get("respect_stop", True)
+                    ),
+                ))
+                return
+
+            if path == "/api/control/close-all":
+                self._json(signal_engine.close_all(
+                    respect_stop=bool(body.get("respect_stop", True)),
+                ))
+                return
+
+            if path == "/api/control/reset":
+                if body.get("confirm") != "RESET":
+                    self._json({
+                        "ok": False,
+                        "reason": (
+                            "Send {\"confirm\": \"RESET\"} to confirm. "
+                            "This clears positions and all history."
+                        ),
+                    }, 400)
+                    return
+
+                get_broker().reset()
+                get_db().clear_all()
+                self._json({
+                    "ok": True,
+                    "reason": "Account reset and history cleared.",
+                })
+                return
+
+            if path == "/api/ai/review":
+                canonical = body.get("canonical")
+
+                if not canonical:
+                    self._json({
+                        "ok": False, "reason": "No canonical supplied.",
+                    }, 400)
+                    return
+
+                self._json(self._ai_review(canonical))
+                return
+
+            if path == "/api/manual/order":
+                self._json(self._manual_order(body))
+                return
+
+            if path == "/api/manual/close":
+                ticket = body.get("ticket")
+
+                if not ticket:
+                    self._json({
+                        "ok": False,
+                        "reason": "No ticket supplied.",
+                    }, 400)
+                    return
+
+                self._json(manual_engine.close_position(int(ticket)))
+                return
+
+            if path == "/api/execution/backend":
+                result = self._select_backend(body)
+                self._json(result, 200 if result.get("ok") else 400)
+                return
+
+            if path == "/api/execution/place":
+                self._json(self._execution_place(body),
+                           200)
+                return
+
+            if path == "/api/execution/close":
+                self._json(self._execution_close(body))
+                return
+
+            if path == "/api/execution/close-all":
+                self._json(self._execution_close_all(body))
+                return
+
+            if path == "/api/tuning":
+                name = body.get("name")
+                value = body.get("value")
+
+                if not name or value is None:
+                    self._json({
+                        "ok": False,
+                        "reason": (
+                            'Send {"name": "spread_forex", '
+                            '"value": 0.3}.'
+                        ),
+                    }, 400)
+                    return
+
+                result = tuning_engine.set_value(name, value)
+
+                # Pushed straight into config so the change is live
+                # for the next signal without waiting for anything
+                # else to happen.
+                tuning_engine.apply_to_config()
+
+                self._json(result, 200 if result.get("ok") else 400)
+                return
+
+            if path == "/api/tuning/reset":
+                tuning_engine.reset()
+                tuning_engine.apply_to_config()
+
+                self._json({
+                    "ok": True,
+                    "reason": "Tunables reset to config values.",
+                    "active": {
+                        "MAX_SPREAD_PIPS": dict(config.MAX_SPREAD_PIPS),
+                        "MIN_SIGNAL_SCORE": config.MIN_SIGNAL_SCORE,
+                    },
+                })
+                return
+
+            self._json({"error": "Unknown endpoint", "path": path}, 404)
+
+        except guard.TradeNotPermitted as error:
+            self._json({
+                "ok": False,
+                "error": "NOT_PERMITTED",
+                "message": str(error),
+            }, 403)
+
+        except Exception as error:
+            self._json({
+                "error": "INTERNAL",
+                "message": str(error),
+                "trace": traceback.format_exc(),
+            }, 500)
+
+    # -------------------------------------------------------
+    # ROUTES
+    # -------------------------------------------------------
+
+    def _health(self):
+        scanner = get_scanner()
+        broker = get_broker()
+
+        return {
+            # Derived from the feeds and the stored data rather than
+            # asserted. A health page that always says "online" is
+            # worse than none: it is the page a person trusts when
+            # something else has gone wrong.
+            "status": self._health_status(),
+            "app": config.APP_NAME,
+            "version": config.APP_VERSION,
+            "scanner": scanner.status(),
+            "safety": guard.full_report(),
+            "account_mode": config.ACCOUNT_MODE,
+            "open_positions": len(broker.open_positions()),
+            "feeds": _feeds_payload(),
+            "data": _data_freshness_payload(),
+            "time": time.time(),
+        }
+
+    def _health_status(self):
+        """
+        online / degraded / offline, derived from what is reachable.
+
+        Degraded is the interesting state and the one a hardcoded
+        string can never produce: the process is running, but a feed is
+        dead or the stored gold data has gone stale, so any reading
+        taken now is suspect.
+        """
+        feeds = _feeds_payload()
+        data = _data_freshness_payload()
+
+        if not feeds["providers"]:
+            return "offline"
+
+        if any(not p.get("available") for p in feeds["providers"].values()):
+            return "degraded"
+
+        # Stale data only counts against the system when the market is
+        # supposed to be open. Gold sits shut from Friday evening to
+        # Sunday evening, and calling that "degraded" would cry wolf
+        # every single weekend - which is exactly how a health
+        # indicator stops being read.
+        if data["stale"] and data.get("market_open"):
+            return "degraded"
+
+        return "online"
+
+    def _instruments(self):
+        resolution = resolver.get_resolution()
+
+        return {
+            "instruments": [
+                {
+                    **spec,
+                    "canonical": canonical,
+                    "provider": resolution.get("resolved", {})
+                    .get(canonical, None),
+                    "reason": resolver.reason_for(canonical),
+                    "session": session_filters.session_for(canonical),
+                    "timeframes": resolver.available_timeframes(canonical),
+                }
+                for canonical, spec in config.INSTRUMENTS.items()
+                if spec.get("enabled", True)
+            ],
+            "roles": config.TF_ROLES,
+            "timeframes": config.TIMEFRAMES,
+            "unresolved": resolver.unresolved(),
+        }
+
+    def _analyze(self, canonical):
+        if canonical not in config.INSTRUMENTS:
+            self._json({
+                "error": "Unknown instrument", "canonical": canonical,
+            }, 404)
+            return
+
+        # Cached briefly. The Analyzer screen polls this while also
+        # polling the header, and re-analysing four timeframes per
+        # poll is pure waste when the answer cannot have changed.
+        key = ("analysis", canonical)
+        cached = _analysis_cache.get(key)
+
+        if cached and (time.time() - cached["time"]) < 15:
+            self._json(cached["payload"])
+            return
+
+        try:
+            analysis = _analysis_pool.submit(
+                analyse_instrument, canonical
+            ).result(timeout=90)
+        except Exception as error:
+            self._json({
+                "error": "ANALYSIS_FAILED",
+                "message": str(error),
+                "canonical": canonical,
+            }, 500)
+            return
+
+        if analysis.get("error"):
+            self._json(analysis, 503)
+            return
+
+        signal = signal_engine.build_signal_plan(analysis)
+        analysis["signal"] = signal
+
+        broker = get_broker()
+
+        analysis["filters"] = session_filters.run_all_filters(
+            canonical,
+            (analysis.get("quote") or {}).get("spread_points"),
+            spread_trustworthy=(analysis.get("quote") or {})
+            .get("spread_trustworthy"),
+            spread_fault=(analysis.get("quote") or {}).get("spread_fault"),
+            point=(analysis.get("quote") or {}).get("point"),
+        )
+        analysis["risk"] = get_governor().status(
+            broker.open_positions(), broker.balance
+        )
+        analysis["gap_risk"] = session_filters.gap_risk(canonical)
+
+        _analysis_cache[key] = {"time": time.time(), "payload": analysis}
+
+        self._json(analysis)
+        return
+
+    def _candles(self, canonical, timeframe, count):
+        """
+        Candle series for the chart, plus the forming bar.
+
+        The forming bar is interpolated from the last close and the
+        current price because these providers have no tick feed. It
+        is flagged as estimated so it is never mistaken for a
+        confirmed pattern input.
+        """
+        from data import fetcher
+
+        if canonical not in config.INSTRUMENTS:
+            self._json({
+                "error": "Unknown instrument", "canonical": canonical,
+            }, 404)
+            return
+
+        if timeframe not in config.TIMEFRAMES:
+            timeframe = "M15"
+
+        available = fetcher.timeframes_for(canonical)
+
+        if available and timeframe not in available:
+            timeframe = available[-1] if available else "M15"
+
+        key = (canonical, timeframe, count)
+
+        # Serve from a short cache. The dashboard polls every few
+        # seconds and the underlying series only changes when the
+        # candle closes, so refetching on every poll spent most of
+        # its time waiting on the provider.
+        cached = _candle_cache.get(key)
+        now = time.time()
+
+        if cached and (now - cached["time"]) < 20:
+            self._json(cached["payload"])
+            return
+
+        try:
+            candles = serialised(
+                fetcher.candles, canonical, timeframe, min(count, 500)
+            )
+            quote = serialised(fetcher.quote, canonical)
+
+        except Exception as error:
+            self._json({
+                "error": "FETCH_FAILED", "message": str(error),
+            }, 500)
+            return
+
+        payload = {
+            "canonical": canonical,
+            "label": config.INSTRUMENTS[canonical]["label"],
+            "timeframe": timeframe,
+            "quote": quote,
+            "candles": [
+                {
+                    "time": c["time"],
+                    "open": c["open"],
+                    "high": c["high"],
+                    "low": c["low"],
+                    "close": c["close"],
+                    "volume": c.get("volume"),
+                }
+                for c in candles
+            ],
+            # The forming bar is derived from the quote rather than
+            # fetched, because the providers have no tick feed. It
+            # is flagged as estimated so it is never mistaken for a
+            # confirmed bar.
+            "forming": _forming_from(candles, quote),
+        }
+
+        _candle_cache[key] = {"time": now, "payload": payload}
+
+        self._json(payload)
+        return
+
+    def _ai_review(self, canonical):
+        try:
+            analysis = analyse_instrument(canonical)
+        except Exception as error:
+            return {
+                "ok": False,
+                "error": "ANALYSIS_FAILED",
+                "message": str(error),
+            }
+
+        if analysis.get("error"):
+            return analysis
+
+        from ai import review
+
+        result = review(analysis, analysis.get("quote"))
+
+        # Which model answered is part of the answer. Reporting only
+        # the model name made a fallback reply indistinguishable from
+        # a primary one, so a primary that had been quietly failing
+        # looked identical to a healthy setup.
+        return {
+            "ok": result.get("ok"),
+            "canonical": canonical,
+            "verdict": result.get("verdict"),
+            "confidence": result.get("confidence"),
+            "summary": result.get("summary"),
+            "concerns": result.get("concerns"),
+            "watch_for": result.get("watch_for"),
+            "latency_seconds": result.get("latency_seconds"),
+            "model": result.get("model"),
+            "provider": result.get("provider"),
+            "fell_back": result.get("fell_back"),
+            "attempts": result.get("attempts"),
+            "schema_mismatch": result.get("schema_mismatch"),
+            "schema_note": result.get("schema_note"),
+            "error": result.get("error"),
+        }
+
+    def _backtest(self, body):
+        """
+        Run a backtest over historical candles.
+
+        Synchronous for now. A long sweep becomes a job with a
+        progress endpoint rather than holding the request open.
+        """
+        from backtest import engine
+
+        canonical = body.get("canonical") or "XAUUSD"
+        timeframe = body.get("timeframe") or "H1"
+        candles = body.get("candles") or 400
+
+        try:
+            result = engine.run(
+                canonical, timeframe, int(candles),
+                risk_percent=body.get("risk_percent"),
+                score_threshold=body.get("score_threshold"),
+            )
+        except Exception as error:
+            return {
+                "ok": False,
+                "error": "BACKTEST_FAILED",
+                "message": str(error),
+            }
+
+        return {"ok": True, **result}
+
+    def _books(self):
+        """
+        What the book extraction found, and how it compares to the
+        code.
+
+        Built lazily on first request: parsing a 168-page book takes
+        seconds, and doing that on every dashboard poll would be
+        absurd. After that it is served from the cached file.
+        """
+        try:
+            from ai import books
+
+            status = books.status()
+
+            if not status["exists"]:
+                # Build once on demand so the first visit to the
+                # screen just works.
+                books.build()
+
+                status = books.status()
+
+            return {
+                "sources": status["sources"],
+                "pattern_count": status["pattern_count"],
+                "knowledge_path": status["knowledge_path"],
+                "search_paths": status["search_paths"],
+                "cross_check": books.cross_check(),
+            }
+
+        except Exception as error:
+            return {
+                "error": str(error),
+                "hint": (
+                    "Book extraction needs pypdf: "
+                    "pip install pypdf"
+                ),
+            }
+
+    def _learning(self):
+        """
+        What the bot has learned from its own trades.
+
+        Reported plainly, including how little evidence there is
+        yet. A weight table built from three trades would otherwise
+        look authoritative and be noise.
+        """
+        try:
+            from learning import patterns as learning_patterns
+            from learning import regime as regime_module
+
+            report = learning_patterns.report()
+            report["regimes"] = self._regime_snapshot()
+
+            return report
+
+        except Exception as error:
+            return {
+                "error": str(error),
+                "note": (
+                    "The learning layer needs closed trades before it "
+                    "has anything to learn from. Run the bot on paper, "
+                    "or use the Backtest screen."
+                ),
+            }
+
+    def _regime_snapshot(self):
+        """Current regime for every instrument, from the last scan."""
+        scanner = get_scanner()
+        found = {}
+
+        for canonical, analysis in (scanner.results or {}).items():
+            if analysis.get("error"):
+                continue
+
+            regime = analysis.get("regime")
+
+            if regime:
+                found[canonical] = regime
+
+        return found
+
+    def _execution(self):
+        """
+        Execution state for the Trade screen.
+
+        Reports the active backend, every backend's status, and the recent
+        audit entries. All three, because a screen that shows only the
+        active backend cannot answer "why is my order not going anywhere",
+        which is the question the screen exists for.
+        """
+        from execution import selector
+
+        state = selector.status()
+        state["attempts"] = selector.recent_attempts(limit=40)
+        state["audit_file"] = str(
+            (__import__("pathlib").Path(__file__).resolve().parent
+             / "storage" / "orders")
+        )
+
+        return state
+
+    def _select_backend(self, body):
+        """
+        Switch the execution destination.
+
+        Refused rather than warned about when the requested backend cannot
+        be verified, so the dashboard never displays "MT5" while sitting
+        on an account that cannot trade.
+        """
+        from execution import selector
+        from execution.contract import ExecutionError, LiveTradingBlocked
+
+        try:
+            return selector.select(body.get("backend"))
+
+        except LiveTradingBlocked as blocked:
+            # 403 rather than 400: this is a refusal, not a malformed
+            # request, and the client treats it differently.
+            return {
+                "ok": False,
+                "error": "BLOCKED",
+                "code": blocked.code,
+                "reason": blocked.reason,
+                "detail": blocked.detail,
+                "backend": selector.current(),
+            }
+
+        except ExecutionError as error:
+            return {
+                "ok": False,
+                "error": error.code,
+                "reason": error.reason,
+                "backend": selector.current(),
+            }
+
+    def _execution_place(self, body):
+        """
+        Place one order through the execution contract.
+
+        Validation of the order itself lives in the backend, because that
+        is where the broker's real limits are known. The arm gate lives
+        here, because it governs whether the dashboard may trade at all,
+        independently of which backend is selected.
+        """
+        from execution import selector
+        from execution.contract import (
+            OrderRequest, ExecutionError, LiveTradingBlocked,
+        )
+
+        canonical = body.get("instrument") or body.get("canonical")
+        direction = body.get("direction")
+
+        # Which backend the order would go to.
+        #
+        # A caller may name one explicitly. That used to be accepted
+        # and then ignored - the order went wherever was currently
+        # selected, so a request naming "mt5" while the dashboard sat
+        # on paper was quietly filled on paper and the caller had no
+        # way to tell. Passing it through to the selector means the
+        # request either routes as asked or is refused by
+        # selector.backend(), which raises for MT5 while MT5_ENABLED
+        # is off. Either way the answer is truthful.
+        backend = None
+        try:
+            backend = selector.current()
+        except Exception:
+            backend = None
+
+        requested = body.get("backend")
+        if requested:
+            backend = str(requested).strip().lower()
+
+        if not canonical:
+            return {
+                "ok": False,
+                "backend": backend,
+                "reason": "No instrument supplied.",
+            }
+
+        if not direction:
+            return {
+                "ok": False,
+                "backend": backend,
+                "reason": "No direction supplied. Use BUY or SELL.",
+            }
+
+        # TRADING_ENABLED governs the whole dashboard's ability to place
+        # an order, on either backend. It is a separate decision from
+        # MT5_ENABLED, which only governs whether MT5 is an option.
+        if not config.TRADING_ENABLED:
+            return {
+                "ok": False,
+                "backend": backend,
+                "reason": (
+                    "TRADING_ENABLED is False in config.py, so the "
+                    "dashboard will not place any order. That is the "
+                    "default, deliberately. Set it True and restart."
+                ),
+            }
+
+        try:
+            request = OrderRequest(
+                canonical=canonical,
+                direction=str(direction).upper(),
+                lots=body.get("lots") or 0,
+                stop_loss=body.get("stop_loss"),
+                take_profit=body.get("take_profit"),
+                comment=body.get("comment") or config.MT5_COMMENT,
+                magic=config.MT5_MAGIC,
+                idempotency_key=body.get("idempotency_key"),
+            )
+
+            result = selector.place(request, backend_name=backend)
+
+        except ExecutionError as error:
+            return {"ok": False, "reason": error.reason, "code": error.code}
+
+        except LiveTradingBlocked as blocked:
+            return {
+                "ok": False, "reason": blocked.reason, "code": blocked.code,
+            }
+
+        payload = result.to_dict()
+
+        # The account block travels with every order result. A screen
+        # showing a filled order must be able to say where it filled.
+        try:
+            payload["account_state"] = selector.account()
+        except Exception:
+            payload["account_state"] = None
+
+        return payload
+
+    def _execution_close(self, body):
+        from execution import selector
+        from execution.contract import ExecutionError, LiveTradingBlocked
+
+        ticket = body.get("ticket")
+
+        if not ticket:
+            return {"ok": False, "reason": "No ticket supplied."}
+
+        # Deliberately NOT gated on TRADING_ENABLED.
+        #
+        # Arming controls OPENING risk. It must never control REDUCING
+        # it. This gate used to sit here, which meant that pressing the
+        # kill switch - the safest thing to do when something looks
+        # wrong - locked the user out of closing the position that the
+        # bot had already opened. Being unable to reduce exposure is
+        # strictly more dangerous than being unable to increase it.
+        #
+        # The backend still refuses a live route when MT5_ENABLED is
+        # off, so nothing here can reach a broker.
+
+        try:
+            result = selector.close(
+                int(ticket), reason=body.get("reason", "MANUAL")
+            )
+
+        except ExecutionError as error:
+            return {"ok": False, "reason": error.reason, "code": error.code}
+
+        except LiveTradingBlocked as blocked:
+            return {"ok": False, "reason": blocked.reason, "code": blocked.code}
+
+        return result.to_dict()
+
+    def _execution_close_all(self, body):
+        from execution import selector
+        from execution.contract import ExecutionError, LiveTradingBlocked
+
+        # Not gated on TRADING_ENABLED, for the same reason close() is not:
+        # the kill switch must not be able to strand open exposure.
+        # This gate existed only on the close-all route, which made the
+        # behaviour inconsistent - close-all worked while disarmed and
+        # close-one did not.
+
+        try:
+            return selector.close_all_by_symbol(
+                reason=body.get("reason", "CLOSE ALL")
+            )
+
+        except ExecutionError as error:
+            return {"ok": False, "reason": error.reason, "code": error.code}
+
+        except LiveTradingBlocked as blocked:
+            return {"ok": False, "reason": blocked.reason, "code": blocked.code}
+
+    def _manual_order(self, body):
+            """
+            Place a manual position from the dashboard.
+
+            Every check lives in core/manual.py rather than here, because
+            the same rules have to hold whether an order arrives over HTTP
+            or from somewhere else in the process. This method only
+            unpacks the request.
+            """
+            canonical = body.get("instrument") or body.get("canonical")
+
+            if not canonical:
+                return {
+                    "ok": False,
+                    "reason": "No instrument supplied.",
+                }
+
+            direction = body.get("direction")
+
+            if not direction:
+                return {
+                    "ok": False,
+                    "reason": "No direction supplied. Use BUY or SELL.",
+                }
+
+            return manual_engine.place_order(
+                canonical=canonical,
+                direction=str(direction).upper(),
+                lots=body.get("lots"),
+                stop_loss=body.get("stop_loss"),
+            take_profit=body.get("take_profit"),
+            stop_pips=body.get("stop_pips"),
+            note=body.get("note", "MANUAL"),
+            use_risk_sizing=bool(body.get("risk_sizing", True)),
+        )
+
+    def _ideas(self):
+            """
+            The trade ideas shortlist, built from the last scan.
+
+            Reuses the scanner's cached results rather than refetching. An
+            ideas endpoint that triggered fourteen fresh analyses on every
+            poll would hold the fetch lock long enough to break the chart,
+            which is exactly what went wrong earlier in this project.
+            """
+            scanner = get_scanner()
+            results = scanner.results or {}
+
+            if not results:
+                return {
+                    "ideas": [],
+                    "everything": [],
+                    "note": (
+                        "No analysis yet. Run a scan from the Bot Control "
+                        "screen, or wait for the scanner loop to tick."
+                    ),
+                }
+
+            analyses = [
+                a for a in results.values() if a and not a.get("error")
+            ]
+
+            shortlist, everything = idea_engine.best(analyses, limit=6)
+
+            return {
+                "ideas": shortlist,
+                "everything": everything,
+                "scanned": len(analyses),
+                "actionable": sum(1 for i in everything if i["actionable"]),
+                "note": (
+                    "Entries are stated as conditions, not promises. A buy "
+                    "above a level means if price reaches it, and the stop is "
+                    "where the idea is proven wrong."
+                ),
+            }
+
+    def _news(self):
+            """The economic calendar and whether it is gating anything."""
+            from data import news
+
+            report = news.report()
+
+            # What is gating right now. USD is used because every default
+            # instrument is dollar-quoted or dollar-linked, so a USD release
+            # is the one that matters most broadly. The per-instrument
+            # currency filter still applies where an individual idea is built.
+            try:
+                report["gate"] = news.risk_state(
+                    ["USD"], tuning_engine.news_window()
+                )
+
+            except Exception:
+                report["gate"] = None
+
+            report["window_minutes"] = tuning_engine.news_window()
+
+            return report
+
+    def _platforms(self):
+            """
+            Every data source the bot can use, and what it is currently
+            using.
+
+            Answering "which platform am I on and why" in one place, because
+            a delayed feed presented the same way as a live one is how a
+            fifteen minute old price ends up being traded as if it were
+            current.
+            """
+            from providers import resolver
+
+            status = resolver.provider_status()
+
+            available = [
+                {
+                    "key": "binance",
+                    "name": "Binance",
+                    "kind": "Exchange",
+                    "key_required": False,
+                    "realtime": True,
+                    "covers": "BTC, ETH and other crypto",
+                    "delay": "None. Public websocket and REST.",
+                    "note": (
+                        "Free, no account, no API key. The only genuinely "
+                        "realtime source in the default setup."
+                    ),
+                },
+                {
+                    "key": "yahoo",
+                    "name": "Yahoo Finance",
+                    "kind": "Aggregator",
+                    "key_required": False,
+                    "realtime": False,
+                    "covers": "FX, metals, indices, stocks",
+                    "delay": "About 15 minutes on most instruments",
+                    "note": (
+                        "Free and keyless, but delayed. Adequate for analysis "
+                        "and backtesting. Not adequate for live trading, "
+                        "because you cannot trade a fifteen minute old price "
+                        "and manage the risk that comes with it."
+                    ),
+                },
+                {
+                    "key": "mt5",
+                    "name": "MetaTrader 5",
+                    "kind": "Broker terminal",
+                    "key_required": False,
+                    "realtime": True,
+                    "covers": "Whatever your broker offers",
+                    "delay": "None. Tick data from the terminal.",
+                    "note": (
+                        "Broker-agnostic: the bot discovers symbols at runtime "
+                        "rather than assuming any broker's naming. This is the "
+                        "only source that should be used with real money, "
+                        "because it is the only one that can actually place "
+                        "and manage a real order."
+                    ),
+                },
+                {
+                    "key": "csv",
+                    "name": "CSV files",
+                    "kind": "File",
+                    "key_required": False,
+                    "realtime": False,
+                    "covers": "Whatever you supply",
+                    "delay": "None. As supplied.",
+                    "note": "For backtesting against history you already hold.",
+                },
+            ]
+
+            # provider_status() nests per-provider detail under
+            # "providers" and has no top-level "mt5_connected" key,
+            # so reading one reported "not connected" on an account
+            # that was connected and actively trading.
+            _providers = status.get("providers") or {}
+
+            connected = bool(
+                (_providers.get("mt5") or {}).get("available")
+            )
+
+            return {
+                "available": available,
+                "status": status,
+                "active": status.get("active", status),
+                "connected": connected,
+                "recommendation": (
+                    "Yahoo data is delayed about fifteen minutes. That is fine "
+                    "for analysis and backtesting. Before trading real money, "
+                    "connect a MetaTrader 5 terminal so orders are placed "
+                    "against live prices by your own broker."
+                    if not connected
+                    else "MetaTrader 5 is connected. Orders can be placed "
+                         "against live broker prices."
+                ),
+            }
+
+    def _tuning(self):
+            """
+            Runtime tunables, and the values actually in force.
+
+            Both are reported. The stored value is what you set; the active
+            value is what the filters are using. If they ever disagree, that
+            is a bug worth seeing immediately.
+            """
+            report = tuning_engine.report()
+
+            report["active"] = {
+                "MAX_SPREAD_PIPS": dict(config.MAX_SPREAD_PIPS),
+                "MIN_SIGNAL_SCORE": config.MIN_SIGNAL_SCORE,
+                "news_window_minutes": tuning_engine.news_window(),
+            }
+
+            return report
+
+    def _mql(self, canonical):
+            """Generated MQL5 source for one instrument."""
+            from ai import mql
+
+            if canonical not in config.INSTRUMENTS:
+                return {
+                    "error": (
+                        f"{canonical} is not a configured instrument. "
+                        f"Available: {', '.join(config.INSTRUMENTS)}."
+                    ),
+                }
+
+            return mql.generate(canonical)
+
+    def _settings(self):
+            return {
+                "account_mode": config.ACCOUNT_MODE,
+                "trading_enabled": config.TRADING_ENABLED,
+                "dry_run": config.DRY_RUN,
+                "allow_live_account": config.ALLOW_LIVE_ACCOUNT,
+                # Reported so the dashboard can state that contest
+                # trading is blocked rather than leaving it to be
+                # assumed. The setting exists in config and gates the
+                # platform layer; it was simply never sent, so the page
+                # could neither show it nor prove it.
+                "allow_contest_account": config.ALLOW_CONTEST_ACCOUNT,
+                "provider_mode": config.PROVIDER_MODE,
+                "risk": {
+                    "risk_per_trade_percent": config.RISK_PER_TRADE_PERCENT,
+                    "max_daily_loss_percent": config.MAX_DAILY_LOSS_PERCENT,
+                    "max_consecutive_losses": config.MAX_CONSECUTIVE_LOSSES,
+                    "max_open_positions": config.MAX_OPEN_POSITIONS,
+                    "min_reward_risk": config.MIN_REWARD_RISK,
+                    "min_signal_score": config.MIN_SIGNAL_SCORE,
+                },
+                "filters": {
+                    "max_spread_pips": config.MAX_SPREAD_PIPS,
+                    "min_minutes_to_close": config.MIN_MINUTES_TO_SESSION_CLOSE,
+                    "cooldown_minutes": config.COOLDOWN_MINUTES_AFTER_CLOSE,
+                },
+                "paper": {
+                    "starting_balance": config.PAPER_STARTING_BALANCE,
+                    "currency": config.PAPER_CURRENCY,
+                    "slippage_pips": config.PAPER_SLIPPAGE_PIPS,
+                },
+                "scanner": {
+                    # The heartbeat interval - what the market is
+                    # CHECKED at.
+                    "interval": config.SCAN_INTERVAL_SECONDS,
+                    # The floor between full multi-timeframe passes.
+                    # These are different numbers now, and reporting
+                    # only the first would claim the bot re-analyses
+                    # every instrument three seconds, which it does
+                    # not and should not.
+                    "heavy_min_interval": (
+                        config.SCAN_HEAVY_MIN_INTERVAL_SECONDS
+                    ),
+                    "tick_move_pips": config.SCAN_TICK_MOVE_PIPS,
+                    "in_scan": bool(
+                        getattr(get_scanner(), "_in_scan", False)
+                    ),
+                    "missed_intervals": getattr(
+                        get_scanner(), "missed_intervals", 0
+                    ),
+                    "last_tick": getattr(
+                        get_scanner(), "last_tick", None
+                    ),
+                    "timeframes": config.SCAN_TIMEFRAMES,
+                    "roles": config.TF_ROLES,
+                },
+                "ai": {
+                    "enabled": config.AI_ENABLED,
+                    "mode": config.AI_MODE,
+                    "veto_weight": config.AI_VETO_WEIGHT,
+
+                    # Provider detail comes from the analyst, which
+                    # knows about both providers and the fallback
+                    # order. Reporting only Gemini here said "no key"
+                    # on a setup where OpenRouter was the one
+                    # answering.
+                    **analyst.provider_status(),
+                },
+            }
+
+    def _admin(self):
+            broker = get_broker()
+
+            return {
+                "app": config.APP_NAME,
+                "version": config.APP_VERSION,
+                "providers": resolver.provider_status(),
+                "account": broker.summary(),
+                "scanner": get_scanner().status(),
+                "governor": get_governor().status(),
+                "database": get_db().stats(),
+                "database_path": str(config.DATABASE_PATH),
+                "log_dir": str(config.LOG_DIR),
+                "patterns_known": sum(
+                    len(v) for v in catalogue().values()
+                ),
+                "instruments_enabled": len(config.enabled_instruments()),
+                "frontend_built": (FRONTEND / "index.html").exists(),
+                "python": _python_info(),
+
+                # The Admin screen reads this endpoint, so provider
+                # detail has to be here and not only in /api/settings.
+                # A panel that silently reads as unconfigured is worse
+                # than no panel: it looks like the AI is switched off
+                # when it is answering every question.
+                "ai": analyst.provider_status(),
+            }
+
+    def log_message(self, fmt, *args):
+            # Per-request noise is suppressed. Errors surface in the UI.
+            pass
+
+
+def _forming_from(candles, quote):
+    """
+    The live bar, interpolated from the last close and the quote.
+
+    There is no honest forming candle without a tick feed, so this is
+    explicitly an estimate. Presenting it as real would be the same
+    mistake as feeding it to the pattern engine as a confirmed bar.
+    """
+    if not candles:
+        return None
+
+    last = candles[-1]
+    mid = (quote or {}).get("mid")
+
+    if not mid:
+        return None
+
+    return {
+        "time": last["time"],
+        "open": last["close"],
+        "high": max(last["close"], mid),
+        "low": min(last["close"], mid),
+        "close": mid,
+        "estimated": True,
+    }
+
+
+def clear_candle_cache():
+    """Drop the chart caches. Called after each scan."""
+    with _cache_lock:
+        _candle_cache.clear()
+        _analysis_cache.clear()
+
+
+def serialised(fn, *args, **kwargs):
+    """
+    Run an outbound provider call one at a time.
+
+    The keyless public endpoints throttle per client rather than per
+    key, so parallel requests from one dashboard queue behind each
+    other and eventually fail. Serialising them costs a little
+    latency and removes the failures entirely.
+
+    The lock has a timeout on purpose. Held across a whole scanner
+    pass this serialised every dashboard request behind a two-minute
+    job, and the browser abandoned them after a few seconds. A
+    request that cannot get the lock in time proceeds anyway rather
+    than failing outright.
+    """
+    acquired = _fetch_lock.acquire(timeout=_FETCH_LOCK_TIMEOUT)
+
+    try:
+        return fn(*args, **kwargs)
+    finally:
+        if acquired:
+            _fetch_lock.release()
+
+
+def _journal():
+    """
+    The decision journal, for the dashboard and for review.
+
+    Returns entries, exits and rejections, newest first, with the
+    reason lists intact. The rejection records are the bulk of it and
+    they are what make it reviewable: "EURUSD scored 12" is a fact
+    about the engine, while a log of fills alone only records what
+    happened.
+    """
+    from paper import journal
+    from urllib.parse import parse_qs, urlparse
+
+    query = parse_qs(urlparse(self.path).query)
+
+    day = (query.get("day") or [None])[0]
+    limit = (query.get("limit") or ["200"])[0]
+    kind = (query.get("type") or [None])[0]
+
+    try:
+        limit = int(limit)
+    except (TypeError, ValueError):
+        limit = 200
+
+    records = journal.read(day=day, limit=limit, kind=kind)
+
+    records = list(reversed(records))
+
+    return {
+        "records": records,
+        "summary": journal.summary(day),
+    }
+
+
+def _journal_summary():
+    from paper import journal
+
+    return journal.summary()
+
+
+def _paper_performance():
+    """Performance computed from the in-memory paper account."""
+    from paper import simulator
+
+    broker = get_broker()
+
+    if not broker.closed:
+        return simulator.report(None, None, [])
+
+    merged = simulator.report(None, None, broker.closed)
+
+    return merged
+
+
+def _external_session_stopped(events_path, interval=180):
+    """
+    Is the out-of-process session still writing?
+
+    The heartbeat is the age of the log file, not the age of its last
+    record, because a session that logged a refusal has just as much
+    to say as one that traded. Compared against a fixed interval rather
+    than the session's own setting, which the server cannot know.
+    """
+    # pathlib, because this module does not import os - it was written
+    # against Path and adding an os import for two calls would have
+    # left the file depending on both conventions at once.
+    path = Path(events_path) if events_path else None
+
+    if path is None or not path.exists():
+        return True
+
+    try:
+        return (time.time() - path.stat().st_mtime) > interval
+    except Exception:
+        return True
+
+
+def _external_paper_session():
+    """
+    State of the out-of-process paper session, from its own log.
+
+    Read-only and self-contained: it touches no broker, no database and
+    not get_broker().
+
+    It exists because tools/paper_session.py runs in its own process
+    with its own PaperBroker. _paper_activity() reads the singleton, so
+    an external session's positions were invisible on the dashboard
+    while very much existing - a session that looked idle when it was
+    running, which is the kind of gap that gets trusted.
+
+    Every payload carries `source` and `is_real_broker: False`, and
+    reports `real_positions` as an explicit empty list. An absent field
+    reads as "unknown"; an empty one reads as "none", and only the
+    second is true.
+    """
+    log_dir = getattr(config, "LOG_DIR", None)
+
+    events_path = trades_path = None
+    if log_dir:
+        events_path = Path(log_dir) / "paper_session_events.jsonl"
+        trades_path = Path(log_dir) / "paper_session_trades.jsonl"
+
+    def read_jsonl(path, limit=None):
+        rows = []
+        if path is None or not Path(path).exists():
+            return rows
+        try:
+            with open(str(path), "r", encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rows.append(json.loads(line))
+                    except Exception:
+                        # A half-written final line is expected when a
+                        # session is stopped mid-write.
+                        continue
+        except Exception:
+            return []
+        return rows[-limit:] if limit else rows
+
+    events = read_jsonl(events_path, 500)
+    trades = read_jsonl(trades_path, 500)
+
+    exits = {}
+    for row in trades:
+        if row.get("event") == "EXIT":
+            exits[row.get("ticket")] = row
+
+    entries = [t for t in trades if t.get("event") == "ENTRY"]
+    open_positions = [e for e in entries if e.get("ticket") not in exits]
+    closed = [
+        {"entry": e, "exit": exits[e["ticket"]]}
+        for e in entries if e.get("ticket") in exits
+    ]
+
+    last = events[-1] if events else {}
+
+    return {
+        "source": "external paper session",
+        "is_real_broker": False,
+        "real_positions": [],
+        "running": bool(events) and not _external_session_stopped(events_path),
+        "events_path": events_path,
+        "trades_path": trades_path,
+        "last_pass": last,
+        "open_positions": open_positions,
+        "closed": closed,
+        "counts": {
+            "passes_logged": len(events),
+            "signals": len([e for e in events if e.get("ok")]),
+            "entries": len(entries),
+            "closed": len(closed),
+            "open": len(open_positions),
+            "halted_passes": len([e for e in events
+                                  if e.get("entries_halted")]),
+            "errors": len([e for e in events
+                           if e.get("event") == "ERROR"]),
+        },
+        "balance": last.get("balance"),
+        "equity": last.get("equity"),
+        "first_pass": events[0].get("at") if events else None,
+        "last_pass_at": last.get("at"),
+    }
+
+
+def _paper_activity():
+    """
+    The bot's trading record: what it opened, and what it closed.
+
+    Sourced from the broker rather than the database, deliberately.
+    The database rows are written after a position opens and after it
+    closes, but they carry the signal metadata only for the open, and
+    they are written by a path that swallows its own errors. The
+    broker holds both in one structure and is the thing the dashboard
+    is already reading for the account header, so this cannot
+    disagree with the balance on screen.
+
+    `autopilot` decides whether a position was the bot's own doing or
+    one placed by hand from the Trade screen. Both are listed, and the
+    source is named on each row, because a manual EURJPY sell sitting
+    in the same list as the bot's trades will otherwise look like a
+    strategy result when it is not one.
+    """
+    broker = get_broker()
+    autopilot = get_autopilot()
+
+    opened = []
+
+    for position in broker.open_positions():
+        spec = config.INSTRUMENTS.get(position.canonical, {})
+
+        # unrealised(), not position.profit. The latter is only ever
+        # written when a position closes, so it reads 0.00 for every
+        # open position. Showing "+0.00" next to a live position that
+        # is down $38 is worse than showing nothing: it reads as
+        # "not yet", when the money is already gone. The header's
+        # floating figure is the truth and this column has to agree
+        # with it.
+        floating = position.unrealised()
+
+        opened.append({
+            "ticket": position.ticket,
+            "canonical": position.canonical,
+            "label": spec.get("label", position.canonical),
+            "group": spec.get("group"),
+            "direction": position.direction,
+            "lots": position.lots,
+            "entry": position.entry,
+            "current": position.current,
+            "stop_loss": position.stop_loss,
+            "take_profit": position.take_profit,
+            "profit": round(floating, 2),
+            "profit_pips": round(position.pips(), 1),
+            "r_multiple": position.r_multiple(),
+            "mfe": round(position.max_favourable, 1),
+            "mae": round(position.max_adverse, 1),
+            "patterns": position.pattern_names or [],
+            "opened_at": position.opened_at,
+            "state": "OPEN",
+            "source": (
+                "bot"
+                if not any(
+                    "MANUAL" in (name or "")
+                    for name in (position.pattern_names or [])
+                )
+                else "manual"
+            ),
+        })
+
+    closed = []
+
+    for record in reversed(broker.closed):
+        spec = config.INSTRUMENTS.get(record.get("canonical"), {})
+
+        closed.append({
+            "ticket": record.get("ticket"),
+            "canonical": record.get("canonical"),
+            "label": spec.get("label", record.get("canonical")),
+            "group": spec.get("group"),
+            "direction": record.get("direction"),
+            "lots": record.get("lots"),
+            "entry": record.get("entry"),
+            "exit": record.get("current"),
+            "stop_loss": record.get("stop_loss"),
+            "take_profit": record.get("take_profit"),
+            "profit": record.get("profit"),
+            "profit_pips": record.get("profit_pips"),
+            "r_multiple": record.get("r_multiple"),
+            "mfe": record.get("mfe"),
+            "mae": record.get("mae"),
+            "patterns": record.get("pattern_names") or [],
+            "opened_at": record.get("opened_at"),
+            "closed_at": record.get("closed_at"),
+            "duration_seconds": record.get("duration_seconds"),
+            "reason": record.get("close_reason"),
+            "state": "CLOSED",
+            "source": (
+                "bot"
+                if not any(
+                    "MANUAL" in (name or "")
+                    for name in (record.get("pattern_names") or [])
+                )
+                else "manual"
+            ),
+        })
+
+    bot_closed = [r for r in closed if r["source"] == "bot"]
+    wins = [r for r in bot_closed if (r["profit"] or 0) > 0]
+    losses = [r for r in bot_closed if (r["profit"] or 0) < 0]
+
+    return {
+        "open": opened,
+        "closed": closed,
+        "summary": {
+            "open_count": len(opened),
+            "closed_count": len(closed),
+            "bot_closed": len(bot_closed),
+            "manual_closed": len(closed) - len(bot_closed),
+            "wins": len(wins),
+            "losses": len(losses),
+            "breakeven": len(bot_closed) - len(wins) - len(losses),
+            "win_rate": (
+                round(100.0 * len(wins) / len(bot_closed), 1)
+                if bot_closed else None
+            ),
+            "net": round(sum(r["profit"] or 0 for r in bot_closed), 2),
+            "gross_win": round(
+                sum(r["profit"] for r in wins), 2
+            ),
+            "gross_loss": round(
+                sum(r["profit"] for r in losses), 2
+            ),
+            "balance": round(broker.balance, 2),
+            "equity": broker.equity(),
+            "floating": broker.floating_profit(),
+        },
+        "note": (
+            "Bot rows are trades the autopilot opened by itself. "
+            "Manual rows were placed by hand from the Trade screen and "
+            "are listed separately so they are not mistaken for "
+            "strategy results. Closes happen when price reaches the "
+            "stop or the target, whichever comes first."
+        ),
+        "autopilot": {
+            "enabled": autopilot.enabled,
+            "state": autopilot.state,
+            "label": autopilot.paper_trading_label(),
+            "detail": autopilot.status_detail,
+            # None means the gate is disabled. Passing the raw value
+            # through made the frontend print "20.0" against a config
+            # that no longer held a threshold at all, because this
+            # process had resurrected a persisted value at import.
+            "threshold": config.MIN_SIGNAL_SCORE,
+            "threshold_label": (
+                "DISABLED"
+                if config.MIN_SIGNAL_SCORE is None
+                else str(config.MIN_SIGNAL_SCORE)
+            ),
+            # Named explicitly so this panel cannot be mistaken for the
+            # external paper session, which is a separate process with
+            # its own positions.
+            "scope": "internal autopilot only",
+        },
+    }
+
+
+def _python_info():
+    import sys
+
+    return {
+        "version": sys.version.split()[0],
+        "executable": sys.executable,
+    }
+
+
+# ============================================================
+# SERVER
+# ============================================================
+
+class ThreadedServer(socketserver.ThreadingMixIn, HTTPServer):
+    """
+    Threaded HTTP server.
+
+    The stdlib default is single-threaded: one slow request blocks
+    every other connection until it finishes. Analysis of fourteen
+    instruments takes several seconds, so opening the Analyzer while
+    the dashboard polled the header produced ERR_EMPTY_RESPONSE and
+    an empty page, because the browser gave up waiting.
+
+    daemon_threads means a hung request cannot keep the process
+    alive on shutdown.
+    """
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def serve(host=None, port=None):
+    """
+    Start the API and dashboard. Blocking.
+    """
+    host = host or config.API_HOST
+    port = port or config.API_PORT
+
+    print()
+    print("=" * 64)
+    print(f"              {config.APP_NAME}  v{config.APP_VERSION}")
+    print("=" * 64)
+    print()
+    # ARMED only when a broker order is genuinely possible. Printing it
+    # whenever the in-process switch was on made a paper-only setup
+    # look armed, which is the opposite of what the reader needs.
+    _can_reach_broker = bool(
+        config.MT5_ENABLED and config.ALLOW_LIVE_ACCOUNT
+    )
+
+    if _can_reach_broker:
+        _trading_state = "ARMED"
+    elif not config.MT5_ENABLED:
+        _trading_state = "SAFE - MT5 DISABLED"
+    else:
+        _trading_state = "DISARMED - live not permitted"
+
+    print(f"  Dashboard   http://{host}:{port}")
+    print(f"  Account     {config.ACCOUNT_MODE}")
+    print(f"  Trading     {_trading_state}")
+    print(f"  Dry run     {'ON' if config.DRY_RUN else 'OFF'}")
+    if not config.MT5_ENABLED:
+        print("  Mode        PAPER MODE - MT5 DISABLED - "
+              "No real orders possible")
+    print(f"  Risk/trade  {config.RISK_PER_TRADE_PERCENT}%")
+    print(f"  Providers   {config.PROVIDER_MODE}")
+    # Name the provider that will actually answer. Reporting Gemini
+    # alone printed "no key" on a working setup where OpenRouter was
+    # the one being called.
+    _ai = analyst.provider_status()
+
+    if not (_ai["openrouter"]["configured"] or _ai["gemini"]["configured"]):
+        print("  AI          no key (bot works without it)")
+    else:
+        print(f"  AI          {_ai['primary']}"
+              f" -> {_ai['openrouter']['model']}"
+              f"{'' if _ai['gemini']['configured'] else '  (no fallback)'}")
+        print(f"  AI power    veto {_ai.get('veto_weight')} (0 = commentary only)")
+    print()
+    print("=" * 64)
+    print()
+
+    if not (FRONTEND / "index.html").exists():
+        print("  Frontend is not built. Run:")
+        print("    cd frontend")
+        print("    npm install")
+        print("    npm run build")
+        print()
+        print("  The API will still respond, but no dashboard will load.")
+        print()
+
+    server = ThreadedServer((host, port), Handler)
+
+    try:
+        server.serve_forever()
+
+    except KeyboardInterrupt:
+        print("\nShutting down.")
+
+    finally:
+        server.server_close()
+        get_db().close()

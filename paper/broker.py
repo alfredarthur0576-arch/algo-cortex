@@ -1,0 +1,972 @@
+﻿"""
+Paper - Simulated Broker
+========================
+
+A virtual account that trades real market data.
+
+This is what makes ALgO-CORTEX useful with no broker connected. It
+holds real candles, applies real risk rules, and produces a real P/L
+figure from simulated fills. Everything except the fill comes from
+the same code the live path uses, so what you see here is what would
+happen, as far as the broker's own behaviour allows.
+
+Fills are pessimistic on purpose
+--------------------------------
+When a single candle contains both a stop and a target, the stop is
+filled first. Optimistic backtesting assumes the favourable order,
+which is how a strategy that loses money on live data looks
+profitable in a test. Pessimistic fills understate results, which is
+the safe direction to be wrong in.
+
+Spreads and slippage
+--------------------
+Spreads come from the per-instrument spec in config.INSTRUMENTS.
+Slippage is added on top in pips. Both are estimates, not broker
+quotes, and the dashboard labels them as such.
+"""
+
+import time
+import itertools
+
+import config
+
+
+# ============================================================
+# POSITION
+# ============================================================
+
+class PaperPosition:
+    """One open position."""
+
+    def __init__(self, ticket, canonical, direction, lots, entry,
+                 stop_loss, take_profit, opened_at, spread, slippage,
+                 pattern_names=None, signal_id=None, origin="bot"):
+        self.ticket = ticket
+        self.canonical = canonical
+        self.direction = direction      # BUY or SELL
+        self.lots = lots
+        self.entry = entry
+        self.stop_loss = stop_loss
+        self.take_profit = take_profit
+        self.opened_at = opened_at
+        self.spread = spread
+        self.slippage = slippage
+        self.pattern_names = pattern_names
+        self.signal_id = signal_id
+
+        # "bot" or "manual".
+        #
+        # Both kinds share one account deliberately: the daily-loss
+        # governor, the position cap and the balance are shared, so a
+        # manual trade really can stop the bot and a bot trade really
+        # can consume the room a manual trade wanted. That coupling is
+        # honest and should not be hidden.
+        #
+        # What must not be shared is attribution. Without this tag a
+        # human's decision from the Trade Ideas menu lands in the same
+        # outcomes table as the autopilot's, and the 50-trade sample
+        # stops being able to answer the question it was collected for.
+        self.origin = origin or "bot"
+
+        self.current = entry
+        self.closed = False
+        self.close_price = None
+        self.closed_at = None
+        self.close_reason = None
+        self.profit = 0.0
+        self.max_favourable = 0.0     # MFE in pips
+        self.max_adverse = 0.0        # MAE in pips
+
+    # -------------------------------------------------------
+    # VALUATION
+    # -------------------------------------------------------
+
+    def unrealised(self, price=None):
+        """
+        Current P/L in account currency.
+
+        Driven by the instrument's pip value rather than a contract
+        size calculation, because that is the number brokers report
+        and the one that matches the contract specification.
+        """
+        spec = config.INSTRUMENTS.get(self.canonical, {})
+        pip_value = float(spec.get("pip_value") or 0)
+        pip_size = float(spec.get("pip") or 0.0001)
+
+        if pip_value <= 0 or pip_size <= 0:
+            return 0.0
+
+        reference = price if price is not None else self.current
+
+        # Mark the position at the price being valued. Without this
+        # the reported P/L uses the new price while r_multiple(),
+        # pips() and anything else reading self.current still see
+        # the old one, so the position looks profitable and
+        # simultaneously shows a zero R.
+        if price is not None:
+            self.current = price
+
+        move = (
+            reference - self.entry
+            if self.direction == "BUY"
+            else self.entry - reference
+        )
+
+        pips = move / pip_size
+
+        self._track_excursion(pips)
+
+        return pips * pip_value * self.lots
+
+    def _track_excursion(self, pips):
+        """
+        Maximum favourable and adverse excursion, in pips.
+
+        MAE is what tells you whether the stop was in the right
+        place. If every loser hit MAE well before the stop, the
+        stop was too wide and the position was under-risked for
+        what it actually did.
+        """
+        if self.direction == "BUY":
+            if pips > self.max_favourable:
+                self.max_favourable = pips
+            if -pips > self.max_adverse:
+                self.max_adverse = -pips
+        else:
+            if pips > self.max_favourable:
+                self.max_favourable = pips
+            if -pips > self.max_adverse:
+                self.max_adverse = -pips
+
+    def observe(self, price):
+        """
+        Record how far this trade has gone in its favour or its
+        against, without marking the position to that price.
+
+        Separate from unrealised() because that one writes
+        self.current, and a diagnostic that silently re-prices an open
+        position is a diagnostic that can change a fill. The
+        simulator walks a bar's high and low in turn, and marking to
+        each would leave the position valued at whichever came last.
+
+        Without this, MFE and MAE stay at zero through a whole
+        backtest, because broker.update() assigns current directly and
+        never calls unrealised(). The result is that a backtest cannot
+        say how far a trade travelled before it closed - which is the
+        first question anyone asks when trades keep failing to reach
+        their target.
+        """
+        if price is None or self.closed:
+            return 0.0
+
+        spec = config.INSTRUMENTS.get(self.canonical, {})
+        pip_size = float(spec.get("pip") or 0.0001)
+
+        if pip_size <= 0:
+            return 0.0
+
+        move = (
+            price - self.entry
+            if self.direction == "BUY"
+            else self.entry - price
+        )
+
+        self._track_excursion(move / pip_size)
+
+        return move / pip_size
+
+    def pips(self, price=None):
+        spec = config.INSTRUMENTS.get(self.canonical, {})
+        pip_size = float(spec.get("pip") or 0.0001)
+
+        reference = price if price is not None else self.current
+
+        move = (
+            reference - self.entry
+            if self.direction == "BUY"
+            else self.entry - reference
+        )
+
+        return move / pip_size if pip_size else 0.0
+
+    def r_multiple(self, price=None):
+        """
+        Result in R, where 1R is the distance to the original stop.
+
+        The most honest way to compare trades of different sizes.
+
+        Accepts an explicit price. Without one it reads the last
+        marked price, which is only updated by unrealised() or
+        update(). Reading it directly after a re-price without
+        marking first returned zero, which reads as "no result yet"
+        rather than an error.
+        """
+        if not self.stop_loss:
+            return None
+
+        risk = abs(self.entry - self.stop_loss)
+
+        if risk <= 0:
+            return None
+
+        spec = config.INSTRUMENTS.get(self.canonical, {})
+        pip_size = float(spec.get("pip") or 0.0001)
+        pip_value = float(spec.get("pip_value") or 0)
+
+        if pip_value <= 0 or pip_size <= 0:
+            return None
+
+        reference = price if price is not None else self.current
+
+        move = (
+            reference - self.entry
+            if self.direction == "BUY"
+            else self.entry - reference
+        )
+
+        # Money, not price.
+        #
+        # This used to be `move / risk`, a ratio of two price
+        # distances. Arithmetically fine and completely blind to cost:
+        # 4.093 against 2.728 reads 1.50R while the trade banked
+        # 1.477R after the exit crossing. A result quoted in R and
+        # then compared against a walk-forward expectancy in R has to
+        # be the same R, so the cost goes in.
+        money_per_unit = (pip_value * self.lots / pip_size
+                          if pip_size else 0.0)
+
+        gain = move * money_per_unit
+        risk_money = risk * money_per_unit
+
+        # Only a CLOSED position has paid an exit leg. A live one is a
+        # running value; the exit has not happened yet.
+        cost = (
+            (getattr(self, "exit_cost", 0.0) or 0.0)
+            if getattr(self, "closed", False) else 0.0
+        )
+
+        if risk_money <= 0:
+            return None
+
+        return round((gain - cost) / risk_money, 2)
+
+    def to_dict(self):
+        spec = config.INSTRUMENTS.get(self.canonical, {})
+
+        # An open position's figure is its running value, not
+        # self.profit.
+        #
+        # self.profit is written exactly once, in _close(), so reading
+        # it for a live position returns 0.00 — which is why the
+        # Positions screen showed every open trade at 0.00 while the
+        # header above it reported the real floating total. Two
+        # numbers, both on screen, one of them a fiction.
+        #
+        # Closed positions keep using self.profit, which is the
+        # realised figure and the one that belongs in the history.
+        if self.closed:
+            profit = round(self.profit, 2)
+        else:
+            profit = round(self.unrealised(), 2)
+
+        return {
+            "ticket": self.ticket,
+            "canonical": self.canonical,
+            "label": spec.get("label", self.canonical),
+            "group": spec.get("group"),
+            "direction": self.direction,
+            "lots": self.lots,
+            "entry": self.entry,
+            "current": self.current,
+            "stop_loss": self.stop_loss,
+            "take_profit": self.take_profit,
+            "profit": profit,
+            "realised": self.closed,
+            "profit_pips": round(self.pips(), 1),
+            "r_multiple": self.r_multiple(),
+            "mfe": round(self.max_favourable, 1),
+            "mae": round(self.max_adverse, 1),
+            "spread_pips": self.spread,
+            "slippage_pips": self.slippage,
+            "pattern_names": self.pattern_names,
+            # Shown on every position row so it is visible at the moment
+            # it matters - when a human is deciding whether to add to a
+            # trade, and needs to know the bot already has one on.
+            "origin": self.origin,
+            # The link back to the signal that authorised this trade.
+            #
+            # PaperPosition stored signal_id from the start and
+            # paper/persistence.py writes it into every snapshot, so
+            # open positions survived a restart carrying it. This dict
+            # did not, which meant the link was lost at the exact
+            # moment it mattered: _close() builds the closed-trade
+            # record from to_dict(), so every entry in broker.closed -
+            # the trade history you actually audit - had no signal_id.
+            # core/signals.py also returns this dict as the execution
+            # outcome, and the dashboard renders rows built from it, so
+            # both showed a position with no way back to the score,
+            # patterns and levels that produced it.
+            #
+            # The round trip was therefore broken: persist, restart and
+            # restore put signal_id back on the object, but the moment
+            # the position closed it was dropped from the record
+            # forever.
+            "signal_id": self.signal_id,
+            "opened_at": self.opened_at,
+            # closed_at was absent from this dict even though
+            # duration_seconds, two lines below, is computed from it.
+            # A restored history could therefore say how long a trade
+            # was held but not when it ended, which makes the record
+            # impossible to order by time or to line up against the
+            # audit log — the two things you do with a trade history
+            # when asking whether the sequence makes sense.
+            "closed_at": self.closed_at,
+            "duration_seconds": int(
+                (self.closed_at or time.time()) - self.opened_at
+            ),
+            "closed": self.closed,
+            "close_reason": self.close_reason,
+        }
+
+
+# ============================================================
+# BROKER
+# ============================================================
+
+class PaperBroker:
+    """
+    The simulated account.
+
+    Holds balance, equity, margin and positions. Fills are modelled,
+    not matched to a real book.
+    """
+
+    def __init__(self, starting_balance=None, governed=False):
+        self.starting_balance = (
+            starting_balance
+            if starting_balance is not None
+            else config.PAPER_STARTING_BALANCE
+        )
+        self.balance = self.starting_balance
+        self.positions = {}
+        self.closed = []
+        self._tickets = itertools.count(1000001)
+        self._high_water = 1000001
+        # 1:1000, on instruction. Margin per unit falls tenfold.
+        #
+        # This changes MARGIN, not loss. A trade's loss is set by its
+        # stop and its lot size; leverage decides how much of the
+        # account is tied up while the position runs, and therefore how
+        # far price must move before a liquidation. The practical
+        # effect here is that instruments which were unaffordable
+        # become fundable - 0.07 lots of USDJPY needed $10,430 of
+        # margin at 1:100, more than the whole account, and $1,043
+        # here.
+        self.leverage = 1000
+        # Whether the risk governor is consulted before a position is
+        # created. Off by default, on for the singleton below.
+        #
+        # Off by default because a governed broker reads and writes the
+        # real risk ledger on disk. Every ad-hoc broker - the ones in
+        # tests, tools and backtests - would then inherit whatever the
+        # live governor happened to have recorded that day, and a
+        # backtest or a unit test could open all its positions today
+        # and none tomorrow purely because the ledger changed.
+        #
+        # On for the singleton, because that is the only account the
+        # scanner and the autopilot trade on, and it is the one the
+        # daily loss ceiling is supposed to protect.
+        self.governed = governed
+
+        # The most recent refusal, so the caller and the dashboard can
+        # say why nothing opened rather than showing a bare count.
+        self.last_refusal = None
+
+        # Set by the singleton below once persistence is wired in.
+        # A no-op by default so every existing test and caller keeps
+        # working unchanged.
+        self.on_change = None
+
+    def _risk_gate(self):
+        """
+        May a new position be opened right now?
+
+        None means yes. A dict means no, and carries the governor's own
+        reason plus each gate's individual verdict.
+
+        Called from open_position() as the last step before a position
+        exists, for the same reason the lot cap is applied here: the
+        broker is the final point at which anything can be refused, so
+        a check made anywhere earlier can be out of date by the time
+        the position is created. Every one of these gates is
+        time-varying - they depend on how many positions are open, how
+        much has been lost today and whether a halt is in force - so
+        "checked earlier in the pass" is not the same claim as
+        "checked now".
+
+        None when the broker is not governed. A backtest opens
+        hundreds of positions by design, and the daily trade ceiling
+        and the daily loss limit are statements about a real session,
+        not about a historical one.
+        """
+        if not self.governed:
+            return None
+
+        try:
+            from risk.governor import get_governor
+
+            # balance is deliberately not passed.
+            #
+            # can_take_trade()'s `balance` parameter is forwarded to
+            # check_daily_loss(starting_balance=...) - it is the day's
+            # opening balance, not the current one. Handing it
+            # self.balance here would measure the day's loss ceiling
+            # against a balance that falls as the day goes badly, so the
+            # limit would shrink exactly when it is most needed: on a
+            # 10,000 account that lost 1,000 the ceiling would become
+            # 3% of 9,000 rather than 3% of 10,000, and the position
+            # count would not be the only gate tightening as the day
+            # deteriorates.
+            #
+            # Left unset, the governor uses its own recorded
+            # starting_balance, which is what MAX_DAILY_LOSS_PERCENT
+            # is defined against.
+            verdict = get_governor().can_take_trade(
+                open_positions=self.open_positions(),
+            )
+
+        except Exception as error:
+            # A governor that cannot be reached is not permission.
+            # Failing closed here is the difference between an
+            # unavailable risk check and an unbounded one.
+            return {
+                "allowed": False,
+                "reason": (
+                    f"The risk governor could not be consulted "
+                    f"({error}). Nothing was opened."
+                ),
+                "checks": [],
+                "error": str(error),
+            }
+
+        if verdict.get("allowed"):
+            return None
+
+        return verdict
+
+    def _tickets_peek(self):
+        """
+        The next ticket that would be issued.
+
+        Read without consuming it, so a snapshot can be written between
+        opening a position and reading the account.
+        """
+        return self._high_water
+
+    def _next_ticket(self):
+        self._high_water += 1
+
+        return self._high_water
+
+    def _changed(self):
+        """
+        Announce that the account changed, so it can be persisted.
+
+        Deliberately swallows everything. Persistence failing must never
+        stop a trade or a fill; the worst case is losing the history,
+        which is recoverable, whereas a broker that refuses to work
+        because a disk write failed is not.
+        """
+        if self.on_change is None:
+            return
+
+        try:
+            self.on_change()
+
+        except Exception:
+            pass
+
+    # -------------------------------------------------------
+    # ACCOUNT
+    # -------------------------------------------------------
+
+    def floating_profit(self):
+        return round(
+            sum(p.unrealised() for p in self.open_positions()), 2
+        )
+
+    def equity(self):
+        return round(self.balance + self.floating_profit(), 2)
+
+    def used_margin(self):
+        """
+        Margin locked by open positions.
+
+        margin = (lots * contract_size * price) / leverage
+        """
+        total = 0.0
+
+        for position in self.open_positions():
+            spec = config.INSTRUMENTS.get(position.canonical, {})
+            contract = float(spec.get("contract") or 0)
+
+            if contract <= 0 or self.leverage <= 0:
+                continue
+
+            total += (
+                position.lots * contract * position.current
+            ) / self.leverage
+
+        return round(total, 2)
+
+    def free_margin(self):
+        return round(self.equity() - self.used_margin(), 2)
+
+    def margin_level(self):
+        used = self.used_margin()
+
+        if used <= 0:
+            return None
+
+        return round((self.equity() / used) * 100, 1)
+
+    def open_positions(self):
+        return [p for p in self.positions.values() if not p.closed]
+
+    def summary(self):
+        """
+        The account block the dashboard header shows.
+        """
+        return {
+            "account": "SIMULATED",
+            "broker": "Paper",
+            "currency": config.PAPER_CURRENCY,
+            "balance": round(self.balance, 2),
+            "equity": self.equity(),
+            "floating_profit": self.floating_profit(),
+            "used_margin": self.used_margin(),
+            "free_margin": self.free_margin(),
+            "margin_level": self.margin_level(),
+            "leverage": self.leverage,
+            "open_positions": len(self.open_positions()),
+            "starting_balance": self.starting_balance,
+            "is_demo": True,
+            "total_profit": round(self.balance - self.starting_balance, 2),
+        }
+
+    # -------------------------------------------------------
+    # SPREAD
+    # -------------------------------------------------------
+
+    @staticmethod
+    def spread_price(canonical):
+        """
+        Half-spread in price units, for quoting.
+
+        The full spread is shared evenly either side of the mid,
+        which is how a real book is quoted.
+        """
+        spec = config.INSTRUMENTS.get(canonical, {})
+
+        pip = float(spec.get("pip") or 0.0001)
+        spread_pips = float(spec.get("spread_pips") or 1.0)
+
+        return (spread_pips * pip) / 2
+
+    @staticmethod
+    def slippage_price(canonical):
+        spec = config.INSTRUMENTS.get(canonical, {})
+        pip = float(spec.get("pip") or 0.0001)
+
+        return config.PAPER_SLIPPAGE_PIPS * pip
+
+    # -------------------------------------------------------
+    # OPENING
+    # -------------------------------------------------------
+
+    def open_position(self, canonical, direction, lots, mid_price,
+                      stop_loss=None, take_profit=None,
+                      pattern_names=None, signal_id=None, origin="bot"):
+        """
+        Fill a position at the modelled spread plus slippage.
+
+        A buy pays the ask, a sell receives the bid. Buying at the
+        mid is the most common way a simulation flatters itself.
+
+        Returns None when the risk governor refuses, which happens only
+        on a governed broker - the singleton. Callers on that broker
+        must handle None; nothing has been created and no ticket has
+        been consumed.
+        """
+        # The risk gate, immediately before the position exists.
+        #
+        # This is the last point at which a refusal is still cheap.
+        # core/signals.py checks the account mode and the autopilot
+        # checks its own switch, but neither of them asks the governor,
+        # and both are evaluated before the ranking loop has finished
+        # deciding which instruments to trade this pass. By the time
+        # the winner is picked, the account holds positions it did not
+        # hold when those checks ran.
+        refusal = self._risk_gate()
+
+        if refusal:
+            self.last_refusal = {
+                "canonical": canonical,
+                "direction": direction,
+                "reason": refusal.get("reason"),
+                "checks": refusal.get("checks"),
+                "time": time.time(),
+            }
+
+            return None
+
+        self.last_refusal = None
+
+        half_spread = self.spread_price(canonical)
+        slip = self.slippage_price(canonical)
+
+        if direction == "BUY":
+            entry = mid_price + half_spread + slip
+        else:
+            entry = mid_price - half_spread - slip
+
+        digits = int(
+            (config.INSTRUMENTS.get(canonical) or {}).get("digits", 2)
+        )
+
+        # The cap is enforced here as well as at plan time.
+        #
+        # risk/sizing applies the instrument's lot ceiling before an
+        # order is planned, but anything that reaches the broker
+        # directly — a manual order, a restored snapshot, a future
+        # caller — would otherwise bypass it. Two enforcement points
+        # that can disagree are one too many, and the broker is the last
+        # point before a position exists.
+        from risk import caps as _caps
+
+        applied = _caps.apply(canonical, lots)
+        lots = applied["lots"]
+
+        ticket = self._next_ticket()
+
+        position = PaperPosition(
+            ticket=ticket,
+            canonical=canonical,
+            direction=direction,
+            lots=lots,
+            entry=round(entry, digits),
+            stop_loss=round(stop_loss, digits) if stop_loss else None,
+            take_profit=round(take_profit, digits) if take_profit else None,
+            opened_at=time.time(),
+            spread=(config.INSTRUMENTS.get(canonical) or {})
+            .get("spread_pips", 1.0),
+            slippage=config.PAPER_SLIPPAGE_PIPS,
+            pattern_names=pattern_names,
+            signal_id=signal_id,
+            origin=origin,
+        )
+
+        position.current = position.entry
+
+        self.positions[ticket] = position
+
+        if applied["capped"]:
+            position.capped = True
+            position.cap_reason = applied["reason"]
+
+        self._changed()
+
+        return position
+
+    # -------------------------------------------------------
+    # UPDATING
+    # -------------------------------------------------------
+
+    def update(self, canonical, price):
+        """
+        Re-price an open position and check whether it closed.
+
+        Called with the latest traded price, which may be a candle
+        high or low during backtesting and a quote live.
+        """
+        for position in self.open_positions():
+            if position.canonical != canonical or price is None:
+                continue
+
+            position.current = price
+
+            spec = config.INSTRUMENTS.get(canonical, {})
+            digits = int(spec.get("digits", 2))
+
+            # Pessimistic ordering: stop before target.
+            hit_stop = (
+                position.stop_loss is not None
+                and (
+                    (position.direction == "BUY"
+                     and price <= position.stop_loss)
+                    or
+                    (position.direction == "SELL"
+                     and price >= position.stop_loss)
+                )
+            )
+
+            hit_target = (
+                position.take_profit is not None
+                and (
+                    (position.direction == "BUY"
+                     and price >= position.take_profit)
+                    or
+                    (position.direction == "SELL"
+                     and price <= position.take_profit)
+                )
+            )
+
+            if hit_stop:
+                self._close(position, position.stop_loss, "STOP",
+                            slip=False)
+                continue
+
+            if hit_target:
+                self._close(position, position.take_profit, "TARGET",
+                            slip=False)
+
+    def update_all(self, prices):
+        for canonical, price in (prices or {}).items():
+            self.update(canonical, price)
+
+    def mark_to_market(self, quotes):
+        """
+        Re-price everything from live quotes without checking exits.
+
+        Separated from update() because a dashboard refresh should
+        never close a position as a side effect of displaying it.
+        """
+        for position in self.open_positions():
+            quote = quotes.get(position.canonical)
+
+            if quote:
+                position.current = quote
+
+    # -------------------------------------------------------
+    # CLOSING
+    # -------------------------------------------------------
+
+    def _close(self, position, price, reason, slip=True):
+        spec = config.INSTRUMENTS.get(canonical_key := position.canonical, {})
+        digits = int(spec.get("digits", 2))
+        pip_value = float(spec.get("pip_value") or 0)
+        pip_size = float(spec.get("pip") or 0.0001)
+
+        exit_price = float(price)
+
+        # A market close pays the spread and slips.
+        if slip:
+            half_spread = self.spread_price(position.canonical)
+            slip_price = self.slippage_price(position.canonical)
+
+            exit_price = (
+                exit_price - half_spread - slip_price
+                if position.direction == "BUY"
+                else exit_price + half_spread + slip_price
+            )
+
+        exit_price = round(exit_price, digits)
+
+        move = (
+            exit_price - position.entry
+            if position.direction == "BUY"
+            else position.entry - exit_price
+        )
+
+        pips = move / pip_size if pip_size else 0.0
+
+        gross_profit = pips * pip_value * position.lots
+
+        # Charge the exit leg, always.
+        #
+        # The ENTRY cost already sits inside position.entry - open()
+        # sets it to mid +/- half spread +/- slippage - so deducting it
+        # again would count it twice. The EXIT cost was never charged
+        # anywhere: when slip is False the fill is exactly the stop or
+        # the target, so nothing in the price reflects crossing the
+        # spread to get out. Every closed trade was reporting gross.
+        #
+        # A resting order still pays to be filled. It was resting at a
+        # known level, not free.
+        exit_cost = 0.0
+
+        if not slip and pip_size:
+            crossing_pips = (
+                self.spread_price(position.canonical) / pip_size
+                + self.slippage_price(position.canonical) / pip_size
+            )
+            exit_cost = crossing_pips * pip_value * position.lots
+
+        profit = gross_profit - exit_cost
+
+        position.current = exit_price
+        position.close_price = exit_price
+        position.closed = True
+        position.closed_at = time.time()
+        position.close_reason = reason
+        position.profit = round(profit, 2)
+        # Beside the net figure, so a reader sees the gap rather than
+        # having to reconstruct it.
+        position.gross_profit = round(gross_profit, 2)
+        position.exit_cost = round(exit_cost, 2)
+
+        # Realise into the balance.
+        self.balance = round(self.balance + profit, 2)
+
+        record = position.to_dict()
+        record["gross_profit"] = position.gross_profit
+        record["exit_cost"] = position.exit_cost
+        self.closed.append(record)
+
+        self._changed()
+
+        return record
+
+    def breached_stop(self, position):
+        """
+        Is this position's stop already through the current price?
+
+        True means the market has reached the level you promised
+        yourself an exit at, whether or not the fill has happened.
+        """
+        if position.stop_loss is None or position.current is None:
+            return False
+
+        if position.direction == "BUY":
+            return position.current <= position.stop_loss
+
+        return position.current >= position.stop_loss
+
+    def close_position(self, ticket, price=None, reason="MANUAL",
+                       respect_stop=True):
+        """
+        Close one position.
+
+        When no price is given the current price is used. A stop or
+        target fill ignores slippage, since the order was resting at
+        a known level rather than crossing the spread.
+
+        `respect_stop` decides what happens when the stop is already
+        breached. A stop is a promise about a price; closing at some
+        other price because the market has since moved further against
+        you breaks it silently. This happened for real: a BTC buy with
+        a stop at 84,925.14 closed manually at 84,910.95, realising
+        roughly $15 more loss than the stop existed to prevent.
+
+        With the flag on, such a position fills at its stop and records
+        itself as a stop-out, because that is what it effectively was.
+        With it off the old behaviour is available for callers that
+        genuinely want the live price.
+        """
+        position = self.positions.get(ticket)
+
+        if position is None or position.closed:
+            return None
+
+        if price is None:
+            price = position.current
+
+        if respect_stop and self.breached_stop(position):
+            return self._close(
+                position, position.stop_loss, "STOP",
+                slip=False,
+            )
+
+        return self._close(position, price, reason, slip=True)
+
+    def close_all(self, price_map=None, reason="CLOSE ALL",
+                  respect_stop=True):
+        results = []
+
+        for position in list(self.open_positions()):
+            price = (price_map or {}).get(position.canonical)
+
+            record = self.close_position(
+                position.ticket, price, reason,
+                respect_stop=respect_stop,
+            )
+
+            if record:
+                results.append(record)
+
+        return results
+
+    # -------------------------------------------------------
+    # RESET
+    # -------------------------------------------------------
+
+    def reset(self, balance=None):
+        """
+        Clear the account.
+
+        The snapshot is cleared too. Leaving a snapshot on disk after a
+        reset would resurrect the old balance and positions on the next
+        boot, which is the single worst outcome this module could have:
+        a user who pressed "reset everything" would find their history
+        back with no indication why.
+        """
+        self.balance = (
+            balance if balance is not None else self.starting_balance
+        )
+        self.positions.clear()
+        self.closed.clear()
+        self._tickets = itertools.count(1000001)
+        self._high_water = 1000001
+
+        self._changed()
+
+        return True
+
+
+# ============================================================
+# SINGLETON
+# ============================================================
+
+_broker = PaperBroker(governed=True)
+
+# The singleton is governed; ad-hoc brokers are not.
+#
+# This is the account the scanner trades and the autopilot reports on,
+# and it is the one the daily loss ceiling, the consecutive-loss halt,
+# the position count and the daily trade count exist to protect.
+#
+# Nothing was consulting it. core/signals.py called
+# record_trade_opened() after opening, which is the bookkeeping half of
+# the governor and none of the gating half: the daily loss ceiling, the
+# consecutive-loss halt and the daily trade count were never evaluated
+# before a position was created, on any code path. The position count
+# was checked in scanner.py and paper/simulator.py, but against
+# config.MAX_OPEN_POSITIONS directly rather than through the governor,
+# so it was the only gate that happened to be enforced, and only in
+# those two callers.
+
+# Wire persistence into the broker. Every mutation now announces
+# itself and the snapshot follows.
+#
+# The import is local because persistence imports PaperPosition back
+# from this module; a module-level import here would be circular.
+def _persist():
+    try:
+        from paper import persistence
+
+        persistence.save(_broker)
+
+    except Exception:
+        # Never let a storage problem reach a trade.
+        pass
+
+
+_broker.on_change = _persist
+
+
+def get_broker():
+    return _broker
+
+
+def reset_broker(balance=None):
+    return _broker.reset(balance)

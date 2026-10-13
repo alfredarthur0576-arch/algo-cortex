@@ -1,0 +1,19 @@
+﻿# Live and generated state - never in version control.
+#
+# data/    live paper account snapshot
+# storage/ live ledger, adjustments, run markers
+# logs/    scan logs, alerts, test output
+# db/      the walk-forward candle cache
+data/
+storage/
+logs/
+db/
+reports/
+
+*.jsonl
+*.db
+*.pyc
+__pycache__/
+node_modules/
+frontend/dist/
+.opencode/

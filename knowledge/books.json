@@ -1,0 +1,327 @@
+{
+ "schema": 2,
+ "built": true,
+ "sources": [
+  {
+   "name": "Book 1.pdf",
+   "path": "C:\\Users\\Perez T\\Downloads\\Book 1.pdf",
+   "pages": 49,
+   "words": 4035,
+   "patterns": 8
+  },
+  {
+   "name": "Trading Book 2.pdf",
+   "path": "C:\\Users\\Perez T\\Downloads\\Trading Book 2.pdf",
+   "pages": 168,
+   "words": 22347,
+   "patterns": 15
+  }
+ ],
+ "rules": {
+  "DARK CLOUD COVER": [
+   {
+    "book": "Book 1",
+    "page": 39,
+    "matched_as": "DARK CLOUD COVER",
+    "text": "TECHNICAL ANALYSIS\nDark Cloud Cover and Piercing Line\nCharacteristics: \u2022 The dark cloud cover is a two -bar pattern where \nthe second bar closes higher than the first and \nis black versus white in the first bar \n\u2022 The piercing line is the opposite of the dark \ncloud cover in that the second bar is white and \nlower than the first bar which is black\n\u2022 The dark cloud is thought to be a downward \nreversing pattern \n\u2022 The piercing line pattern is thought to be an \nupward reversing pattern *\nDark Cloud Cover \nand Piercing Line\nTop Bottom\n*Source: the Complete Resource for Financial Market Technicians, 2 nd ed."
+   },
+   {
+    "book": "Book 1",
+    "page": 39,
+    "matched_as": "DARK CLOUD COVER",
+    "text": "\u2022 The dark cloud cover is a two -bar pattern where \nthe second bar closes higher than the first and \nis black versus white in the first bar \n\u2022 The piercing line is the opposite of the dark \ncloud cover in that the second bar is white and \nlower than the first bar which is black\n\u2022 The dark cloud is thought to be a downward \nreversing pattern \n\u2022 The piercing line pattern is thought to be an \nupward reversing pattern *\nDark Cloud Cover \nand Piercing Line\nTop Bottom\n*Source: the Complete Resource for Financial Market Technicians, 2 nd ed."
+   }
+  ],
+  "DOJI": [
+   {
+    "book": "Book 1",
+    "page": 34,
+    "matched_as": "DOJI",
+    "text": "\u2022 A one-candle pattern formed when the open \nand close are the same price, and the high \nand low are roughly equidistant from the open \nand close\n\u2022 Extremely common\n\u2022 Indicates indecision in the marketplace and \nthus is a possible warning of price change\nDoji\n*Source: the Complete Resource for Financial Market Technicians, 2 nd ed."
+   },
+   {
+    "book": "Book 1",
+    "page": 34,
+    "matched_as": "DOJI",
+    "text": "are the same price, and the high \nand low are roughly equidistant from the open \nand close\n\u2022 Extremely common\n\u2022 Indicates indecision in the marketplace and \nthus is a possible warning of price change\nDoji\n*Source: the Complete Resource for Financial Market Technicians, 2 nd ed."
+   },
+   {
+    "book": "Trading Book 2",
+    "page": 20,
+    "matched_as": "DOJI",
+    "text": "20 \n \nTHE CANDLESTICK TRADING BIBLE \nThe Doji Candlestick pattern \nDoji is one of the most important Japanese candlestick patterns, when \nthis candlestick forms, it tells us that the market opens and closes at \nthe same price which means that there is equality and indecision \nbetween buyers and sellers, there is no one in control of the market. As you can see the opening price is the same as the closing price, this \nsignal means that the market didn\u2019t decide which direction will take. When this pattern occurs in an u ptrend or a downtrend, it indicates \nthat the market is likely to reverse."
+   },
+   {
+    "book": "Trading Book 2",
+    "page": 21,
+    "matched_as": "DOJI",
+    "text": "21 \n \nTHE CANDLESTICK TRADING BIBLE \n \n \nThe chart above shows how the market changed direction after the \nformation of the Doji candlestick. The market was trending up, that means that buyers were in control \nof the market. The formation of the Doji candlestick indicates that buyers are unable \nto keep price higher, and sellers push prices back to the opening price. This is a clear indication that a trend reversal is likely to happen. Remember always that a Doji indicates equality and indecision in the \nmarket, you will often find it during periods of resting after big moves \nhigher or lower. When it is found at the bottom or at the top of a trend, it is considered \nas a sign that a prior trend is losing its strengths."
+   }
+  ],
+  "HAMMER": [
+   {
+    "book": "Book 1",
+    "page": 36,
+    "matched_as": "HAMMER",
+    "text": "\u2022 One-candle patterns differentiated by the color \nof the body. Each pattern has a high that \ncoincides with either the opening or closing \nprice\n\u2022 Hanging man, thought to be a continuation \npattern, actually breaks in either direction \nrandomly with a slight upward bias. Its overall \nperformance is below average *\n\u2022 Hammers occur relatively frequently but have \nbelow-average performance *\nHanging Man \u2014 Hammer\nTop Bottom\n*Source: the Complete Resource for Financial Market Technicians, 2 nd ed."
+   },
+   {
+    "book": "Book 1",
+    "page": 36,
+    "matched_as": "HAMMER",
+    "text": "opening or closing \nprice\n\u2022 Hanging man, thought to be a continuation \npattern, actually breaks in either direction \nrandomly with a slight upward bias. Its overall \nperformance is below average *\n\u2022 Hammers occur relatively frequently but have \nbelow-average performance *\nHanging Man \u2014 Hammer\nTop Bottom\n*Source: the Complete Resource for Financial Market Technicians, 2 nd ed."
+   },
+   {
+    "book": "Trading Book 2",
+    "page": 34,
+    "matched_as": "HAMMER",
+    "text": "34 \n \nTHE CANDLESTICK TRADING BIBLE \nThe Hammer (pin bar) \nThe Hammer candlestick is created when the open high and close are \nroughly the same price; it is also characterized by a long lower shadow \nthat indicates a bullish rejection from buyers and their intention to \npush the market higher. See the illustration below to see how it looks like: The hammer is a reversal candlestick pattern when it occurs at the \nbottom of a downtrend."
+   },
+   {
+    "book": "Trading Book 2",
+    "page": 34,
+    "matched_as": "HAMMER",
+    "text": "characterized by a long lower shadow \nthat indicates a bullish rejection from buyers and their intention to \npush the market higher. See the illustration below to see how it looks like: The hammer is a reversal candlestick pattern when it occurs at the \nbottom of a downtrend."
+   }
+  ],
+  "HANGING MAN": [
+   {
+    "book": "Book 1",
+    "page": 36,
+    "matched_as": "HANGING MAN",
+    "text": "\u2022 One-candle patterns differentiated by the color \nof the body. Each pattern has a high that \ncoincides with either the opening or closing \nprice\n\u2022 Hanging man, thought to be a continuation \npattern, actually breaks in either direction \nrandomly with a slight upward bias. Its overall \nperformance is below average *\n\u2022 Hammers occur relatively frequently but have \nbelow-average performance *\nHanging Man \u2014 Hammer\nTop Bottom\n*Source: the Complete Resource for Financial Market Technicians, 2 nd ed."
+   },
+   {
+    "book": "Book 1",
+    "page": 36,
+    "matched_as": "HANGING MAN",
+    "text": "ttern, actually breaks in either direction \nrandomly with a slight upward bias. Its overall \nperformance is below average *\n\u2022 Hammers occur relatively frequently but have \nbelow-average performance *\nHanging Man \u2014 Hammer\nTop Bottom\n*Source: the Complete Resource for Financial Market Technicians, 2 nd ed."
+   }
+  ],
+  "INVERTED HAMMER": [
+   {
+    "book": "Book 1",
+    "page": 37,
+    "matched_as": "INVERTED HAMMER",
+    "text": "TECHNICAL ANALYSIS\nShooting Star and Inverted Hammer\nCharacteristics: \u2022 A one-candle inverted hanging man or hammer \npattern. Hammers by themselves have white \nbodies and shooting stars have black bodies \n\u2022 As a one-candle pattern, the shooting star has \naverage performance. The same is true for the \nsingle inverted hammer *\nShooting Star and \nInverted Hammer\nTop Bottom\nEither Can Be \nBlack or White\n*Source: the Complete Resource for Financial Market Technicians, 2 nd ed."
+   },
+   {
+    "book": "Book 1",
+    "page": 37,
+    "matched_as": "INVERTED HAMMER",
+    "text": "Hammers by themselves have white \nbodies and shooting stars have black bodies \n\u2022 As a one-candle pattern, the shooting star has \naverage performance. The same is true for the \nsingle inverted hammer *\nShooting Star and \nInverted Hammer\nTop Bottom\nEither Can Be \nBlack or White\n*Source: the Complete Resource for Financial Market Technicians, 2 nd ed."
+   }
+  ],
+  "PIERCING LINE": [
+   {
+    "book": "Book 1",
+    "page": 39,
+    "matched_as": "PIERCING LINE",
+    "text": "TECHNICAL ANALYSIS\nDark Cloud Cover and Piercing Line\nCharacteristics: \u2022 The dark cloud cover is a two -bar pattern where \nthe second bar closes higher than the first and \nis black versus white in the first bar \n\u2022 The piercing line is the opposite of the dark \ncloud cover in that the second bar is white and \nlower than the first bar which is black\n\u2022 The dark cloud is thought to be a downward \nreversing pattern \n\u2022 The piercing line pattern is thought to be an \nupward reversing pattern *\nDark Cloud Cover \nand Piercing Line\nTop Bottom\n*Source: the Complete Resource for Financial Market Technicians, 2 nd ed."
+   },
+   {
+    "book": "Book 1",
+    "page": 39,
+    "matched_as": "PIERCING LINE",
+    "text": "\u2022 The dark cloud cover is a two -bar pattern where \nthe second bar closes higher than the first and \nis black versus white in the first bar \n\u2022 The piercing line is the opposite of the dark \ncloud cover in that the second bar is white and \nlower than the first bar which is black\n\u2022 The dark cloud is thought to be a downward \nreversing pattern \n\u2022 The piercing line pattern is thought to be an \nupward reversing pattern *\nDark Cloud Cover \nand Piercing Line\nTop Bottom\n*Source: the Complete Resource for Financial Market Technicians, 2 nd ed."
+   }
+  ],
+  "SHOOTING STAR": [
+   {
+    "book": "Book 1",
+    "page": 37,
+    "matched_as": "SHOOTING STAR",
+    "text": "TECHNICAL ANALYSIS\nShooting Star and Inverted Hammer\nCharacteristics: \u2022 A one-candle inverted hanging man or hammer \npattern. Hammers by themselves have white \nbodies and shooting stars have black bodies \n\u2022 As a one-candle pattern, the shooting star has \naverage performance. The same is true for the \nsingle inverted hammer *\nShooting Star and \nInverted Hammer\nTop Bottom\nEither Can Be \nBlack or White\n*Source: the Complete Resource for Financial Market Technicians, 2 nd ed."
+   },
+   {
+    "book": "Book 1",
+    "page": 37,
+    "matched_as": "SHOOTING STAR",
+    "text": "\u2022 A one-candle inverted hanging man or hammer \npattern. Hammers by themselves have white \nbodies and shooting stars have black bodies \n\u2022 As a one-candle pattern, the shooting star has \naverage performance. The same is true for the \nsingle inverted hammer *\nShooting Star and \nInverted Hammer\nTop Bottom\nEither Can Be \nBlack or White\n*Source: the Complete Resource for Financial Market Technicians, 2 nd ed."
+   },
+   {
+    "book": "Trading Book 2",
+    "page": 37,
+    "matched_as": "SHOOTING STAR",
+    "text": "37 \n \nTHE CANDLESTICK TRADING BIBLE \nThe shooting star (bearish pin bar) \nThe shooting formation is formed when the open low, and close are \nroughly the same price, this candle is characterized by a small body \nand a long upper shadow. Professional technicians say that the shadow should be twi ce the \nlength of the real body. The illustration above shows us a perfect shooting star with a real small \nbody and an upper long shadow, when this pattern occurs in an \nuptrend; it indicates a bearish reversal signal. The psychology behind the formation of this pattern is that buyers try \nto push the market higher, but they got rejected by a selling pressure."
+   },
+   {
+    "book": "Trading Book 2",
+    "page": 37,
+    "matched_as": "SHOOTING STAR",
+    "text": "Professional technicians say that the shadow should be twi ce the \nlength of the real body. The illustration above shows us a perfect shooting star with a real small \nbody and an upper long shadow, when this pattern occurs in an \nuptrend; it indicates a bearish reversal signal. The psychology behind the formation of this pattern is that buyers try \nto push the market higher, but they got rejected by a selling pressure."
+   }
+  ],
+  "SPINNING TOP": [
+   {
+    "book": "Book 1",
+    "page": 35,
+    "matched_as": "SPINNING TOP",
+    "text": "\u2022 A two-candle pattern of a large body of either \ncolor followed by a small body of the opposite \ncolor; The second body is completely within \nthe body of the large body and is called a \n\u201cspinning top\u201d\n\u2022 Although common belief is that the harami is \na reversal pattern, many report that is has the \npotential of breaking either way\n\u2022 A variation that has a doji instead of a spinning \ntop as the second candle has equally average \nperformance and random breakout *\nHarami\nTop Bottom\nCandle body can \nbe Black or White\n*Source: the Complete Resource for Financial Market Technicians, 2 nd ed."
+   },
+   {
+    "book": "Book 1",
+    "page": 35,
+    "matched_as": "SPINNING TOP",
+    "text": "s called a \n\u201cspinning top\u201d\n\u2022 Although common belief is that the harami is \na reversal pattern, many report that is has the \npotential of breaking either way\n\u2022 A variation that has a doji instead of a spinning \ntop as the second candle has equally average \nperformance and random breakout *\nHarami\nTop Bottom\nCandle body can \nbe Black or White\n*Source: the Complete Resource for Financial Market Technicians, 2 nd ed."
+   }
+  ],
+  "BEARISH ENGULFING": [
+   {
+    "book": "Trading Book 2",
+    "page": 16,
+    "matched_as": "BEARISH ENGULFING",
+    "text": "ormed when it fully engulfs \nthe previous candle. The engulfing bar can engulf more than one \nprevious candle, but to be considered an engulfing bar, at least one \ncandle must be fully consumed. The bearish engulfing is one of the most important candlestick \npatterns. The first body is smaller than the second one, in other words, the \nsecond body engulfs the previous one. This is how a bearish engulfing bar pattern looks like on your charts, \nthis candlestick pattern gives us valuable information about bulls and \nbears in the market."
+   },
+   {
+    "book": "Trading Book 2",
+    "page": 16,
+    "matched_as": "BEARISH ENGULFING",
+    "text": "The first body is smaller than the second one, in other words, the \nsecond body engulfs the previous one. This is how a bearish engulfing bar pattern looks like on your charts, \nthis candlestick pattern gives us valuable information about bulls and \nbears in the market."
+   }
+  ],
+  "BEARISH HARAMI": [
+   {
+    "book": "Trading Book 2",
+    "page": 42,
+    "matched_as": "BEARISH HARAMI",
+    "text": "urred at the bottom of a downtrend, sellers were pushing the \nmarket lower, suddenly price starts consolidating, and this indicates \nthat the selling power is no longer in control of the market. The bearish Harami is the opposite of the bullish, this one occurred at \nthe top of an uptrend indicating that b uyer\u2019s domination is over and \nthe beginning of a downtrend is possible. When this pattern is created during an uptrend or a downtrend, it \nindicates a continuation signal with the direction of the market. We will study in details how to trade this pattern either as a reversal \npattern or as a continuation pattern in the next chapters."
+   }
+  ],
+  "BEARISH PIN BAR": [
+   {
+    "book": "Trading Book 2",
+    "page": 37,
+    "matched_as": "BEARISH PIN BAR",
+    "text": "37 \n \nTHE CANDLESTICK TRADING BIBLE \nThe shooting star (bearish pin bar) \nThe shooting formation is formed when the open low, and close are \nroughly the same price, this candle is characterized by a small body \nand a long upper shadow. Professional technicians say that the shadow should be twi ce the \nlength of the real body. The illustration above shows us a perfect shooting star with a real small \nbody and an upper long shadow, when this pattern occurs in an \nuptrend; it indicates a bearish reversal signal. The psychology behind the formation of this pattern is that buyers try \nto push the market higher, but they got rejected by a selling pressure."
+   },
+   {
+    "book": "Trading Book 2",
+    "page": 81,
+    "matched_as": "BEARISH PIN BAR",
+    "text": "by long upper wicks, the color of the candlestick is not \nquite important, however, bullish candles with white real body are \nmore powerful than candles with a real black body. On the other hand, a bearish pin bars with black real bodies are more \nimportant than the ones with white real bodies."
+   }
+  ],
+  "BULLISH ENGULFING": [
+   {
+    "book": "Trading Book 2",
+    "page": 18,
+    "matched_as": "BULLISH ENGULFING",
+    "text": "STICK TRADING BIBLE \nWe will talk about this in details in the next chapters. Right now, i just \nwant you to open your charts and try to identify all bearish candlestick \npatterns that you find. The bullish engulfing bar pattern \nThe bullish engulfing bar consists of two candlesticks, the fir st one is \nthe small body, and the second is the engulfing candle, \nsee the illustration: The bullish engulfing bar pattern tells us that the market is no longer \nunder control of sellers, and buyers will take control of the market. When a bullish engulfing candle forms in the context of an uptrend, it \nindicates a continuation signal. When a bullish engulfing candle forms at the end of a downtrend, the \nreversal is much more powerful as it represents a capitulation bottom."
+   },
+   {
+    "book": "Trading Book 2",
+    "page": 18,
+    "matched_as": "BULLISH ENGULFING",
+    "text": "Right now, i just \nwant you to open your charts and try to identify all bearish candlestick \npatterns that you find. The bullish engulfing bar pattern \nThe bullish engulfing bar consists of two candlesticks, the fir st one is \nthe small body, and the second is the engulfing candle, \nsee the illustration: The bullish engulfing bar pattern tells us that the market is no longer \nunder control of sellers, and buyers will take control of the market. When a bullish engulfing candle forms in the context of an uptrend, it \nindicates a continuation signal. When a bullish engulfing candle forms at the end of a downtrend, the \nreversal is much more powerful as it represents a capitulation bottom."
+   }
+  ],
+  "BULLISH HARAMI": [
+   {
+    "book": "Trading Book 2",
+    "page": 42,
+    "matched_as": "BULLISH HARAMI",
+    "text": "42 \n \nTHE CANDLESTICK TRADING BIBLE \n \n \nIn the chart above, you can see how the trend direction changes after \nthe Harami pattern formation, the first bullish harami pattern \noccurred at the bottom of a downtrend, sellers were pushing the \nmarket lower, suddenly price starts consolidating, and this indicates \nthat the selling power is no longer in control of the market. The bearish Harami is the opposite of the bullish, this one occurred at \nthe top of an uptrend indicating that b uyer\u2019s domination is over and \nthe beginning of a downtrend is possible. When this pattern is created during an uptrend or a downtrend, it \nindicates a continuation signal with the direction of the market. We will study in details how to trade this pattern either as a reversal \npattern or as a continuation pattern in the next chapters."
+   },
+   {
+    "book": "Trading Book 2",
+    "page": 48,
+    "matched_as": "BULLISH HARAMI",
+    "text": "48 \n \nTHE CANDLESTICK TRADING BIBLE \n \nLet\u2019s try to answer the question s concerning the candlestick pattern s \non the charts above: Bullish Harami pattern (inside bar) \n-The formation of this candlestick patterns indicates indecision in the \nmarket, in other words, the market was consolidating during this \nsession. Bullish Tweezers \nThe market was trading up, sellers tried to push the market lower, but \nthe reaction of buyers was more powerful. This pattern represents the battle between sellers and buyers to take \ncontrol of the market. Engulfing bar \n-Sellers were engulfed by buyers, this indicates that buyers are still \nwilling to push the market higher. Harami pattern \nThis pattern shows us that the market enters in a consolidation phase \nduring this session.so buyers and sellers are in an indecision period."
+   }
+  ],
+  "BULLISH PIN BAR": [
+   {
+    "book": "Trading Book 2",
+    "page": 81,
+    "matched_as": "BULLISH PIN BAR",
+    "text": "indicates that the market will move in the \nopposite direction. The area between the open and close is called the real body, typically \nall pin bars have a very small real body and a long shadow. A Bullish pin bar is known for its lower wicks, and the bearish one is \ncharacterized by long upper wicks, the color of the candlestick is not \nquite important, however, bullish candles with white real body are \nmore powerful than candles with a real black body. On the other hand, a bearish pin bars with black real bodies are more \nimportant than the ones with white real bodies."
+   },
+   {
+    "book": "Trading Book 2",
+    "page": 85,
+    "matched_as": "BULLISH PIN BAR",
+    "text": "85 \n \nTHE CANDLESTICK TRADING BIBLE \nAs you can see in the chart above, bullish pin bars that were formed in \nline with the uptrend work, and they should be taken into \nconsideration. But the bearish ones that were formed against the trend should be \nignored. -The anatomy of a pin bar is important as well, you have to make sure \nthat the candlestick is a pin bar by looking at the distance between the \nreal body and the tail. Pin bars with longer tails are more powerful. The Psychology behind the pin bar candle formation: Pin bars are formed when prices are rejected, this rejection doesn\u2019t \nindicate a reversal signal, because this price action setup can form \neverywhere in your chart."
+   }
+  ],
+  "DRAGONFLY DOJI": [
+   {
+    "book": "Trading Book 2",
+    "page": 23,
+    "matched_as": "DRAGONFLY DOJI",
+    "text": "23 \n \nTHE CANDLESTICK TRADING BIBLE \nThe Dragonfly Doji pattern \nThe Dragonfly Doji is a bullish candlestick pattern which is formed \nwhen the open high and close are the same or about the same price. What characterizes the dragonfly Doji is the long lower tail that shows \nthe resistance of buyers and their attempt to push the market up. The illustration above shows us a prefect dragonfly Doji . The long \nlower tail suggests that the forces of supply and demand are nearing a \nbalance and that the direction of the trend may be nearing a major \nturning point. See the example below that indicates a bullish reversal signal created \nby a dragonfly Doji."
+   },
+   {
+    "book": "Trading Book 2",
+    "page": 23,
+    "matched_as": "DRAGONFLY DOJI",
+    "text": "DING BIBLE \nThe Dragonfly Doji pattern \nThe Dragonfly Doji is a bullish candlestick pattern which is formed \nwhen the open high and close are the same or about the same price. What characterizes the dragonfly Doji is the long lower tail that shows \nthe resistance of buyers and their attempt to push the market up. The illustration above shows us a prefect dragonfly Doji . The long \nlower tail suggests that the forces of supply and demand are nearing a \nbalance and that the direction of the trend may be nearing a major \nturning point. See the example below that indicates a bullish reversal signal created \nby a dragonfly Doji."
+   }
+  ],
+  "EVENING STAR": [
+   {
+    "book": "Trading Book 2",
+    "page": 31,
+    "matched_as": "EVENING STAR",
+    "text": "31 \n \nTHE CANDLESTICK TRADING BIBLE \nThe evening star pattern \nThe evening star pattern is considered as a bearish reversal pattern \nthat usually occurs at the top of an uptrend. -The first candle is a bullish candle \n-The second candle is a small candlestick, it can be bullish or bearish or \nit can be a Doji or any other candlestick. -The third candle is a large bearish candle. In general, the evening star \npattern is the bearish version of the morning star pattern."
+   },
+   {
+    "book": "Trading Book 2",
+    "page": 31,
+    "matched_as": "EVENING STAR",
+    "text": "a bullish candle \n-The second candle is a small candlestick, it can be bullish or bearish or \nit can be a Doji or any other candlestick. -The third candle is a large bearish candle. In general, the evening star \npattern is the bearish version of the morning star pattern."
+   }
+  ],
+  "GRAVESTONE DOJI": [
+   {
+    "book": "Trading Book 2",
+    "page": 25,
+    "matched_as": "GRAVESTONE DOJI",
+    "text": "25 \n \nTHE CANDLESTICK TRADING BIBLE \nThe Gravestone Doji \nThe Gravestone Doji is the bearish version of the dragonfly Doji, it is \nformed when the open and close are the same or about the same \nprice. What differentiates the Gravestone Doji from the dragonfly Doji is the \nlong upper tail. The formation of the long upper tail is an indication that the market is \ntesting a powerful supply or resistance area."
+   },
+   {
+    "book": "Trading Book 2",
+    "page": 25,
+    "matched_as": "GRAVESTONE DOJI",
+    "text": "ING BIBLE \nThe Gravestone Doji \nThe Gravestone Doji is the bearish version of the dragonfly Doji, it is \nformed when the open and close are the same or about the same \nprice. What differentiates the Gravestone Doji from the dragonfly Doji is the \nlong upper tail. The formation of the long upper tail is an indication that the market is \ntesting a powerful supply or resistance area."
+   }
+  ],
+  "MORNING STAR": [
+   {
+    "book": "Trading Book 2",
+    "page": 28,
+    "matched_as": "MORNING STAR",
+    "text": "28 \n \nTHE CANDLESTICK TRADING BIBLE \nThe morning star \n \n \nThe morning star pattern is considered as a bullish reversal pattern, it \noften occurs at the bottom of a downtrend and it consists of three \ncandlesticks: -The first candlestick is bearish which indicates that sellers are still in \ncharge of the market. -The second candle is a small one which represents that sellers are in \ncontrol, but they don\u2019t push the market much lower and this candle \ncan be bullish or bearish. -The third candle is a bullish candlestick that gapped up on the open \nand closed above the midpoint of the body of the first day, this \ncandlestick holds a significant trend reversal signal. The m orning star pattern shows us how buyers took control of the \nmarket from sellers, when this pattern occurs at the bottom of"
+   },
+   {
+    "book": "Trading Book 2",
+    "page": 29,
+    "matched_as": "MORNING STAR",
+    "text": "29 \n \nTHE CANDLESTICK TRADING BIBLE \ndowntrend near a support level, it is interpreted as a powerful trend \nreversal signal. The chart above helps us identify the morning star pattern and how it \nis significant when it is formed at the bottom of a downtrend. As you can see the pattern occurred at an obvious bearish trend. The first candle confirmed the seller\u2019s domination, and the second one \nproduces indecision in the market, the second candle could be a Doji, \nor any other candle."
+   }
+  ],
+  "TWEEZER BOTTOM": [
+   {
+    "book": "Trading Book 2",
+    "page": 43,
+    "matched_as": "tweezers bottom",
+    "text": "43 \n \nTHE CANDLESTICK TRADING BIBLE \nThe Tweezers tops and bottoms \nThe tweezers top formation is considered as a bearish reversal pattern \nseen at the top of an uptrend, and the tweezers bottom formation is \ninterpreted as a bullish reversal pattern seen at the bottom of a \ndowntrend."
+   },
+   {
+    "book": "Trading Book 2",
+    "page": 44,
+    "matched_as": "tweezers bottom",
+    "text": "44 \n \nTHE CANDLESTICK TRADING BIBLE \n \nThe tweezers top formation consists of two candlesticks: The first one is a bullish candlestick followed by a bearish candlestick. And the tweezers bottom formation consists of two candlesticks as \nwell. The first candle is bearish followed by a bullish candlestick. So we can say that the tweezers bottom is the bullish version of the \ntweezers top. The tweezers top occurs during an uptrend when buyers push the price \nhigher, this gave us the impression that the market is still going up, but \nsellers surprised buyers by pushing the market lower and close down \nthe open of the bullish candle."
+   }
+  ],
+  "TWEEZER TOP": [
+   {
+    "book": "Trading Book 2",
+    "page": 43,
+    "matched_as": "tweezers tops",
+    "text": "43 \n \nTHE CANDLESTICK TRADING BIBLE \nThe Tweezers tops and bottoms \nThe tweezers top formation is considered as a bearish reversal pattern \nseen at the top of an uptrend, and the tweezers bottom formation is \ninterpreted as a bullish reversal pattern seen at the bottom of a \ndowntrend."
+   }
+  ]
+ },
+ "pattern_count": 20
+}

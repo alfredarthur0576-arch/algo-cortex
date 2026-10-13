@@ -1,0 +1,666 @@
+"""
+Paper - Fill Simulator
+======================
+
+Turns a candle into fill decisions, for backtesting.
+
+The simulator walks forward through history one candle at a time. On
+each bar it asks three questions in a fixed order:
+
+    1. Did an open position hit its stop or target?
+    2. Did a new signal appear, and was the order filled?
+    3. What is the position worth now?
+
+Order matters. Exits are resolved before entries, because a position
+that stopped out on this bar cannot also open a new one on it.
+
+Pessimistic intrabar ordering
+-----------------------------
+A single candle gives no information about the order of its high and
+its low. When both a stop and a target fall inside one bar, the stop
+is assumed to have come first. That understates results, which is the
+only safe direction to be wrong in: an optimistic simulator will
+happily show you a 70% win rate on a strategy that loses money live.
+"""
+
+import datetime
+
+import config
+from analysis import analyse_timeframe, combine_timeframes
+from patterns import detect, confluence
+from indicators import snapshot as indicator_snapshot
+
+
+# The close reason used for positions still open when the data ends.
+#
+# Named as a constant because it is now load-bearing: the statistics
+# filter on it, so a typo here would quietly put censored trades back
+# into the profit figures without any error.
+END_OF_DATA = "END OF DATA"
+
+
+# ============================================================
+# SIGNAL GENERATION
+# ============================================================
+
+def build_signal(candles, canonical, score_threshold=None):
+    """
+    Decide whether to open on this candle.
+
+    Only the setup timeframe is evaluated here. Multi-timeframe
+    confluence needs history that does not exist yet at the start of
+    a backtest, so the first bars are traded on single-timeframe
+    evidence and the MTF check is applied once enough history
+    accumulates. Being explicit about that matters, because the
+    early trades are genuinely lower quality.
+    """
+    if score_threshold is None:
+        score_threshold = config.MIN_SIGNAL_SCORE
+
+    if not candles or len(candles) < 50:
+        return None
+
+    snapshot = indicator_snapshot(candles)
+    patterns = detect(candles, lookback=1)
+    cross = confluence(patterns, snapshot)
+
+    if cross["adjusted_bias"] not in ("BULLISH", "BEARISH"):
+        return None
+
+    # None disables the gate, matching parity.decide(). Comparing
+    # against None would raise TypeError, so the disabled case is
+    # tested first.
+    if score_threshold is not None and cross["score"] < score_threshold:
+        return None
+
+    # A bullish RSI into a long is a warning, not a veto, but a
+    # deeply overbought reading plus a strong pattern still gets
+    # taken. The score already reflects that discount.
+    return {
+        "direction": "BUY" if cross["adjusted_bias"] == "BULLISH" else "SELL",
+        "score": cross["score"],
+        "bias": cross["adjusted_bias"],
+        "patterns": [p["name"] for p in patterns["patterns"][:6]],
+        "support": patterns["support"],
+        "resistance": patterns["resistance"],
+        "atr": (snapshot.get("atr") or {}).get("value"),
+        "rsi": (snapshot.get("rsi") or {}).get("value"),
+    }
+
+
+# ============================================================
+# SIMULATION
+# ============================================================
+
+def simulate(canonical, candles, broker, risk_percent=None,
+             score_threshold=None, timeframes=None,
+             candles_by_timeframe=None):
+    """
+    Walk candles forward, trading what the engine finds.
+
+    Returns a report. The broker is passed in and mutated, so the
+    caller controls whether each run starts from a clean account or
+    continues an existing one. Backtests want a clean account;
+    the live scanner does not.
+
+    `candles_by_timeframe` supplies the other timeframes the
+    production scan reads. With it, entries are decided by
+    paper.parity, which calls production's own combine_timeframes,
+    session filters, entry-location check and risk planner - so the
+    backtest and the bot make the same decisions on the same bars.
+
+    Without it the historical single-timeframe scorer is used, which
+    is NOT production parity and says so in the result's
+    "provenance" field rather than passing itself off as a faithful
+    backtest.
+    """
+    if risk_percent is None:
+        risk_percent = config.RISK_PER_TRADE_PERCENT
+
+    if timeframes is None:
+        timeframes = ["M15"]
+
+    results = {
+        "canonical": canonical,
+        "candles": len(candles or []),
+        "trades": [],
+        "skipped": 0,
+        # Initialised here because the parity path increments it and
+        # the single-timeframe path never did, so it was absent from
+        # the payload entirely and read back as None.
+        "signals_taken": 0,
+        "skipped_no_signal": 0,
+        "insufficient_risk": 0,
+        "blocked_by_risk": 0,
+        "provenance": "single_timeframe",
+    }
+
+    if not candles or len(candles) < 60:
+        results["error"] = "Not enough history."
+
+        return results
+
+    warmup = 50
+
+    for i in range(warmup, len(candles)):
+        history = candles[:i + 1]
+        current = candles[i]
+
+        # 1. Exits first. A position that closed on this bar cannot
+        #    also open on it.
+        #
+        # Measure before updating, so a position that survives this
+        # bar records the high and low it actually reached. Done the
+        # other way round, a position closed by the high would never
+        # see the low, and a position closed by the low would never
+        # see the high - so half of every trade's excursion would go
+        # unrecorded, and the trades that moved furthest would look
+        # like the ones that moved least.
+        for position in list(broker.open_positions()):
+            if position.canonical != canonical:
+                continue
+
+            position.observe(current["high"])
+            position.observe(current["low"])
+
+        broker.update(canonical, current["high"])
+        broker.update(canonical, current["low"])
+
+        # Stop out on a gap, which is the realistic case when price
+        # opens beyond the stop.
+        for position in list(broker.open_positions()):
+            if position.canonical != canonical:
+                continue
+
+            if position.direction == "BUY" and current["open"] <= position.stop_loss:
+                broker.update(canonical, position.stop_loss)
+            elif position.direction == "SELL" and current["open"] >= position.stop_loss:
+                broker.update(canonical, position.stop_loss)
+
+        # 2. Entries.
+        if len(broker.open_positions()) >= config.MAX_OPEN_POSITIONS:
+            continue
+
+        already_in = any(
+            p.canonical == canonical for p in broker.open_positions()
+        )
+
+        if already_in:
+            continue
+
+        signal = None
+
+        # Production parity, when the caller supplied the other
+        # timeframes.
+        #
+        # This used to loop the timeframes and call build_signal() -
+        # which scores a SINGLE timeframe with patterns.confluence and
+        # never applies the session filters, the entry-location gate,
+        # the regime haircut or the multi-timeframe combine. Measured
+        # over 1,289 real M15 bars, the old path cleared
+        # MIN_SIGNAL_SCORE 95% of the time where production clears it
+        # 62%, so a backtest was trading a materially more permissive
+        # strategy than the bot runs.
+        #
+        # paper.parity exists to do this properly and calls
+        # production's own functions rather than reimplementing them,
+        # so this delegates instead of copying.
+        if candles_by_timeframe:
+            from paper import parity as parity_module
+
+            bar = candles[i]
+
+            # ONE quote, used for both the analysis and the decision.
+            #
+            # These were two separate dicts, and the second omitted
+            # spread_points and spread_trustworthy. core.session
+            # .check_spread refuses a spread it cannot measure, so the
+            # decision saw no spread on every bar and refused every
+            # one with "Blocked by Spread" - while the analysis, built
+            # moments earlier from the complete quote, had the spread
+            # in hand.
+            #
+            # The parity path therefore never produced a signal:
+            # 0 trades and 0 of every counter, over a window where 344
+            # bars genuinely qualify. Sharing one dict removes the
+            # possibility of them disagreeing again.
+            parity_quote = {
+                "mid": bar["close"],
+                "bid": bar["close"],
+                "ask": bar["close"],
+                "spread_points": bar.get("spread"),
+                "spread_trustworthy": True,
+                "spread_fault": None,
+                "point": (config.INSTRUMENTS.get(canonical) or {})
+                .get("point") or 0.001,
+                "digits": (config.INSTRUMENTS.get(canonical) or {})
+                .get("digits") or 3,
+            }
+
+            analysis = parity_module.build_analysis(
+                candles_by_timeframe, bar["time"], canonical,
+                quote=parity_quote,
+            )
+
+            verdict = parity_module.decide(
+                analysis, canonical,
+                score_threshold=score_threshold,
+                quote=parity_quote,
+                # The decision is about this bar, not about today.
+                when=datetime.datetime.fromtimestamp(
+                    bar["time"], datetime.timezone.utc
+                ),
+                # THE ONLY CHANGE IN THIS FILE.
+                #
+                # A backtest has no feed to be late from, so gate 0's
+                # timestamp and age checks cannot apply to simulated
+                # bars. It is exempt from those two checks ONLY - the
+                # error check and the provider check still run - and
+                # the exemption is written into the verdict's reasons
+                # so it is visible in every backtest result rather than
+                # being a silent relaxation.
+                data_source="SIMULATED",
+            )
+
+            if verdict["ok"]:
+                results["signals_taken"] += 1
+
+            else:
+                results["skipped_no_signal"] += 1
+
+            if verdict["ok"]:
+                signal = {
+                    "direction": verdict["direction"],
+                    "score": verdict["score"],
+                    "bias": verdict["bias"],
+                    "patterns": verdict.get("patterns") or [],
+                    "support": (
+                        analysis.get("key_levels", {}).get("support") or {}
+                    ).get("price"),
+                    "resistance": (
+                        analysis.get("key_levels", {}).get("resistance")
+                        or {}
+                    ).get("price"),
+                    "atr": verdict.get("atr"),
+                }
+
+            results["provenance"] = "parity"
+
+        else:
+            for timeframe in timeframes:
+                series = candles[:i + 1]
+
+                signal = build_signal(
+                    series, canonical, score_threshold
+                )
+
+                if signal:
+                    break
+
+            results["provenance"] = "single_timeframe"
+
+        if not signal:
+            continue
+
+        plan = _plan(canonical, signal, current, risk_percent)
+
+        if not plan:
+            results["insufficient_risk"] += 1
+            continue
+
+        if plan["lots"] <= 0:
+            results["insufficient_risk"] += 1
+            continue
+
+        position = broker.open_position(
+            canonical=canonical,
+            direction=plan["direction"],
+            lots=plan["lots"],
+            mid_price=current["close"],
+            stop_loss=plan["stop_loss"],
+            take_profit=plan["take_profit"],
+            pattern_names=signal["patterns"],
+        )
+
+        # None means the risk governor refused. Unreachable on a
+        # backtest broker, which is ungoverned by design - a backtest
+        # opens hundreds of positions and the daily trade ceiling is a
+        # statement about a real session, not a historical one - but
+        # handled rather than assumed, because simulate() is reachable
+        # with the live broker by any caller that passes one in.
+        if position is None:
+            results["blocked_by_risk"] = (
+                results.get("blocked_by_risk", 0) + 1
+            )
+
+            continue
+
+        results["trades"].append({
+            "ticket": position.ticket,
+            "time": current["time"],
+            "direction": position.direction,
+            "lots": position.lots,
+            "entry": position.entry,
+            "score": signal["score"],
+            "patterns": signal["patterns"],
+        })
+
+    # Anything still open when the data ends.
+    #
+    # These are not closed trades. A position left open at the end of
+    # the sample is censored: it had not reached its target and had
+    # not hit its stop, and where it would have gone next is unknown
+    # precisely because the data stops there. Force-closing it at the
+    # last close and counting that as a realised result attributes to
+    # the strategy an outcome that was decided by where the series
+    # was truncated.
+    #
+    # Measured on gold H4, one such trade contributed +403.86 of a
+    # +638.01 result - 63% of the apparent profit - from a close that
+    # was not a target hit and not a stop.
+    #
+    # So they are marked, priced for information, and reported
+    # separately from the statistics rather than inside them.
+    if candles:
+        last = candles[-1]
+
+        results["censored"] = [
+            {
+                "ticket": position.ticket,
+                "direction": position.direction,
+                "lots": position.lots,
+                "entry": position.entry,
+                "stop_loss": position.stop_loss,
+                "take_profit": position.take_profit,
+                "opened_at": position.opened_at,
+                "unrealised_at_end": round(position.unrealised(), 2),
+                "r_at_end": position.r_multiple(),
+                "reason": (
+                    "Still open when the data ended. Neither the target "
+                    "nor the stop was reached, so this trade has no "
+                    "known outcome and is excluded from the statistics."
+                ),
+            }
+            for position in broker.open_positions()
+            if position.canonical == canonical
+        ]
+
+        broker.close_all({canonical: last["close"]}, END_OF_DATA)
+
+    return results
+
+
+def _plan(canonical, signal, candle, risk_percent):
+    """
+    Stop, target and size for a backtested entry.
+
+    Uses the same arithmetic as the live path: risk a fixed
+    percentage, place the stop beyond structure with an ATR buffer,
+    and require the configured reward-to-risk.
+    """
+    from risk.sizing import symbol_economics
+
+    spec = config.INSTRUMENTS.get(canonical, {})
+
+    pip_size = float(spec.get("pip") or 0.0001)
+    pip_value = float(spec.get("pip_value") or 0)
+    contract = float(spec.get("contract") or 1)
+    digits = int(spec.get("digits") or 2)
+
+    entry = candle["close"]
+    direction = signal["direction"]
+    atr = signal.get("atr")
+    support = signal.get("support")
+    resistance = signal.get("resistance")
+
+    # Stop placement.
+    buffer = (atr * 0.5) if atr else 0
+
+    if direction == "BUY":
+        if support is not None and support < entry:
+            distance = entry - (support - buffer)
+        else:
+            distance = (atr * 1.5) if atr else (10 * pip_size)
+
+        stop = entry - distance
+    else:
+        if resistance is not None and resistance > entry:
+            distance = (resistance + buffer) - entry
+        else:
+            distance = (atr * 1.5) if atr else (10 * pip_size)
+
+        stop = entry + distance
+
+    # A minimum stop, so ordinary fluctuation does not clip it.
+    minimum = 10 * pip_size
+
+    if abs(entry - stop) < minimum:
+        adjusted = minimum
+        stop = (
+            entry - adjusted if direction == "BUY" else entry + adjusted
+        )
+
+    stop_distance = abs(entry - stop)
+
+    if stop_distance <= 0:
+        return None
+
+    reward_risk = config.MIN_REWARD_RISK
+    target_distance = stop_distance * reward_risk
+
+    target = (
+        entry + target_distance
+        if direction == "BUY"
+        else entry - target_distance
+    )
+
+    # Sizing.
+    risk_amount = broker_equity() * (risk_percent / 100.0)
+    stop_pips = stop_distance / pip_size
+
+    if stop_pips <= 0 or pip_value <= 0:
+        return None
+
+    lots = risk_amount / (stop_pips * pip_value)
+
+    # Bounds, from the same place production reads them.
+    #
+    # This used to clamp against config.FALLBACK_MIN_LOT and
+    # config.FALLBACK_MAX_LOT directly, which is the fallback used
+    # when no terminal is attached. The consequence was that a
+    # backtest could size a gold position up to 100 lots while the
+    # instrument's own ceiling is 0.2 - a 500x disagreement that no
+    # test caught, because every test compared the simulator against
+    # itself rather than against the sizing engine it was meant to
+    # mirror.
+    #
+    # risk.sizing.symbol_economics() returns the broker's own
+    # volume_min / volume_max / volume_step when a terminal is
+    # reachable and the config values when it is not, which is
+    # precisely the fallback semantics that were being bypassed.
+    #
+    # The per-instrument max_lots cap is applied on top. Production
+    # applies it after sizing, where it can only reduce risk, and so
+    # does this.
+    economics = symbol_economics(canonical)
+
+    floor = float(economics.get("volume_min") or config.FALLBACK_MIN_LOT)
+    ceiling = float(economics.get("volume_max") or config.FALLBACK_MAX_LOT)
+    step = float(economics.get("volume_step") or 0.01)
+
+    instrument_cap = spec.get("max_lots")
+
+    if instrument_cap is not None:
+        ceiling = min(ceiling, float(instrument_cap))
+
+    lots = max(floor, min(lots, ceiling))
+
+    # Floor to the broker's own lot step, not a hardcoded 0.01.
+    if step > 0:
+        lots = (int(lots / step)) * step
+        lots = max(lots, floor)
+
+    return {
+        "direction": direction,
+        "lots": lots,
+        "stop_loss": round(stop, digits),
+        "take_profit": round(target, digits),
+        "risk_reward": reward_risk,
+        "entry": entry,
+    }
+
+
+def broker_equity():
+    try:
+        from paper.broker import get_broker
+
+        return get_broker().equity()
+
+    except Exception:
+        return config.PAPER_STARTING_BALANCE
+
+
+# ============================================================
+# REPORT
+# ============================================================
+
+def report(canonical, trades, closed_positions, censored=None):
+    """
+    Turn raw fills into performance figures.
+
+    Profit factor, expectancy and drawdown are the three that
+    actually matter. A win rate on its own says almost nothing: a
+    strategy that wins 30% of trades at 3R each is very profitable,
+    and one that wins 80% at 0.25R is not.
+
+    Censored trades are excluded
+    -----------------------------
+
+    A position still open when the data ends has no known outcome: it
+    neither reached its target nor hit its stop. It is excluded from
+    every statistic here and reported on its own, because counting it
+    means the number depends on where the series was truncated. On
+    gold H4 that single artefact was 63% of the apparent profit.
+
+    The exclusion happens inside this function rather than at the
+    call site so that no caller can accidentally include them, and so
+    that the exclusion cannot be quietly undone by a new caller.
+    """
+    all_positions = list(closed_positions or [])
+
+    forced = [
+        p for p in all_positions
+        if p.get("close_reason") == END_OF_DATA
+    ]
+
+    counted = [
+        p for p in all_positions
+        if p.get("close_reason") != END_OF_DATA
+    ]
+
+    censored_unrealised = 0.0
+
+    for row in censored or []:
+        try:
+            censored_unrealised += float(
+                row.get("unrealised_at_end") or 0.0
+            )
+
+        except (TypeError, ValueError):
+            continue
+
+    base = {
+        "canonical": canonical,
+        "label": (config.INSTRUMENTS.get(canonical) or {}).get(
+            "label", canonical
+        ),
+        "total": len(counted),
+        "wins": 0,
+        "losses": 0,
+        "win_rate": 0.0,
+        "net_profit": 0.0,
+        "average_profit": 0.0,
+        "gross_profit": 0.0,
+        "gross_loss": 0.0,
+        "profit_factor": None,
+        "expectancy": 0.0,
+        "max_drawdown": 0.0,
+        "total_pips": 0.0,
+        "by_reason": [],
+        "censored": {
+            "count": len(censored or []) or len(forced),
+            "forced_closes": len(forced),
+            "unrealised_at_end": round(censored_unrealised, 2),
+            "note": (
+                "Still open when the data ended. Neither target nor "
+                "stop was reached, so the outcome is unknown. Excluded "
+                "from every figure above."
+            ),
+        },
+    }
+
+    if not counted:
+        return base
+
+    wins = [p for p in counted if p["profit"] > 0]
+    losses = [p for p in counted if p["profit"] < 0]
+
+    gross_profit = sum(p["profit"] for p in wins)
+    gross_loss = abs(sum(p["profit"] for p in losses))
+
+    net = sum(p["profit"] for p in counted)
+
+    # Drawdown from a running peak.
+    peak = 0.0
+    running = 0.0
+    max_drawdown = 0.0
+
+    for position in counted:
+        running += position["profit"]
+        peak = max(peak, running)
+        max_drawdown = max(max_drawdown, peak - running)
+
+    total = len(counted)
+
+    base.update({
+        "wins": len(wins),
+        "losses": len(losses),
+        "win_rate": round((len(wins) / total) * 100, 1),
+        "net_profit": round(net, 2),
+        "average_profit": round(net / total, 2),
+        "gross_profit": round(gross_profit, 2),
+        "gross_loss": round(gross_loss, 2),
+        "profit_factor": (
+            round(gross_profit / gross_loss, 2) if gross_loss else None
+        ),
+        "expectancy": round(net / total, 2),
+        "max_drawdown": round(max_drawdown, 2),
+        "total_pips": round(
+            sum(p.get("profit_pips", 0) for p in counted), 1
+        ),
+        "by_reason": _by_reason(counted),
+    })
+
+    return base
+
+
+def _by_reason(closed_positions):
+    """Where the money came from and went, by exit reason."""
+    grouped = {}
+
+    for position in closed_positions:
+        reason = position.get("close_reason") or "UNKNOWN"
+
+        entry = grouped.setdefault(reason, {
+            "reason": reason,
+            "count": 0,
+            "net": 0.0,
+        })
+
+        entry["count"] += 1
+        entry["net"] += position["profit"]
+
+    for entry in grouped.values():
+        entry["net"] = round(entry["net"], 2)
+
+    return list(grouped.values())

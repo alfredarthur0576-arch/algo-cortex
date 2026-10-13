@@ -1,0 +1,531 @@
+import React, { useState, useCallback } from 'react';
+import { api, num, money, ago } from '../api.js';
+import { usePoll, useFetch } from '../hooks.jsx';
+import LiveChart from '../components/LiveChart.jsx';
+import {
+  Panel, Badge, Bar, Empty, Loading, KV, Gate,
+  CandleAnatomy, TimeframeTabs, BiasBadge, TimeframeBreakdown,
+} from '../components/ui.jsx';
+
+/**
+ * Workspace.
+ *
+ * The main trading surface. The selected instrument's chart takes the
+ * full width because that is what you look at, and the analysis sits
+ * beneath it rather than beside it.
+ *
+ * Every instrument has its own space here: pick one from the row of
+ * tabs and the chart, patterns, indicators, and plan all follow it.
+ * The positions table below holds every open trade across every
+ * instrument, not just the one on the chart.
+ */
+export default function Workspace({ selected, onSelect, toast, reload }) {
+  const [timeframe, setTimeframe] = useState('M15');
+  const [showLevels, setShowLevels] = useState(true);
+  const [busy, setBusy] = useState(null);
+
+  const list = useFetch(api.instruments, []);
+  const instruments = list.data?.instruments || [];
+
+  const canonical =
+    selected ||
+    instruments.find((i) => i.group === 'metals')?.canonical ||
+    instruments[0]?.canonical ||
+    null;
+
+  const analysis = useFetch(
+    () => (canonical ? api.analyze(canonical) : Promise.resolve(null)),
+    [canonical]
+  );
+
+  // Polled faster than elsewhere: this is the screen people leave
+  // open, and it has to feel like a live chart rather than a report.
+  const candles = usePoll(
+    () =>
+      canonical
+        ? api.candles(canonical, timeframe, 300)
+        : Promise.resolve(null),
+    4000,
+    [canonical, timeframe]
+  );
+
+  const positions = usePoll(api.positions, 5000, []);
+
+  const closeOne = async (ticket) => {
+    if (!window.confirm(`Close ticket ${ticket}?`)) return;
+
+    setBusy(ticket);
+
+    try {
+      const result = await api.close(ticket);
+
+      if (result.ok) {
+        toast('Position closed.', 'ok');
+        reload();
+      } else {
+        toast(result.reason || 'Close failed.', 'err');
+      }
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const closeAll = async () => {
+    if (
+      !window.confirm('Close every open position? This cannot be undone.')
+    )
+      return;
+
+    setBusy('all');
+
+    try {
+      const result = await api.closeAll();
+
+      toast(result.ok ? `Closed ${result.closed} position(s).` : result.reason,
+        result.ok ? 'ok' : 'err');
+
+      reload();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  if (list.loading) return <Loading />;
+
+  if (!instruments.length) {
+    return (
+      <Panel title="Workspace">
+        <Empty>
+              No instruments resolved. The provider list comes from the
+              resolver, not from a page you can open here; check the
+              Providers panel on the Bot Control screen.
+            </Empty>
+      </Panel>
+    );
+  }
+
+  const data = analysis.data;
+  const setup = data?.timeframes?.M15 || {};
+  const indicators = setup.indicators || {};
+  const signal = data?.signal || {};
+  const open = positions.data?.open || [];
+
+  const spec = config_spec(data);
+
+  return (
+    <div className="workspace">
+      {/* --- Instrument picker: every instrument gets a space --- */}
+      <Panel
+        title="Instrument"
+        action={
+          <div className="row">
+            <TimeframeTabs
+              value={timeframe}
+              onChange={setTimeframe}
+              available={
+                candles.data?.timeframe
+                  ? undefined
+                  : instruments.find((i) => i.canonical === canonical)
+                      ?.timeframes
+              }
+            />
+          </div>
+        }
+      >
+        <div className="inst-tabs">
+          {instruments.map((inst) => (
+            <button
+              key={inst.canonical}
+              className={`inst${canonical === inst.canonical ? ' active' : ''}`}
+              onClick={() => onSelect(inst.canonical)}
+              title={`${inst.group} · ${inst.session.label}`}
+            >
+              {inst.label}
+            </button>
+          ))}
+        </div>
+      </Panel>
+
+      {/* --- The chart, full width --- */}
+      <div className="workspace-chart">
+        {candles.loading && !candles.data ? (
+          <Loading text="Loading candles" />
+        ) : candles.data ? (
+          <LiveChart
+            candles={candles.data.candles}
+            forming={candles.data.forming}
+            quote={candles.data.quote}
+            levels={data?.key_levels}
+            positions={open.filter(
+              (p) => p.canonical === canonical
+            )}
+            digits={
+              candles.data?.quote?.digits ??
+              spec?.digits ??
+              2
+            }
+            height={560}
+            showLevels={showLevels}
+          />
+        ) : (
+          <Empty>No candle data for this instrument.</Empty>
+        )}
+
+        <div className="chart-controls">
+          <button
+            className={`btn sm${showLevels ? ' on' : ''}`}
+            onClick={() => setShowLevels((v) => !v)}
+          >
+            Support and resistance {showLevels ? 'on' : 'off'}
+          </button>
+          <span className="dim tiny">
+            Hover a candle for its OHLC. Scroll to zoom, drag to pan.
+          </span>
+        </div>
+      </div>
+
+      {/* --- Analysis below the chart --- */}
+      <div className="workspace-grid">
+        <div className="stack">
+          {/*
+            The multi-timeframe breakdown sits first, above the setup
+            timeframe's own details, because it answers the question
+            everything below it depends on: which timeframe actually
+            decided this, and how fresh is what it decided on.
+          */}
+          <Panel
+            title="Timeframe Breakdown"
+            subtitle="Bias, freshness and contribution to the combined score."
+          >
+            <TimeframeBreakdown
+              overall={data?.overall}
+              timeframes={data?.timeframes}
+              health={data?.timeframe_health}
+            />
+          </Panel>
+
+
+          <Panel title="Live Candle">
+            <CandleAnatomy
+              candle={
+                candles.data?.forming ||
+                candles.data?.candles?.slice(-1)[0]
+              }
+            />
+
+            {quote_strip(candles.data?.quote, spec)}
+          </Panel>
+
+          <Panel
+            title="Trade Plan"
+            subtitle={signal.decision === 'SIGNAL' ? 'Ready' : 'No trade'}
+          >
+            {signal.decision === 'SIGNAL' && signal.plan ? (
+              <div className="col">
+                <KV
+                  k="Direction"
+                  v={signal.direction}
+                  tone={signal.direction === 'BUY' ? 'up' : 'down'}
+                />
+                <KV k="Entry" v={num(signal.entry, spec?.digits ?? 5)} />
+                <KV
+                  k="Stop loss"
+                  v={num(signal.stop_loss, spec?.digits ?? 5)}
+                  tone="down"
+                />
+                <KV
+                  k="Take profit"
+                  v={num(signal.take_profit, spec?.digits ?? 5)}
+                  tone="up"
+                />
+                <KV k="R:R" v={signal.risk_reward} />
+                <KV k="Size" v={`${signal.lots} lots`} />
+                <KV
+                  k="Risk"
+                  v={num(signal.plan?.sizing?.actual_risk, 2)}
+                />
+              </div>
+            ) : (
+              <div className="col">
+                <div className="row spread">
+                  <span className="small muted">Decision</span>
+                  <Badge kind="neutral">
+                    {signal.decision || 'WAIT'}
+                  </Badge>
+                </div>
+                <div className="row spread">
+                  <span className="small muted">Score</span>
+                  <span className="mono">
+                    {num(signal.score, 0)}
+                  </span>
+                </div>
+                {(signal.reasons || []).map((r, i) => (
+                  <div className="notice" key={i}>
+                    {r}
+                  </div>
+                ))}
+              </div>
+            )}
+          </Panel>
+
+          <Panel title="Filters">
+            {(data?.filters?.checks || []).length ? (
+              <div className="col">
+                {data.filters.checks.map((c, i) => (
+                  <Gate
+                    key={i}
+                    name={c.name}
+                    pass={c.pass}
+                    detail={c.reason}
+                  />
+                ))}
+              </div>
+            ) : (
+              <Empty>No filter data.</Empty>
+            )}
+          </Panel>
+        </div>
+
+        <div className="stack">
+          <Panel
+            title="Patterns"
+            subtitle="With the context each was read in."
+          >
+            {(setup.patterns || []).length ? (
+              <div className="list">
+                {setup.patterns.map((p, i) => (
+                  <div className="item" key={`${p.name}-${i}`}>
+                    <div className="item-main">
+                      <span className="item-title">
+                        {p.name}
+                        <Badge
+                          kind={
+                            p.bias === 'BULLISH'
+                              ? 'bull'
+                              : p.bias === 'BEARISH'
+                              ? 'bear'
+                              : 'neutral'
+                          }
+                        >
+                          {p.bias}
+                        </Badge>
+                      </span>
+                      <span className="item-sub text">
+                        {p.description}
+                      </span>
+                      <span className="tiny faint">
+                        {p.trend} · {p.position} · {p.age ?? 0} bars ago
+                      </span>
+                    </div>
+                    <div className="item-side">
+                      <span className="mono small">
+                        {num(p.adjusted_confidence ?? p.confidence, 0)}
+                      </span>
+                      <Bar
+                        score={p.adjusted_confidence ?? p.confidence}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Empty>No patterns on the setup timeframe.</Empty>
+            )}
+          </Panel>
+
+          <Panel title="Indicators">
+            <div className="ind-grid">
+              <Ind k="Bias" v={setup.bias} />
+              <Ind k="Score" v={num(setup.score, 0)} />
+              <Ind
+                k="RSI"
+                v={
+                  indicators.rsi
+                    ? `${num(indicators.rsi.value, 1)} ${indicators.rsi.zone}`
+                    : '—'
+                }
+              />
+              <Ind k="MACD" v={indicators.macd?.cross || 'none'} />
+              <Ind k="MA" v={indicators.sma?.trend || '—'} />
+              <Ind
+                k="ADX"
+                v={
+                  indicators.adx
+                    ? `${num(indicators.adx.adx, 0)} ${indicators.adx.regime}`
+                    : '—'
+                }
+              />
+              <Ind
+                k="ATR"
+                v={indicators.atr ? num(indicators.atr.value, 5) : '—'}
+              />
+              <Ind k="Volume" v={indicators.volume?.assessment || '—'} />
+              <Ind k="Structure" v={data?.structure?.trend || '—'} />
+            </div>
+
+            {(setup.confluence?.agreements?.length ||
+              setup.confluence?.disagreements?.length) ? (
+              <>
+                <h3 style={{ margin: '14px 0 8px' }}>
+                  Confluence
+                </h3>
+                <div className="col">
+                  {(setup.confluence.agreements || []).map((a, i) => (
+                    <div className="cf plus" key={`a${i}`}>
+                      <span>+</span>
+                      <span>{a}</span>
+                    </div>
+                  ))}
+                  {(setup.confluence.disagreements || []).map((d, i) => (
+                    <div className="cf minus" key={`d${i}`}>
+                      <span>−</span>
+                      <span>{d}</span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : null}
+          </Panel>
+
+          <Panel title="Levels">
+            {data?.key_levels?.support || data?.key_levels?.resistance ? (
+              <div className="col">
+                {data.key_levels.resistance && (
+                  <KV
+                    k="Resistance"
+                    v={`${num(data.key_levels.resistance.price, spec?.digits ?? 5)} (${data.key_levels.resistance.distance_pips}p)`}
+                    tone="down"
+                  />
+                )}
+                {data.key_levels.support && (
+                  <KV
+                    k="Support"
+                    v={`${num(data.key_levels.support.price, spec?.digits ?? 5)} (${data.key_levels.support.distance_pips}p)`}
+                    tone="up"
+                  />
+                )}
+              </div>
+            ) : (
+              <Empty>No levels computed.</Empty>
+            )}
+          </Panel>
+        </div>
+      </div>
+
+      {/* --- Every open position, every instrument --- */}
+      <Panel
+        title={`Open Positions (${open.length})`}
+        subtitle="Every instrument, not just the one on the chart."
+        action={
+          open.length > 0 && (
+            <button
+              className="btn sm danger"
+              onClick={closeAll}
+              disabled={busy !== null}
+            >
+              {busy === 'all' ? 'Closing…' : 'Close all'}
+            </button>
+          )
+        }
+      >
+        {open.length ? (
+          <div className="positions-full">
+            <table>
+              <thead>
+                <tr>
+                  <th>Instrument</th>
+                  <th>Dir</th>
+                  <th>Lots</th>
+                  <th>Entry</th>
+                  <th>Now</th>
+                  <th>Stop</th>
+                  <th>Target</th>
+                  <th>Pips</th>
+                  <th>R</th>
+                  <th>P/L</th>
+                  <th>Age</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {open.map((p) => (
+                  <tr key={p.ticket}>
+                    <td className="text">{p.label || p.canonical}</td>
+                    <td
+                      className={
+                        p.direction === 'BUY' ? 'up' : 'down'
+                      }
+                    >
+                      {p.direction}
+                    </td>
+                    <td>{p.lots}</td>
+                    <td>{num(p.entry, 2)}</td>
+                    <td>{num(p.current, 2)}</td>
+                    <td className="down">{num(p.stop_loss, 2)}</td>
+                    <td className="up">{num(p.take_profit, 2)}</td>
+                    <td>{num(p.profit_pips, 1)}</td>
+                    <td>{p.r_multiple ?? '—'}</td>
+                    <td
+                      className={
+                        p.profit > 0
+                          ? 'up'
+                          : p.profit < 0
+                          ? 'down'
+                          : ''
+                      }
+                    >
+                      {money(p.profit, true)}
+                    </td>
+                    <td className="faint">
+                      {p.duration_seconds}s
+                    </td>
+                    <td>
+                      <button
+                        className="btn sm danger"
+                        onClick={() => closeOne(p.ticket)}
+                        disabled={busy !== null}
+                      >
+                        {busy === p.ticket ? '…' : 'Close'}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <Empty>No open positions.</Empty>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+function Ind({ k, v }) {
+  return (
+    <div className="ind">
+      <span className="k">{k}</span>
+      <span className="v">{v || '—'}</span>
+    </div>
+  );
+}
+
+function config_spec(data) {
+  return data?.spec || {};
+}
+
+function quote_strip(quote, spec) {
+  if (!quote) return null;
+
+  const d = quote.digits ?? spec?.digits ?? 2;
+
+  return (
+    <div className="kv-grid" style={{ marginTop: 12 }}>
+      <KV k="Bid" v={num(quote.bid, d)} />
+      <KV k="Ask" v={num(quote.ask, d)} />
+      <KV k="Spread" v={`${quote.spread_points ?? '—'} pips`} />
+      <KV k="Pip value" v={num(quote.pip_value_per_lot, 2)} />
+      <KV k="Contract" v={quote.contract_size ?? '—'} />
+    </div>
+  );
+}

@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ALgO-CORTEX</title>
+    <link rel="icon" type="image/png" href="/logo.png" />
+
+    <!-- Apply the saved theme before the first paint.
+
+         Without this the page renders in the default theme, then
+         React mounts and swaps it, which shows as a visible flash
+         every time the dashboard is reopened in light mode. This has
+         to run here rather than in a component: anything after the
+         bundle loads is too late to stop the first frame.
+
+         Deliberately duplicated from src/theme.js. It cannot import,
+         because the module graph has not loaded yet, and the handful
+         of lines are cheaper than a flash. The storage key and
+         attribute name must match. -->
+    <script>
+      (function () {
+        try {
+          var saved = window.localStorage.getItem('algo-cortex-theme');
+          var theme =
+            saved === 'light' || saved === 'dark'
+              ? saved
+              : window.matchMedia &&
+                  window.matchMedia('(prefers-color-scheme: light)').matches
+                ? 'light'
+                : 'dark';
+
+          document.documentElement.setAttribute('data-theme', theme);
+          document.documentElement.style.colorScheme = theme;
+        } catch (e) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
