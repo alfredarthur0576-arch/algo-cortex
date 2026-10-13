@@ -348,6 +348,58 @@ def test_stop_and_target_are_taken_from_the_verdict():
           trade.entry_ref > bar["close"],
           "%s vs %s" % (trade.entry_ref, bar["close"]))
 
+    # Risk MUST be in pips. It was once left in price units, which on
+    # gold made every R ten times too large - a stop 50 pips away read
+    # as 50, so a stopped trade reported -12R and the whole expectancy
+    # was fiction. This pins the unit.
+    pip = float(config.INSTRUMENTS["XAUUSD"].get("pip") or 0.1)
+    expected_risk_pips = abs(trade.entry_ref - 4100.0) / pip
+    check("shadow: risk is measured in PIPS, not price",
+          abs(trade.risk_pips - expected_risk_pips) < 1e-6,
+          "%s pips recorded, %s pips expected"
+          % (trade.risk_pips, round(expected_risk_pips, 4)))
+
+
+@test
+def test_r_is_bounded_by_one_for_a_stop():
+    """
+    The property that makes the R number believable.
+
+    A trade that exits AT its stop, before costs, is -1R by
+    construction. Costs make it slightly worse. It can never be -12R,
+    and when it was, that was a units bug rather than a catastrophic
+    strategy - which is exactly what it looked like.
+    """
+    ledger = shadow_mod.ShadowLedger("XAUUSD")
+    verdict = {
+        "blocking_rule": "ENTRY_LOCATION",
+        "direction": "BUY",
+        "lot_size": 0.02,
+        "stop_loss": 4100.0,
+        "take_profit": 4200.0,
+        "entry_location": {"blockers": [{"code": "AT_SUPPORT"}]},
+    }
+    bar = {"time": 1, "open": 4150.0, "high": 4151.0, "low": 4090.0,
+           "close": 4150.0}
+
+    trade = ledger.consider(verdict, bar, 40, shadow_mod._OBSERVED)
+    ledger.update(bar, 40)
+
+    check("shadow: a stop exit is about -1R, not -10R",
+          trade.r is not None and -1.5 < trade.r < -1.0,
+          "R was %.4f" % (trade.r or 0))
+
+    # And a target exit with 1:1 reward-risk is about +1R.
+    ledger2 = shadow_mod.ShadowLedger("XAUUSD")
+    bar2 = {"time": 2, "open": 4150.0, "high": 4210.0, "low": 4148.0,
+            "close": 4150.0}
+    trade2 = ledger2.consider(verdict, bar2, 40, shadow_mod._OBSERVED)
+    ledger2.update(bar2, 40)
+
+    check("shadow: a target exit with 1:1 R:R is about +1R",
+          trade2.r is not None and 0.7 < trade2.r < 1.3,
+          "R was %.4f" % (trade2.r or 0))
+
 
 @test
 def test_a_bar_touching_both_stop_and_target_books_the_target():
@@ -529,7 +581,8 @@ def test_measured_and_modelled_spreads_are_kept_apart():
     spreads were measured.
     """
     rows = []
-    for source in (shadow_mod._OBSERVED, shadow_mod._MODELLED):
+    for source in (shadow_mod._OBSERVED, shadow_mod._MODELLED,
+                   shadow_mod._CONFIG_FALLBACK):
         trade = shadow_mod.ShadowTrade(
             canonical="XAUUSD", direction="BUY", blocker="AT_SUPPORT",
             lot_size=0.01, entry_ref=4150.0, stop_loss=4100.0,
@@ -542,7 +595,8 @@ def test_measured_and_modelled_spreads_are_kept_apart():
 
     check("shadow cost: the summary splits spread sources",
           summary[0]["spread_sources"] ==
-          {shadow_mod._OBSERVED: 1, shadow_mod._MODELLED: 1},
+          {shadow_mod._OBSERVED: 1, shadow_mod._MODELLED: 1,
+           shadow_mod._CONFIG_FALLBACK: 1},
           str(summary[0]["spread_sources"]))
 
 

@@ -52,6 +52,7 @@ SHADOW = "SHADOW"
 # Filled in at report time, never mid-flight.
 _OBSERVED = "OBSERVED"
 _MODELLED = "MODELLED"
+_CONFIG_FALLBACK = "CONFIG_FALLBACK"
 
 
 def _economics(canonical):
@@ -186,8 +187,16 @@ class ShadowLedger(object):
             else close - half - slip_pips
         )
 
-        risk_pips = abs(entry_ref - stop)
-        target_pips = abs(target - entry_ref) if target else 0.0
+        # PIPS, not price. This was left in price units, which on gold
+        # made every R ten times too large: a stop defined as 50 pips
+        # read as 50 "pips" of price, so a stopped trade reported
+        # -12R instead of -1.2R and the whole expectancy was fiction.
+        # Anything computed from here on divides by pip_size.
+
+        risk_pips = abs(entry_ref - stop) / (pip_size or 1.0)
+        target_pips = (
+            abs(target - entry_ref) / (pip_size or 1.0) if target else 0.0
+        )
 
         if risk_pips <= 0:
             self.skipped["no_plan"] += 1
@@ -377,6 +386,9 @@ def summarise(trades):
 
         observed = [t for t in items if t.spread_source == _OBSERVED]
         modelled = [t for t in items if t.spread_source == _MODELLED]
+        fallback = [
+            t for t in items if t.spread_source == _CONFIG_FALLBACK
+        ]
 
         rows.append({
             "label": SHADOW,
@@ -394,6 +406,7 @@ def summarise(trades):
             "spread_sources": {
                 _OBSERVED: len(observed),
                 _MODELLED: len(modelled),
+                _CONFIG_FALLBACK: len(fallback),
             },
             "mean_spread_pips": round(
                 sum(t.spread_pips or 0 for t in items) / n, 4

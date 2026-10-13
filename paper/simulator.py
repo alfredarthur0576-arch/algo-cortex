@@ -630,6 +630,13 @@ def simulate(canonical, candles, broker, risk_percent=None,
                     _payload = dict(results["shadow"])
                     _payload["fold_canonical"] = canonical
                     _payload["bars"] = len(candles)
+                    _payload["profile_source"] = results.get("spread_source")
+                    _payload["profile_bars"] = results.get(
+                        "spread_profile_bars"
+                    )
+                    _payload["modelled_bars"] = (
+                        results.get("spread_model") or {}
+                    ).get("bars", 0)
                     with open(_out, "a", encoding="utf-8") as _handle:
                         _handle.write(json.dumps(_payload, default=str) + "\n")
                 except Exception:
