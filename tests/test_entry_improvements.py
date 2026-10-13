@@ -435,13 +435,15 @@ def test_config_fallback_is_labelled_not_hidden():
 # name the one that is wrong.
 
 ALL_GATES = (
-    "QUOTE_MISMATCH", "PROVENANCE", "NO_BIAS", "SCORE_GATE", "CONFLICT",
-    "SESSION_FILTER", "BASKET_COOLDOWN", "NO_QUOTE", "PLAN_OR_SIZING",
-    "REWARD_RISK", "ENTRY_LOCATION", "INTO_TREND", "REGIME_GATE",
-    "QUALITY_CHECKLIST", "SAME_DIRECTION_MAX_OPEN", "SESSION_TIME",
+    "STATE_CONSISTENCY", "QUOTE_MISMATCH", "PROVENANCE", "NO_BIAS",
+    "SCORE_GATE", "CONFLICT", "SESSION_FILTER", "BASKET_COOLDOWN",
+    "NO_QUOTE", "PLAN_OR_SIZING", "REWARD_RISK", "ENTRY_LOCATION",
+    "INTO_TREND", "REGIME_GATE", "QUALITY_CHECKLIST",
+    "SAME_DIRECTION_MAX_OPEN", "SESSION_TIME",
 )
 
 EXPECTED = {
+    "STATE_CONSISTENCY": gp.SAFETY,
     "QUOTE_MISMATCH": gp.SAFETY,
     "PROVENANCE": gp.SAFETY,
     "NO_QUOTE": gp.SAFETY,
@@ -463,8 +465,8 @@ EXPECTED = {
 
 @test
 def test_all_sixteen_gates_are_classified_as_specified():
-    check("gate_policy: the list really is sixteen gates",
-          len(ALL_GATES) == 16, "got %d" % len(ALL_GATES))
+    check("gate_policy: the list really is seventeen gates",
+          len(ALL_GATES) == 17, "got %d" % len(ALL_GATES))
     for rule in ALL_GATES:
         check("gate_policy: %s is %s" % (rule, EXPECTED[rule]),
               gp.classify(rule) == EXPECTED[rule],
@@ -476,8 +478,8 @@ def test_every_expected_gate_is_present_in_the_table():
     missing = sorted(set(EXPECTED) - set(gp.GATE_CLASSES))
     check("gate_policy: all sixteen are in the table", not missing,
           "missing %s" % missing)
-    check("gate_policy: the table holds exactly sixteen",
-          len(gp.GATE_CLASSES) == 16, "got %d" % len(gp.GATE_CLASSES))
+    check("gate_policy: the table holds exactly seventeen",
+          len(gp.GATE_CLASSES) == 17, "got %d" % len(gp.GATE_CLASSES))
 
 
 # ============================================================
@@ -601,8 +603,18 @@ def test_early_refusal_records_every_required_field():
         path = os.path.join(tmp, "a.jsonl")
         dec.set_audit_log(path)
         try:
-            verdict = dec.evaluate_signal({}, "XAUUSD", quote={},
-                                          when=_WHEN, open_positions=[])
+            # The state audit is mocked clean so this test measures the
+            # ORDER of the early gates. Left live, STATE_CONSISTENCY
+            # refuses first - which is correct, and is asserted
+            # separately in test_state_audit.
+            import unittest.mock as mock
+            with mock.patch("paper.state_audit.check",
+                            lambda paths: {"may_trade": True,
+                                           "consistent": True,
+                                           "findings": [], "summary": ""}):
+                verdict = dec.evaluate_signal({}, "XAUUSD", quote={},
+                                              when=_WHEN,
+                                              open_positions=[])
         finally:
             dec.set_audit_log(None)
 
@@ -802,6 +814,9 @@ def _drive_to(target):
 
     with mock.patch("data.provenance.gate", lambda bundle: True), \
          mock.patch.object(dec.entry_location, "check", _entry_ok), \
+         mock.patch("paper.state_audit.check",
+                    lambda paths: {"may_trade": True, "consistent": True,
+                                   "findings": [], "summary": ""}), \
          mock.patch.object(dec.regime_gate, "check",
                            lambda *a, **k: {"pass": True, "regime": "RANGING",
                                             "check": {"reason": "passed"}}), \

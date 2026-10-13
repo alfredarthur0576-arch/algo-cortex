@@ -44,6 +44,7 @@ gate.
 # unclassified, and all three are safety. The list below is taken from
 # the call sites, not from the prose.
 GATE_ORDER = (
+    "STATE_CONSISTENCY",
     "QUOTE_MISMATCH",
     "PROVENANCE",
     "NO_BIAS",
@@ -75,9 +76,19 @@ STRATEGY = "STRATEGY"
 
 GATE_CLASSES = {
     # ---- SAFETY -------------------------------------------------
+    # Can the paper records be reconciled? If an ENTRY has no EXIT and
+    # no owning process, or two books hold the same ticket, or a
+    # record will not read, then the daily-loss ceiling, the position
+    # count and the lot cap are all computed from state that may be
+    # wrong. Every one of them is unsound at that moment, so this is a
+    # money control and not a strategy preference. It blocks rather
+    # than warns: a bot that notices an unreconciled position and
+    # trades anyway is worse than one that stops.
+    "STATE_CONSISTENCY": SAFETY,
     # The two quotes do not describe the same moment. Trading one of
     # them is trading a price nobody saw.
     "QUOTE_MISMATCH": SAFETY,
+    "STATE_CONSISTENCY": SAFETY,
     # Gate 0. An unidentified or stale quote is not a trade, it is a
     # guess about a price nobody measured.
     "PROVENANCE": SAFETY,

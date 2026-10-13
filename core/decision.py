@@ -448,6 +448,50 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
         })
         return verdict
 
+    # ---- 0a. PAPER STATE CONSISTENCY ------------------------
+    #
+    # Live only. A backtest has no session files and nothing to
+    # reconcile, and refusing every simulated bar would be a
+    # meaningless gate.
+    #
+    # This refuses when the paper records disagree with each other, or
+    # cannot be read, or hold an ENTRY with no EXIT and no owning
+    # process. It is SAFE class: it is about whether the account can be
+    # trusted to hold another position, not about the market.
+    #
+    # Why it must block rather than warn: the daily-loss ceiling, the
+    # open-position count and the lot cap are all computed from this
+    # same state. If the state is wrong, every one of those controls is
+    # unsound at the same moment, and a bot that notices an
+    # unreconciled position and trades anyway is worse than one that
+    # stops.
+    if data_source != "SIMULATED":
+        try:
+            from paper import state_audit
+            from paper import simulator as _sim_for_paths
+
+            _paths = _sim_for_paths.state_audit_paths()
+            _report = state_audit.check(_paths)
+            verdict["state_audit"] = _report
+
+            if not _report.get("may_trade", False):
+                return refuse(
+                    "STATE_CONSISTENCY",
+                    "Paper position state is inconsistent, so new "
+                    "entries are blocked. " + _report.get("summary", ""),
+                )
+
+        except Exception as exc:
+            # An auditor that cannot run is not a clean bill of health.
+            verdict["state_audit"] = {"error": str(exc)}
+            return refuse(
+                "STATE_CONSISTENCY",
+                "The paper position state audit could not run (%s). "
+                "Blocking new entries rather than opening a position "
+                "while the account's own records are unverified."
+                % exc,
+            )
+
     # ---- 0. PROVENANCE ----------------------------------------
     #
     # Was in core/signals.py only, before either path existed. That made

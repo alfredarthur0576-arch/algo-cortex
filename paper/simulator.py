@@ -70,6 +70,26 @@ END_OF_DATA = "END OF DATA"
 #
 # The live gate is untouched. Nothing here runs outside a backtest.
 
+def state_audit_paths(log_dir=None, data_dir=None):
+    """
+    Where the paper records live, for the state audit.
+
+    Read-only. The audit refuses to answer if these cannot be read,
+    which is the point: an unreadable record is not an absent record.
+    """
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    log_dir = log_dir or os.path.join(root, "logs")
+    data_dir = data_dir or os.path.join(root, "data")
+
+    return {
+        "session_trades": os.path.join(
+            log_dir, "paper_session_trades.jsonl"),
+        "session_snapshot": os.path.join(
+            data_dir, "paper_sessions", "active.json"),
+        "account": os.path.join(data_dir, "paper_account.json"),
+    }
+
+
 OBSERVED = "OBSERVED"
 MODELLED = "MODELLED"
 CONFIG_FALLBACK = "CONFIG_FALLBACK"
