@@ -24,6 +24,7 @@ happily show you a 70% win rate on a strategy that loses money live.
 """
 
 import datetime
+import os
 
 import config
 from analysis import analyse_timeframe, combine_timeframes
@@ -212,7 +213,7 @@ def build_signal(candles, canonical, score_threshold=None):
 
 def simulate(canonical, candles, broker, risk_percent=None,
              score_threshold=None, timeframes=None,
-             candles_by_timeframe=None):
+             candles_by_timeframe=None, shadow_ledger=None):
     """
     Walk candles forward, trading what the engine finds.
 
@@ -227,7 +228,15 @@ def simulate(canonical, candles, broker, risk_percent=None,
     session filters, entry-location check and risk planner - so the
     backtest and the bot make the same decisions on the same bars.
 
-    Without it the historical single-timeframe scorer is used, which
+    `shadow_ledger`, when supplied, records a HYPOTHETICAL trade for
+    every setup ENTRY_LOCATION refused. It is off by default and costs
+    nothing when off: with None, no shadow code runs. It cannot change
+    a decision, a balance or a position - see paper/shadow.py - and its
+    results are reported under "shadow", never merged into the trade
+    statistics.
+
+    Without `candles_by_timeframe` the historical single-timeframe
+    scorer is used, which
     is NOT production parity and says so in the result's
     "provenance" field rather than passing itself off as a faithful
     backtest.
@@ -237,6 +246,18 @@ def simulate(canonical, candles, broker, risk_percent=None,
 
     if timeframes is None:
         timeframes = ["M15"]
+
+    # The shadow ledger is opt-in, and a caller passing one always
+    # wins. This branch exists so an existing runner - the walk-forward
+    # report, which is out of bounds to edit - can turn shadow
+    # collection on through the environment instead.
+    #
+    # Off unless ALGOCORTEX_SHADOW is set, so no baseline run changes
+    # behaviour by accident.
+    if shadow_ledger is None and os.environ.get("ALGOCORTEX_SHADOW"):
+        from paper.shadow import ShadowLedger
+
+        shadow_ledger = ShadowLedger(canonical)
 
     results = {
         "canonical": canonical,
@@ -276,11 +297,15 @@ def simulate(canonical, candles, broker, risk_percent=None,
         spread_points, spread_source = spread_for_bar(
             current, profile, profile_source
         )
-        half_spread = (
-            float(spread_points or 0.0)
-            * float((config.INSTRUMENTS.get(canonical) or {}).get("point")
-                    or 0.001)
-        ) / 2.0
+
+        # The broker prices in pips; the bar reports points. The two
+        # are not the same unit - on gold a point is 0.001 and a pip is
+        # 0.10, so 40 points is 0.4 pips. Converting once, here, keeps
+        # the broker's arithmetic in the unit it already expects.
+        _spec = config.INSTRUMENTS.get(canonical) or {}
+        _pip = float(_spec.get("pip") or 0.1) or 0.1
+        _point = float(_spec.get("point") or 0.001) or 0.001
+        spread_pips_for_broker = (float(spread_points or 0.0) * _point) / _pip
 
         # 1. Exits first. A position that closed on this bar cannot
         #    also open on it.
@@ -314,6 +339,15 @@ def simulate(canonical, candles, broker, risk_percent=None,
                 broker.update(canonical, position.stop_loss)
 
         # 2. Entries.
+        #
+        # Shadow trades are marked against the bar BEFORE any new entry
+        # is considered, matching the order the real positions above
+        # were marked. A hypothetical and a real trade opened on the
+        # same bar therefore see the same excursion, which is the only
+        # way the two sets are comparable.
+        if shadow_ledger is not None:
+            shadow_ledger.update(current, spread_points)
+
         if len(broker.open_positions()) >= config.MAX_OPEN_POSITIONS:
             continue
 
@@ -408,6 +442,22 @@ def simulate(canonical, candles, broker, risk_percent=None,
             else:
                 results["skipped_no_signal"] += 1
 
+                # ---- SHADOW -------------------------------------
+                #
+                # After the refusal has already been decided, and only
+                # if a ledger was handed in. Nothing below this line
+                # can affect the verdict above it: the ledger is a
+                # separate object, holds no broker, and its results
+                # are stored under results["shadow"].
+                #
+                # When shadow_ledger is None - which is the default and
+                # every baseline run - none of this runs at all.
+                if shadow_ledger is not None and \
+                        verdict.get("blocking_rule") == "ENTRY_LOCATION":
+                    shadow_ledger.consider(
+                        verdict, current, spread_points, spread_source,
+                    )
+
             if verdict["ok"]:
                 signal = {
                     "direction": verdict["direction"],
@@ -456,22 +506,17 @@ def simulate(canonical, candles, broker, risk_percent=None,
             canonical=canonical,
             direction=plan["direction"],
             lots=plan["lots"],
-            # Enter on the side you have to lift, not on the mid.
+            # The mid. The broker charges half the spread and the
+            # slippage on this leg; charging it here as well was a
+            # double-count that made the entry cost 1.5 spreads while
+            # the exit cost 0.5.
             #
-            # The broker already charges half the spread on the way
-            # out (paper/broker.py _close, which subtracts
-            # spread_price() from a BUY's exit). Entering at the mid
-            # charged nothing on the way in, so a round trip paid half
-            # a spread instead of a whole one - and on a 40-point gold
-            # spread that is 0.040 of price forgiven per trade, against
-            # a take profit that is typically a few dollars wide.
-            # Half the spread, same as the exit, so the round trip
-            # costs one full spread and nothing more.
-            mid_price=(
-                current["close"] + half_spread
-                if plan["direction"] == "BUY"
-                else current["close"] - half_spread
-            ),
+            # The spread itself is passed through instead, in pips, so
+            # the broker uses the BAR's measured spread on both legs
+            # rather than the instrument's configured one. Round trip
+            # is now exactly one spread plus two slippages.
+            mid_price=current["close"],
+            spread_pips=spread_pips_for_broker,
             stop_loss=plan["stop_loss"],
             take_profit=plan["take_profit"],
             pattern_names=signal["patterns"],
@@ -541,6 +586,54 @@ def simulate(canonical, candles, broker, risk_percent=None,
         ]
 
         broker.close_all({canonical: last["close"]}, END_OF_DATA)
+
+        if shadow_ledger is not None:
+            shadow_ledger.close_all(last, END_OF_DATA)
+
+            # Everything the ledger produced goes under ONE key that
+            # no existing report reads. A shadow figure can therefore
+            # never be summed into a trade statistic by accident, which
+            # is the failure this whole module exists to prevent.
+            from paper import shadow as shadow_module
+
+            results["shadow"] = {
+                "label": shadow_module.SHADOW,
+                "is_hypothetical": True,
+                "trades": [t.as_dict() for t in shadow_ledger.closed],
+                "by_blocker": shadow_module.summarise(shadow_ledger.closed),
+                "not_closed": len(shadow_ledger.opened),
+                "skipped": dict(shadow_ledger.skipped),
+                "totals": {
+                    "n": len(shadow_ledger.closed),
+                    "net_profit": round(
+                        sum(t.net_profit for t in shadow_ledger.closed), 2
+                    ),
+                    "r_total": round(
+                        sum((t.r or 0.0) for t in shadow_ledger.closed), 4
+                    ),
+                },
+            }
+
+            # Optional sink, so a runner that cannot be modified can
+            # still collect the ledger. The walk-forward report is under
+            # tools/ and out of bounds, so the results are handed over
+            # through a file path in the environment instead of a new
+            # parameter it would never pass.
+            #
+            # Appends one JSON line per fold. Nothing reads this unless
+            # someone asked for it by setting the variable.
+            _out = os.environ.get("ALGOCORTEX_SHADOW_OUT")
+            if _out:
+                try:
+                    import json
+
+                    _payload = dict(results["shadow"])
+                    _payload["fold_canonical"] = canonical
+                    _payload["bars"] = len(candles)
+                    with open(_out, "a", encoding="utf-8") as _handle:
+                        _handle.write(json.dumps(_payload, default=str) + "\n")
+                except Exception:
+                    pass
 
     return results
 

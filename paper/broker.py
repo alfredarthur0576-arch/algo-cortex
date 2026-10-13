@@ -559,17 +559,27 @@ class PaperBroker:
     # -------------------------------------------------------
 
     @staticmethod
-    def spread_price(canonical):
+    def spread_price(canonical, override_pips=None):
         """
         Half-spread in price units, for quoting.
 
         The full spread is shared evenly either side of the mid,
         which is how a real book is quoted.
+
+        `override_pips` is the spread the CALLER measured, which in a
+        backtest is the spread the historical bar actually carried. It
+        wins over the configured value, because a static config number
+        is a statement about the instrument while the bar is a
+        statement about this moment.
         """
         spec = config.INSTRUMENTS.get(canonical, {})
 
         pip = float(spec.get("pip") or 0.0001)
-        spread_pips = float(spec.get("spread_pips") or 1.0)
+        spread_pips = (
+            float(override_pips)
+            if override_pips
+            else float(spec.get("spread_pips") or 1.0)
+        )
 
         return (spread_pips * pip) / 2
 
@@ -586,12 +596,25 @@ class PaperBroker:
 
     def open_position(self, canonical, direction, lots, mid_price,
                       stop_loss=None, take_profit=None,
-                      pattern_names=None, signal_id=None, origin="bot"):
+                      pattern_names=None, signal_id=None, origin="bot",
+                      spread_pips=None):
         """
         Fill a position at the modelled spread plus slippage.
 
         A buy pays the ask, a sell receives the bid. Buying at the
         mid is the most common way a simulation flatters itself.
+
+        `spread_pips` overrides the instrument's configured spread for
+        this position, and ONLY this position. It exists because a
+        backtest reads a spread off the historical bar, and that bar
+        is the best available evidence about what the round trip cost
+        at that moment. Without it the entry was filled at one spread
+        and the exit charged another - entry used the bar, exit used
+        config - which is the asymmetry this parameter removes.
+
+        It is recorded on the position, so the exit charges the same
+        number the entry did. One spread in, one spread out, plus slip
+        on both sides.
 
         Returns None when the risk governor refuses, which happens only
         on a governed broker - the singleton. Callers on that broker
@@ -622,7 +645,20 @@ class PaperBroker:
 
         self.last_refusal = None
 
-        half_spread = self.spread_price(canonical)
+        # One spread, used on both legs. Resolved once, here, and
+        # stored on the position, so the exit cannot quote a different
+        # number from the entry.
+        position_spread_pips = (
+            float(spread_pips)
+            if spread_pips
+            else float(
+                (config.INSTRUMENTS.get(canonical) or {}).get(
+                    "spread_pips", 1.0
+                )
+            )
+        )
+
+        half_spread = self.spread_price(canonical, position_spread_pips)
         slip = self.slippage_price(canonical)
 
         if direction == "BUY":
@@ -658,8 +694,7 @@ class PaperBroker:
             stop_loss=round(stop_loss, digits) if stop_loss else None,
             take_profit=round(take_profit, digits) if take_profit else None,
             opened_at=time.time(),
-            spread=(config.INSTRUMENTS.get(canonical) or {})
-            .get("spread_pips", 1.0),
+            spread=position_spread_pips,
             slippage=config.PAPER_SLIPPAGE_PIPS,
             pattern_names=pattern_names,
             signal_id=signal_id,
@@ -761,7 +796,15 @@ class PaperBroker:
 
         # A market close pays the spread and slips.
         if slip:
-            half_spread = self.spread_price(position.canonical)
+            # The SAME spread the entry was charged. Previously this
+            # called spread_price(canonical), which fell back to the
+            # configured value and ignored whatever the position was
+            # opened with - so a position opened on a measured spread
+            # was closed on a different one, and the round trip cost
+            # 1.5 spreads instead of one.
+            half_spread = self.spread_price(
+                position.canonical, getattr(position, "spread", None)
+            )
             slip_price = self.slippage_price(position.canonical)
 
             exit_price = (
@@ -796,8 +839,15 @@ class PaperBroker:
         exit_cost = 0.0
 
         if not slip and pip_size:
+            # The SAME spread the entry was charged, for the same
+            # reason as in the slip branch above. This deducted the
+            # CONFIGURED spread while the entry had used the position's,
+            # so a resting order filled at a stop or a target paid a
+            # different spread on the way out than on the way in.
             crossing_pips = (
-                self.spread_price(position.canonical) / pip_size
+                self.spread_price(
+                    position.canonical, getattr(position, "spread", None)
+                ) / pip_size
                 + self.slippage_price(position.canonical) / pip_size
             )
             exit_cost = crossing_pips * pip_value * position.lots
