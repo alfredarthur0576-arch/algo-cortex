@@ -1,0 +1,137 @@
+"""
+Which refusals are safety, and which are strategy
+================================================
+
+Twelve gates used to be one undifferentiated list. A refusal from
+`ENTRY_LOCATION` and a refusal from `REQUIRE_TRUSTWORTHY_SPREAD`
+arrived through the same `blocking_rule` field, in the same shape,
+and read identically in a log. That is a reporting defect and it is
+also a design one: some of these gates exist because a trade taken
+through them costs money, and some exist because a trade taken
+through them is a worse bet than not taking it. Only the first kind
+is a safety rule, and only the first kind may never be relaxed.
+
+SAFETY
+    Refused because proceeding risks capital or integrity outright.
+    A stop that cannot be placed, a position sized beyond the
+    account, a session's loss cap, a spread the broker's own book
+    cannot vouch for, a replay that cannot be identified as a
+    replay. These are not opinions about the market. They stay.
+
+STRATEGY
+    Refused because the setup is judged lower quality. Being at the
+    wrong location, against the trend, in the wrong regime, or short
+    of a checklist bar is a judgement, and a judgement is allowed to
+    be revisited with evidence. These are the only gates a policy may
+    ever relax, and relaxing one is recorded on the verdict.
+
+The table is data, not behaviour. Nothing here gates anything; the
+gates themselves are untouched. This exists so a reader of any
+verdict can tell which kind of refusal they are looking at, and so
+that any future relaxation can be proven not to have touched a safety
+gate.
+"""
+
+# Gate order as evaluated in core/decision.py. Order is load-bearing:
+# it is the order the reasons were produced in, and the order an
+# operator reads them in.
+#
+# Sixteen names, not the thirteen the decision module's own docstring
+# lists. The docstring numbers thirteen gates; the code refuses with
+# sixteen distinct names, because gate 0 and gate 3 each split into
+# more than one refusal. A table that listed only the docstring's
+# thirteen would have left QUOTE_MISMATCH, NO_QUOTE and SESSION_FILTER
+# unclassified, and all three are safety. The list below is taken from
+# the call sites, not from the prose.
+GATE_ORDER = (
+    "QUOTE_MISMATCH",
+    "PROVENANCE",
+    "NO_BIAS",
+    "SCORE_GATE",
+    "CONFLICT",
+    "SESSION_FILTER",
+    "BASKET_COOLDOWN",
+    "NO_QUOTE",
+    "PLAN_OR_SIZING",
+    "REWARD_RISK",
+    "ENTRY_LOCATION",
+    "INTO_TREND",
+    "REGIME_GATE",
+    "QUALITY_CHECKLIST",
+    "SAME_DIRECTION_MAX_OPEN",
+    "SESSION_TIME",
+)
+
+# Two session-shaped gates carry the spread, market-open and calendar
+# refusals, and are classed as safety because of it. Their other
+# sub-checks - trading hours, time to close - are strategy, but the
+# verdict only ever sees the top-level name and splitting them would
+# mean inventing names the gates do not produce. Recorded here so the
+# imprecision is written down rather than hidden.
+SAFETY_SUBCHECKS = ("Spread", "Market open", "Economic calendar")
+
+SAFETY = "SAFETY"
+STRATEGY = "STRATEGY"
+
+GATE_CLASSES = {
+    # ---- SAFETY -------------------------------------------------
+    # The two quotes do not describe the same moment. Trading one of
+    # them is trading a price nobody saw.
+    "QUOTE_MISMATCH": SAFETY,
+    # Gate 0. An unidentified or stale quote is not a trade, it is a
+    # guess about a price nobody measured.
+    "PROVENANCE": SAFETY,
+    # No price at all.
+    "NO_QUOTE": SAFETY,
+    # The stop, the target and the lot size are computed in one place
+    # and refused together. No stop, no trade.
+    "PLAN_OR_SIZING": SAFETY,
+    # Carries the spread, market-open and economic-calendar
+    # refusals. A spread the broker's own book cannot vouch for is a
+    # round trip of unknown cost.
+    "SESSION_FILTER": SAFETY,
+    # The session gate that runs after the plan exists.
+    "SESSION_TIME": SAFETY,
+    # ---- STRATEGY -----------------------------------------------
+    "NO_BIAS": STRATEGY,
+    "SCORE_GATE": STRATEGY,
+    "CONFLICT": STRATEGY,
+    "BASKET_COOLDOWN": STRATEGY,
+    "REWARD_RISK": STRATEGY,
+    "ENTRY_LOCATION": STRATEGY,
+    "INTO_TREND": STRATEGY,
+    "REGIME_GATE": STRATEGY,
+    "QUALITY_CHECKLIST": STRATEGY,
+    "SAME_DIRECTION_MAX_OPEN": STRATEGY,
+}
+
+# Fail closed on an unlisted gate. A gate added to decision.py without
+# being added here is treated as SAFETY, so an oversight cannot quietly
+# create a relaxable gate.
+DEFAULT_CLASS = SAFETY
+
+
+def classify(rule):
+    """SAFETY or STRATEGY for a gate name. Never raises, never guesses low."""
+    if not rule:
+        return None
+    return GATE_CLASSES.get(str(rule).upper(), DEFAULT_CLASS)
+
+
+def is_safety(rule):
+    return classify(rule) == SAFETY
+
+
+def unclassified():
+    """Gate names evaluated in decision.py that this table has not been told about."""
+    return sorted(set(GATE_ORDER) - set(GATE_CLASSES))
+
+
+def summary():
+    return {
+        "order": list(GATE_ORDER),
+        "classes": dict(GATE_CLASSES),
+        "safety": sorted(k for k, v in GATE_CLASSES.items() if v == SAFETY),
+        "strategy": sorted(k for k, v in GATE_CLASSES.items() if v == STRATEGY),
+        "unclassified": unclassified(),
+    }

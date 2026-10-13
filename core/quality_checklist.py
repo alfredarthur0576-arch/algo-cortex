@@ -206,11 +206,46 @@ def evaluate(analysis, direction, mid=None, when=None):
     direction = str(direction or "").upper()
     timeframes = (analysis or {}).get("timeframes") or {}
 
-    regime_block = (analysis or {}).get("regime") or {}
-    ranging = False
-    if isinstance(regime_block, dict):
-        name = str(regime_block.get("regime") or "").upper()
-        ranging = name in ("RANGING", "RANGE", "TRANSITIONAL", "NEUTRAL")
+    # ---- Which scale is this market scored on? ---------------
+    #
+    # This used to read analysis["regime"]["regime"] - the value the
+    # rest of the project calls `analysis["regime"]` - and asked
+    # whether it was ranging. core/regime_gate.py independently
+    # classifies the same market for gate 9, and the two disagreed:
+    # on live XAUUSD at efficiency 0.793, regime_gate returned
+    # TRENDING_DOWN while analysis["regime"]["regime"] said
+    # TRANSITIONAL. Identical efficiency, different verdict.
+    #
+    # The disagreement was not cosmetic. TRANSITIONAL is in the
+    # ranging list, so the checklist dropped its four trend-only
+    # lines and scored the market out of 5 with a bar of 4 - while
+    # the gate that classifies the market, and the regime the
+    # dashboard displayed, both said it was trending. The checklist
+    # was therefore being scored on a scale chosen by a different
+    # answer to the same question than the one displayed beside it,
+    # which is why a market showing TRENDING_DOWN could show a
+    # quality maximum of 5.
+    #
+    # regime_gate is now the single source of truth. Note this can
+    # make the bar HIGHER, not lower: TRENDING_DOWN scores out of 9
+    # needing 7, where TRANSITIONAL scored out of 5 needing 4. That
+    # is the correct direction for a fix and it will cost trades.
+    # Making entries easier by picking a regime reader that
+    # disagrees is not a fix.
+    regime_name = None
+    try:
+        from core import regime_gate as _regime_gate
+
+        regime_name = (_regime_gate.classify(analysis).get("regime") or "").upper()
+    except Exception:
+        regime_name = ""
+
+    if not regime_name:
+        regime_block = (analysis or {}).get("regime") or {}
+        if isinstance(regime_block, dict):
+            regime_name = str(regime_block.get("regime") or "").upper()
+
+    ranging = regime_name in ("RANGING", "RANGE", "TRANSITIONAL", "NEUTRAL")
 
     d1 = (timeframes.get("D1") or {}).get("bias")
     h4 = (timeframes.get("H4") or {}).get("bias")

@@ -40,6 +40,124 @@ END_OF_DATA = "END OF DATA"
 
 
 # ============================================================
+# SPREAD MODEL
+# ============================================================
+#
+# Historical candle data carries no spread field. Measured over
+# 7,225 replayed bars, 3,403 of them - 47% - supplied spread = 0,
+# and the rest clustered tightly: 40 points on 1,227 bars, 50 on 790,
+# 57 on 609, 60 on 589, with a maximum of 303.
+#
+# core.session.check_spread refuses a spread it cannot measure:
+#
+#   if not spread_points or spread_points <= 0:
+#       return False, "Spread is zero or absent ..."
+#
+# That is correct behaviour and it was not changed. The consequence,
+# though, was that 2,844 of the replay's 7,225 decisions - 39% - were
+# refused because the DATA could not price a round trip, not because
+# the setup was bad. Those bars were never decidable. The trade count
+# collapse from 191 to 7 is mostly this.
+#
+# So the missing datum is supplied rather than the gate relaxed. A
+# bar with no spread is given one drawn from the distribution of bars
+# that do have one - the real observed distribution from the same
+# instrument and the same feed, not an invented average - and is
+# labelled MODELLED everywhere it appears. A backtest result built
+# partly on modelled spreads says so, rather than quietly reporting
+# them as observed.
+#
+# The live gate is untouched. Nothing here runs outside a backtest.
+
+OBSERVED = "OBSERVED"
+MODELLED = "MODELLED"
+CONFIG_FALLBACK = "CONFIG_FALLBACK"
+
+
+def spread_profile(candles):
+    """
+    The spread values this replay actually observed, in points.
+
+    Returns (values, source). `source` is CONFIG_FALLBACK when no bar
+    carried a spread at all, in which case the profile is a single
+    value derived from config so the replay is still decidable and
+    still visibly not measured.
+    """
+    values = []
+    for candle in candles or []:
+        raw = candle.get("spread")
+        try:
+            raw = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if raw and raw > 0:
+            values.append(raw)
+
+    if values:
+        return values, OBSERVED
+
+    spec = config.INSTRUMENTS.get(getattr(candles, "canonical", "") or "", {})
+    pip = float(spec.get("pip") or 0.1)
+    point = float(spec.get("point") or 0.001) or 0.001
+    pips = float(spec.get("spread_pips") or 1.0)
+    return [round((pips * pip) / point, 2)], CONFIG_FALLBACK
+
+
+def spread_for_bar(bar, profile, source):
+    """
+    (spread_points, source) for one bar.
+
+    Deterministic on purpose. The choice is indexed off the bar's own
+    timestamp rather than drawn at random, so a replay is
+    reproducible: the same bar always gets the same spread, and two
+    runs of the same backtest are comparable line for line. A random
+    draw would make every rerun a different experiment and there
+    would be no fixed point to measure improvements against.
+    """
+    raw = bar.get("spread")
+    try:
+        raw = float(raw)
+    except (TypeError, ValueError):
+        raw = None
+
+    if raw and raw > 0:
+        return raw, OBSERVED
+
+    if not profile:
+        return 0.0, CONFIG_FALLBACK
+
+    index = int(bar.get("time") or 0) % len(profile)
+    return profile[index], MODELLED if source == OBSERVED else source
+
+
+def _quote_for(canonical, close, spread_points):
+    """
+    A quote that costs the spread it claims.
+
+    This used to be bid = ask = close, i.e. a book that never
+    crosses. The spread gate was then shown a spread it had been
+    told about while the fills were charged none at all, so every
+    backtest trade was free to enter and free to leave.
+    """
+    spec = config.INSTRUMENTS.get(canonical) or {}
+    point = float(spec.get("point") or 0.001) or 0.001
+    digits = int(spec.get("digits") or 3)
+
+    half = (float(spread_points or 0.0) * point) / 2.0
+
+    return {
+        "mid": close,
+        "bid": round(close - half, digits),
+        "ask": round(close + half, digits),
+        "spread_points": spread_points,
+        "spread_trustworthy": True,
+        "spread_fault": None,
+        "point": point,
+        "digits": digits,
+    }
+
+
+# ============================================================
 # SIGNAL GENERATION
 # ============================================================
 
@@ -142,9 +260,27 @@ def simulate(canonical, candles, broker, risk_percent=None,
 
     warmup = 50
 
+    # Built once, from the bars this replay will actually walk.
+    profile, profile_source = spread_profile(candles)
+    results["spread_source"] = profile_source
+    results["spread_profile_bars"] = len(profile)
+
     for i in range(warmup, len(candles)):
         history = candles[:i + 1]
         current = candles[i]
+
+        # Resolved here rather than inside the parity branch, because
+        # the fill below is shared by both paths and a name defined
+        # only in one branch of an if/else is a NameError waiting for
+        # whichever caller takes the other branch.
+        spread_points, spread_source = spread_for_bar(
+            current, profile, profile_source
+        )
+        half_spread = (
+            float(spread_points or 0.0)
+            * float((config.INSTRUMENTS.get(canonical) or {}).get("point")
+                    or 0.001)
+        ) / 2.0
 
         # 1. Exits first. A position that closed on this bar cannot
         #    also open on it.
@@ -224,18 +360,22 @@ def simulate(canonical, candles, broker, risk_percent=None,
             # 0 trades and 0 of every counter, over a window where 344
             # bars genuinely qualify. Sharing one dict removes the
             # possibility of them disagreeing again.
-            parity_quote = {
-                "mid": bar["close"],
-                "bid": bar["close"],
-                "ask": bar["close"],
-                "spread_points": bar.get("spread"),
-                "spread_trustworthy": True,
-                "spread_fault": None,
-                "point": (config.INSTRUMENTS.get(canonical) or {})
-                .get("point") or 0.001,
-                "digits": (config.INSTRUMENTS.get(canonical) or {})
-                .get("digits") or 3,
-            }
+            #
+            # The spread is now MODELLED where the historical data has
+            # none - see SPREAD MODEL above. bid and ask straddle the
+            # close by half the spread, because a book quoted bid =
+            # ask = close is a book that never crosses, and charging
+            # nothing to enter is how a backtest ends up flattering.
+            parity_quote = _quote_for(canonical, current["close"], spread_points)
+            parity_quote["spread_source"] = spread_source
+
+            if spread_source == MODELLED:
+                bucket = results.setdefault(
+                    "spread_model",
+                    {"bars": 0, "points_total": 0.0},
+                )
+                bucket["bars"] += 1
+                bucket["points_total"] += float(spread_points)
 
             analysis = parity_module.build_analysis(
                 candles_by_timeframe, bar["time"], canonical,
@@ -316,7 +456,22 @@ def simulate(canonical, candles, broker, risk_percent=None,
             canonical=canonical,
             direction=plan["direction"],
             lots=plan["lots"],
-            mid_price=current["close"],
+            # Enter on the side you have to lift, not on the mid.
+            #
+            # The broker already charges half the spread on the way
+            # out (paper/broker.py _close, which subtracts
+            # spread_price() from a BUY's exit). Entering at the mid
+            # charged nothing on the way in, so a round trip paid half
+            # a spread instead of a whole one - and on a 40-point gold
+            # spread that is 0.040 of price forgiven per trade, against
+            # a take profit that is typically a few dollars wide.
+            # Half the spread, same as the exit, so the round trip
+            # costs one full spread and nothing more.
+            mid_price=(
+                current["close"] + half_spread
+                if plan["direction"] == "BUY"
+                else current["close"] - half_spread
+            ),
             stop_loss=plan["stop_loss"],
             take_profit=plan["take_profit"],
             pattern_names=signal["patterns"],

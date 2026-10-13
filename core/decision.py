@@ -69,8 +69,11 @@ a walk-forward silently measures only whichever hours were open on the
 day the backtest ran.
 """
 
+import datetime
+
 import config
 
+from core import gate_policy
 from core import regime_gate
 from core import quality_checklist
 from core import session_gate
@@ -79,6 +82,53 @@ from core import timeframes
 
 import risk.entry as entry_location
 import risk.sizing as risk_sizing
+
+
+# ============================================================
+# REFUSAL AUDIT LOG
+# ============================================================
+#
+# The decision returned a reason and a rule name, and that was the
+# whole record. Nothing persisted it. The next question anyone asked
+# - "why is it not trading" - could only be answered by adding a
+# print statement, which is why several passes in this project's
+# history went unexplained for as long as they did.
+#
+# Every refusal now appends one line. It is JSONL because the things
+# that need to correlate with it are time series: the heartbeat, the
+# candle, the equity curve.
+#
+# OFF by default, and deliberately: a backtest evaluates this function
+# once per bar per symbol and would write tens of thousands of lines
+# that are only interesting for the bars that mattered. The live path
+# turns it on. Nothing about a verdict changes either way - this is a
+# side effect, not an input.
+_AUDIT_LOG = None
+
+
+def set_audit_log(path):
+    """Point the refusal log at a file. None disables it. Returns the old path."""
+    global _AUDIT_LOG
+    previous = _AUDIT_LOG
+    _AUDIT_LOG = path
+    return previous
+
+
+def _audit(record):
+    if not _AUDIT_LOG:
+        return
+    try:
+        import json
+        import os
+
+        directory = os.path.dirname(_AUDIT_LOG)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        with open(_AUDIT_LOG, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, default=str) + "\n")
+    except Exception:
+        # A logging failure must never become a trading failure.
+        pass
 
 
 def _same_quote(a, b):
@@ -149,6 +199,7 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
         "ok": False,
         "decision": "WAIT",
         "blocking_rule": None,
+        "gate_class": None,
         "reasons": [],
         "direction": None,
         "score": overall.get("score", 0),
@@ -176,8 +227,38 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
     }
 
     def refuse(rule, message):
+        # SAFETY or STRATEGY, recorded on the verdict itself.
+        #
+        # A refusal used to be a bare name, so a stop that could not
+        # be placed and a preference for the other direction printed
+        # the same way and were counted the same way. Any aggregate
+        # over blocking_rule silently mixed money-protection refusals
+        # with opinion refusals. The class is read from the gate_policy
+        # table and is therefore derived from one list, not restated
+        # here.
         verdict["reasons"].append(message)
         verdict["blocking_rule"] = rule
+        verdict["gate_class"] = gate_policy.classify(rule)
+        _audit({
+            "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "when": str(when),
+            "canonical": canonical,
+            # Read off the verdict, not the enclosing name. `direction`
+            # is assigned later in the function, so the earliest gates
+            # - NO_QUOTE, PROVENANCE, SESSION_FILTER - refuse before it
+            # exists, and closing over it raises NameError on exactly the
+            # refusals that happen most.
+            "direction": verdict.get("direction"),
+            "outcome": "REFUSED",
+            "rule": rule,
+            "gate_class": verdict["gate_class"],
+            "reason": message,
+            "regime": verdict.get("regime"),
+            "score": verdict.get("score"),
+            "quality_score": verdict.get("quality_score"),
+            "quality_maximum": verdict.get("quality_maximum"),
+            "data_source": data_source,
+        })
         return verdict
 
     # ---- 0. PROVENANCE ----------------------------------------
@@ -521,5 +602,28 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
 
     verdict["ok"] = True
     verdict["decision"] = "ENTER"
+
+    # Logged for the same reason refusals are: an entry that nobody
+    # can find later is an entry nobody can audit. A log holding only
+    # refusals is a list of complaints, not a record.
+    _audit({
+        "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "when": str(when),
+        "canonical": canonical,
+        "direction": verdict.get("direction"),
+        "outcome": "ENTER",
+        "rule": None,
+        "gate_class": None,
+        "reason": None,
+        "regime": verdict.get("regime"),
+        "score": verdict.get("score"),
+        "quality_score": verdict.get("quality_score"),
+        "quality_maximum": verdict.get("quality_maximum"),
+        "lot_size": verdict.get("lot_size"),
+        "stop_loss": verdict.get("stop_loss"),
+        "take_profit": verdict.get("take_profit"),
+        "risk_reward": verdict.get("risk_reward"),
+        "data_source": data_source,
+    })
 
     return verdict
