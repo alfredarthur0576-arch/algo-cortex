@@ -65,7 +65,7 @@ WEIGHTS = {
     "d1_trend":         10,   # the slowest confirmation
     "volatility":        8,   # is the market tradable at all
     "session_overlap":   7,   # liquidity
-    "no_news_60m":      -1,   # not a positive; its absence is a penalty
+    "no_news_60m":      4,   # a clear calendar is worth a little
 }
 
 TOTAL_WEIGHT = sum(v for v in WEIGHTS.values() if v > 0)
@@ -172,10 +172,23 @@ def assess(analysis, direction, quality=None, reward_risk=None, mid=None):
     factors.append(Factor("session_overlap", WEIGHTS["session_overlap"],
                          present, detail))
 
-    # 7. News. Scored as absence-of-penalty, never as a bonus.
+    # 7. News.
+    #
+    # This was originally weighted -1 on the theory that it was an
+    # absence-of-penalty line. It is not: Factor() contributes its
+    # weight when PRESENT, so a weight of -1 meant that CLEARING the
+    # news check - no release inside 60 minutes, the good case - docked
+    # a point, while a CPI landing mid-trade cost nothing. Exactly
+    # backwards, and small enough to hide: one point on a 107-point
+    # total is under a percent.
+    #
+    # Now a small positive weight. No news is worth a little; news is
+    # worth nothing and is handled properly by the calendar gate, which
+    # blocks outright inside the blackout rather than merely costing
+    # confidence here.
     news_present, detail = earned("no_news_60m")
     factors.append(Factor("no_news_60m", WEIGHTS["no_news_60m"],
-                         True if news_present else False,
+                         news_present,
                          detail or "no release inside 60m"))
 
     # 8. Volatility. Usable ATR relative to the level spread, so it is

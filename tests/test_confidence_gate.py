@@ -146,6 +146,69 @@ def test_a_fully_confirmed_setup_clears_the_bar():
 
 
 @test
+def test_no_every_factor_rewards_absence_rather_than_presence():
+    """
+    Catches the inverted news line.
+
+    It was weighted -1 while Factor() contributes its weight when
+    PRESENT, so clearing the news check docked a point and a pending
+    CPI cost nothing. One point on 107 is under a percent, which is
+    exactly how it stayed invisible.
+    """
+    analysis, quality, direction, rr = _mkt()
+
+    check("sign: every weight is positive",
+          all(w > 0 for w in conf.WEIGHTS.values()),
+          "negative weights invert presence: %s"
+          % {k: v for k, v in conf.WEIGHTS.items() if v <= 0})
+
+    check("sign: no_news_60m is weighted positively",
+          conf.WEIGHTS["no_news_60m"] > 0,
+          str(conf.WEIGHTS["no_news_60m"]))
+
+    cleared = conf.assess(analysis, direction, quality=quality,
+                          reward_risk=rr, mid=4153.0)
+    lines = dict(quality["lines"])
+    lines["no_news_60m"] = {"earned": False, "detail": "CPI in 20m"}
+    pending = conf.assess(analysis, direction, quality={"lines": lines},
+                          reward_risk=rr, mid=4153.0)
+
+    check("sign: a clear calendar scores HIGHER than a pending one",
+          cleared["score"] > pending["score"],
+          "clear %.2f, CPI pending %.2f"
+          % (cleared["score"], pending["score"]))
+
+
+@test
+def test_every_factor_moves_the_score_the_right_way():
+    """
+    Each factor, present and absent, must move the total in the
+    direction its name implies. This is the general form of the check
+    above and it fails loudly rather than by one percent.
+    """
+    analysis, quality, direction, rr = _mkt()
+    full = conf.assess(analysis, direction, quality=quality,
+                       reward_risk=rr, mid=4153.0)
+
+    wrong = []
+    for name in conf.WEIGHTS:
+        lines = dict(quality["lines"])
+        if name in lines:
+            lines[name] = dict(lines[name], earned=False)
+        else:
+            # Factors sourced from the analysis rather than the
+            # checklist cannot be removed this way.
+            continue
+        out = conf.assess(analysis, direction, quality={"lines": lines},
+                          reward_risk=rr, mid=4153.0)
+        if out["score"] >= full["score"]:
+            wrong.append(name)
+
+    check("sign: removing any earned line lowers the score",
+          not wrong, "did not lower: %s" % wrong)
+
+
+@test
 def test_a_missing_factor_lowers_confidence_but_not_to_zero():
     """Absence is a penalty, not a veto."""
     full, q_full, _, _ = _mkt()
