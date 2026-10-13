@@ -638,8 +638,9 @@ for gate, reached in behavioural.items():
 # The price gate is behind the session filter, so it cannot fire in a
 # chain the filter legitimately stops. Checked directly instead.
 check("the price gate refuses when no price is available",
-      "No price available" in inspect.getsource(parity.decide),
-      "the refusal text is absent from decide()")
+      "No price available" in inspect.getsource(
+          decision_module.evaluate_signal),
+      "the refusal text is absent from evaluate_signal()")
 
 from core import session as session_filters
 
