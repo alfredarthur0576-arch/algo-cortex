@@ -261,22 +261,23 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
                 "rather than assumed." % exc,
             )
     else:
+        # SIMULATED: exempt from provider identification AND from the
+        # timestamp/age checks, because a backtest has neither a feed
+        # to be late from nor a provider that served it.
+        #
+        # It still refuses on analysis["error"]. That is not a
+        # data-quality question, it is a "this analysis failed to build"
+        # question, and no amount of declared-simulated excuses it.
+        #
+        # The exemption is written into reasons on every verdict so it
+        # is visible in each backtest result rather than being a silent
+        # relaxation nobody would notice was there.
         try:
-            from data import provenance as provenance_gate
-
-            if analysis.get("error"):
+            if (analysis or {}).get("error"):
                 return refuse(
                     "PROVENANCE",
-                    "Simulated data carries an error and cannot be used.",
-                )
-
-            if not provenance_gate.check_provider(
-                canonical, (analysis or {}).get("provider")
-            )["ok"]:
-                return refuse(
-                    "PROVENANCE",
-                    "Simulated data was served by a provider not allowed "
-                    "to serve this instrument.",
+                    "This analysis carries an error, so there is nothing "
+                    "to decide about. Refused.",
                 )
         except Exception as exc:
             return refuse(
@@ -286,8 +287,9 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
             )
 
         verdict["reasons"].append(
-            "data_source=SIMULATED: timestamp and age checks are exempt "
-            "for simulated data. Every other gate applies unchanged."
+            "data_source=SIMULATED: provider identification and "
+            "timestamp/age checks are exempt for simulated data. The "
+            "error check and every other gate apply unchanged."
         )
 
     verdict["data_source"] = source

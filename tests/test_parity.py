@@ -371,8 +371,8 @@ neutral_analysis["overall"] = {
 }
 
 verdict = parity.decide(
-    neutral_analysis, "XAUUSD", quote=OPEN_QUOTE
-)
+    neutral_analysis, "XAUUSD", quote=OPEN_QUOTE,
+    data_source="SIMULATED")
 
 check("a NEUTRAL bias produces no direction even at a high score",
       verdict["direction"] is None, str(verdict["direction"]))
@@ -394,7 +394,8 @@ analysis = parity.build_analysis(
     chop, chop["M15"][300]["time"], "XAUUSD"
 )
 
-verdict = parity.decide(analysis, "XAUUSD", quote=OPEN_QUOTE)
+verdict = parity.decide(analysis, "XAUUSD", quote=OPEN_QUOTE,
+                                       data_source="SIMULATED")
 
 check("a direction is only ever BUY or SELL",
       verdict["direction"] in (None, "BUY", "SELL"),
@@ -430,12 +431,12 @@ check("three identical builds give identical output",
 qa = parity.decide(
     parity.build_analysis(MARKET, decision_bar["time"], "XAUUSD"),
     "XAUUSD", quote=OPEN_QUOTE,
-)
+    data_source="SIMULATED")
 
 qb = parity.decide(
     parity.build_analysis(MARKET, decision_bar["time"], "XAUUSD"),
     "XAUUSD", quote=OPEN_QUOTE,
-)
+    data_source="SIMULATED")
 
 check("two decisions on the same bar agree completely",
       qa["decision"] == qb["decision"]
@@ -459,12 +460,12 @@ score = analysis["overall"]["score"]
 just_under = parity.decide(
     analysis, "XAUUSD", score_threshold=score + 0.1,
     quote=OPEN_QUOTE,
-)
+    data_source="SIMULATED")
 
 just_over = parity.decide(
     analysis, "XAUUSD", score_threshold=score - 0.1,
     quote=OPEN_QUOTE,
-)
+    data_source="SIMULATED")
 
 check("raising the threshold above the score refuses it",
       "below the" in " ".join(just_under["reasons"]),
@@ -531,14 +532,16 @@ behavioural = {}
 behavioural["direction"] = any(
     "no opinion" in r
     for r in parity.decide(
-        forced_neutral, "XAUUSD", quote=OPEN_QUOTE)["reasons"]
+        forced_neutral, "XAUUSD", quote=OPEN_QUOTE,
+    data_source="SIMULATED")["reasons"]
 )
 
 behavioural["score"] = any(
     "below the" in r
     for r in parity.decide(
         forced_bull, "XAUUSD", score_threshold=9999,
-        quote=OPEN_QUOTE)["reasons"]
+        quote=OPEN_QUOTE,
+    data_source="SIMULATED")["reasons"]
 )
 
 # The session filters must be able to REFUSE.
@@ -562,7 +565,8 @@ behavioural["session_filters"] = any(
     "Blocked by" in r
     for r in parity.decide(
         forced_bull, "XAUUSD", score_threshold=0,
-        quote=OPEN_QUOTE, when=SHUT_WHEN)["reasons"]
+        quote=OPEN_QUOTE, when=SHUT_WHEN,
+    data_source="SIMULATED")["reasons"]
 )
 
 # And the converse: during hours the broker actually trades, the same
@@ -578,14 +582,18 @@ behavioural["session_filters_allow_when_open"] = not any(
         # side of it, so the old Wednesday-noon fixture sat inside a
         # real blackout and failed for a reason that had nothing to do
         # with the session filter it is testing.
-        when=datetime.datetime(2026, 10, 15, 12, 0))[
+        when=datetime.datetime(2026, 10, 15, 12, 0),
+        data_source="SIMULATED",
+    )[
             "reasons"]
 )
 
 behavioural["price"] = any(
     "price" in r.lower()
     for r in parity.decide(
-        forced_bull, "XAUUSD", score_threshold=0, quote={})["reasons"]
+        forced_bull, "XAUUSD", score_threshold=0, quote={},
+        data_source="SIMULATED",
+    )["reasons"]
 )
 
 # The price gate sits BEHIND the session filter, exactly as it does in
@@ -656,12 +664,23 @@ section("9. NO PRODUCTION GATE IS SILENTLY DROPPED")
 # measured and what is traded.
 
 from core import signals as signals_module
+from core import decision as decision_module
 
 import re
 
 plan_source = inspect.getsource(signals_module.build_signal_plan)
 
-parity_decide = inspect.getsource(parity.decide)
+# The gates moved.
+#
+# On 2026-10-13 parity.decide() became a thin wrapper and every gate
+# moved into core.decision.evaluate_signal(). These checks verify a gate
+# exists, is reachable and names itself - by looking for its wording in
+# the source. Pointing them at parity.decide() found nothing, because
+# parity.decide() no longer contains any of it.
+#
+# Only the subject being searched changes. The markers, the assertion
+# logic and the pass/fail condition are untouched.
+parity_decide = inspect.getsource(decision_module.evaluate_signal)
 
 production_gates = [
     ("bias check", "Direction is"),
