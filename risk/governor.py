@@ -63,6 +63,73 @@ def _paper_balance():
     return get_broker().balance
 
 
+def daily_loss_limit(opening_balance):
+    """
+    The daily loss ceiling, or None when it cannot be computed.
+
+    None means "unknown", which callers must treat as BLOCK. Returning
+    a number of zero would be worse than None: a zero ceiling is
+    breached by any loss at all, including no loss, and would halt an
+    account that has not traded.
+    """
+    if opening_balance is None:
+        return None
+
+    try:
+        balance = float(opening_balance)
+    except (TypeError, ValueError):
+        return None
+
+    if balance <= 0:
+        return None
+
+    return balance * (config.MAX_DAILY_LOSS_PERCENT / 100.0)
+
+
+def daily_loss_verdict(realised, opening_balance):
+    """
+    ONE daily-loss decision, shared by the governor and the backtest.
+
+    Returns (allowed, reason). `allowed` is False when the day is over
+    its loss ceiling, and ALSO when the ceiling cannot be computed -
+    an uncomputed ceiling blocks rather than waves a trade through.
+
+    Both callers must use this function. Two implementations of the
+    same rule is how a safety control ends up present, reported as
+    present, and inert: the backtest had its own `daily_cap_hit`, which
+    returned "no cap" when the balance was unknown while the governor
+    blocked. The backtest failed OPEN where production fails CLOSED.
+    """
+    limit = daily_loss_limit(opening_balance)
+
+    if limit is None:
+        return False, (
+            "The day's opening balance is unavailable, so the "
+            f"{config.MAX_DAILY_LOSS_PERCENT}% daily loss limit cannot "
+            "be checked. Blocking new positions rather than trading "
+            "without a ceiling."
+        )
+
+    try:
+        realised = float(realised or 0.0)
+    except (TypeError, ValueError):
+        realised = 0.0
+
+    if realised <= -limit:
+        return False, (
+            f"Daily loss limit reached. Realised {realised:.2f} "
+            f"against a {config.MAX_DAILY_LOSS_PERCENT}% limit of "
+            f"{limit:.2f}."
+        )
+
+    remaining = limit + realised
+
+    return True, (
+        f"{config.MAX_DAILY_LOSS_PERCENT}% daily loss limit of "
+        f"{limit:.2f}; {remaining:.2f} of room remains."
+    )
+
+
 class Governor:
     """
     Tracks the session's risk state.
@@ -347,7 +414,9 @@ class Governor:
             else self.ensure_opening_balance()
         )
 
-        if not _usable_balance(balance):
+        limit = daily_loss_limit(balance)
+
+        if limit is None:
             detail = self.opening_balance_error or "it is not known"
 
             return False, (
@@ -358,8 +427,6 @@ class Governor:
                 "account connection, or reset the day's figures from "
                 "Bot Control."
             )
-
-        limit = balance * (config.MAX_DAILY_LOSS_PERCENT / 100.0)
 
         realised = float(self.state.get("realised_pnl") or 0.0)
 

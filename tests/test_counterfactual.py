@@ -404,10 +404,17 @@ def test_the_daily_loss_cap_blocks_at_the_configured_threshold():
           simulator.daily_cap_hit(-limit, capital) is True)
     check("cap: beyond the limit trips it",
           simulator.daily_cap_hit(-(limit + 1.0), capital) is True)
-    check("cap: no capital means no cap, not a crash",
-          simulator.daily_cap_hit(-999999.0, 0) is False)
-    check("cap: None capital means no cap",
-          simulator.daily_cap_hit(-999999.0, None) is False)
+    check("cap: an unknown balance BLOCKS, it does not waive the cap",
+          simulator.daily_cap_hit(-999999.0, 0) is True,
+          "the backtest used to fail OPEN here while production failed "
+          "CLOSED - a replay could trade through a limit the live "
+          "account would have refused")
+    check("cap: a None balance BLOCKS too",
+          simulator.daily_cap_hit(-999999.0, None) is True,
+          "same inversion, same fix")
+    check("cap: and it blocks even with nothing lost yet",
+          simulator.daily_cap_hit(0.0, None) is True,
+          "an uncomputed ceiling must not be read as a passed check")
 
 
 @test
@@ -458,6 +465,14 @@ def test_a_capped_run_never_takes_more_than_an_uncapped_one():
     check("cap: with no losses the cap changes nothing",
           len(capped["trades"]) == len(uncapped["trades"]),
           "a cap that silently altered a profitable run would be a bug")
+
+    check("cap: the halt is latched for the rest of the day",
+          "halted_for_day" in
+          open(os.path.join(
+              os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+              "paper", "simulator.py"), encoding="utf-8-sig").read(),
+          "a recomputed cap lets a later win buy budget back, which "
+          "production does not allow")
 
 
 @test

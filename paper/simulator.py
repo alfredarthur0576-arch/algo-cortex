@@ -169,22 +169,27 @@ def daily_cap_hit(realised_today, capital):
     """
     Has the day's realised loss reached MAX_DAILY_LOSS_PERCENT?
 
-    True means: do not open. The backtest broker is ungoverned by
-    design, so without this a run - especially a counterfactual one,
-    which deliberately admits trades the strategy refuses - can lose
-    far more in a day than the live account is allowed to.
+    Delegates to the PRODUCTION decision so the two cannot drift. This
+    used to be a second implementation, and the two disagreed in two
+    ways that mattered:
 
-    Extracted as a function so it can be tested against known numbers.
-    Testing it only through a full replay means constructing a market
-    that loses money often enough to trip it, which is a fixture
-    problem masquerading as a test.
+      * an unknown balance returned "no cap" here, which fails OPEN,
+        while the governor blocks. A backtest could therefore trade
+        through a daily loss limit that the live account would have
+        refused - the backtest reporting safety the account did not
+        have.
+      * the ceiling was computed from the RUN's opening balance and
+        held for the whole replay, so an account that fell from 10,000
+        to 9,000 kept a 300 ceiling where production would have used
+        270. The backtest was the more permissive of the two.
+
+    Now both call risk.governor.daily_loss_verdict, which fails closed
+    and takes the day's opening balance.
     """
-    if not capital or capital <= 0:
-        return False
+    from risk.governor import daily_loss_verdict
 
-    limit = float(capital) * (float(config.MAX_DAILY_LOSS_PERCENT) / 100.0)
-
-    return float(realised_today or 0.0) <= -limit
+    allowed, _ = daily_loss_verdict(realised_today, capital)
+    return not allowed
 
 
 def realised_total(closed):
@@ -372,8 +377,10 @@ def simulate(canonical, candles, broker, risk_percent=None,
     realised_running = 0.0
     closed_seen = 0
     capped_out = 0
-
-    cap_base = capital or float(getattr(broker, "balance", 0.0) or 0.0)
+    halted_for_day = False
+    day_opening_balance = capital or float(
+        getattr(broker, "balance", 0.0) or 0.0
+    )
 
     results = {
         "canonical": canonical,
@@ -490,8 +497,31 @@ def simulate(canonical, candles, broker, risk_percent=None,
             if _day != day_anchor:
                 day_anchor = _day
                 day_realised = 0.0
+                # The day's opening balance, re-established on the
+                # rollover.
+                #
+                # The ceiling used to be the RUN's opening balance held
+                # for the whole replay, so a backtest measured 3% of
+                # where the account started rather than 3% of where the
+                # day opened. On an account that fell, the backtest
+                # ceiling stayed wider than production's.
+                day_opening_balance = float(
+                    getattr(broker, "balance", 0.0) or 0.0
+                )
+                halted_for_day = False
 
-            if daily_cap_hit(day_realised, cap_base):
+            if halted_for_day:
+                capped_out += 1
+                continue
+
+            if daily_cap_hit(day_realised, day_opening_balance):
+                # Latched for the rest of the day, as the governor
+                # latches it. Recomputing per bar meant a single
+                # profitable trade later in the day could buy back
+                # enough budget to resume, which production does not
+                # allow: once the day's ceiling is gone, it stays gone
+                # until the day rolls over.
+                halted_for_day = True
                 capped_out += 1
                 continue
 
