@@ -64,6 +64,11 @@ def main():
         os.path.join("tests", name)
         for name in os.listdir(os.path.join(ROOT, "tests"))
         if name.startswith("test_") and name.endswith(".py")
+        # Never audit itself. It spawns a subprocess per suite, and
+        # spawning itself is unbounded recursion: the first run timed
+        # out on its own copy and reported it as "did not run", which is
+        # indistinguishable from a suite that crashed.
+        and name != "test_isolation_audit.py"
     )
 
     print("=" * 78)

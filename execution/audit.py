@@ -21,6 +21,7 @@ that crashed the process, which is the one you wanted.
 """
 
 import json
+import os
 import sys
 import threading
 import time
@@ -63,7 +64,22 @@ def _relabel(result):
             return result
 
 
-LOG_DIR = Path(__file__).resolve().parent.parent / "storage" / "orders"
+# Where order events are journalled.
+#
+# Overridable because this path is APPEND-ONLY and dated by day, which
+# makes it the worst possible place for a test to land: a test that
+# places a paper order writes `orders_<today>.jsonl` into the live
+# journal, and nothing afterwards can remove it without violating
+# append-only. One audit run put 1,243 fabricated order events into
+# today's real log - demo_verified, place_attempt, place_filled - for
+# a bot that had placed none. The journal then read as though the
+# system had been trading all morning.
+#
+# A test sets ALGOCORTEX_AUDIT_DIR to a temporary directory and the
+# fabrication goes somewhere disposable. Absent, which is the default
+# and the only thing the engine ever does, the path is unchanged.
+LOG_DIR = Path(os.environ.get("ALGOCORTEX_AUDIT_DIR") or
+               (Path(__file__).resolve().parent.parent / "storage" / "orders"))
 
 _lock = threading.Lock()
 

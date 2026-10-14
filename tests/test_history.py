@@ -13,6 +13,20 @@ which fetches real candles and prints real coverage.
 Run: python tests/test_history.py
 """
 
+# --- TEST ISOLATION (must precede any project import) --------------
+# execution/audit.py binds its APPEND-ONLY, day-dated order journal at
+# IMPORT time. A test that places a paper order without this writes
+# fabricated place_attempt / place_filled events into the LIVE
+# journal, where nothing can remove them without breaking append-only.
+# One audit run put 1,243 such events into a single day's real log.
+import os as _os
+import sys as _sys
+
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import _isolation
+
+_isolation.isolate()
+# ------------------------------------------------------------------
 import os
 import shutil
 import sys
