@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "kind": "external paper session",
+  "saved_at": 1791821134.7067137,
+  "saved_at_iso": "2026-10-12 16:05:34 UTC",
+  "starting_balance": 10000.0,
+  "balance": 10000.0,
+  "equity": 10000.0,
+  "realised": 0.0,
+  "floating": 0.0,
+  "next_ticket": 1,
+  "open": [],
+  "closed_count": 0,
+  "entries_seen": 0,
+  "passes_seen": 181,
+  "last_pass_at": "2026-10-12T16:04:34.461040+00:00",
+  "events_path": "C:\\Users\\Perez T\\Desktop\\Algo-Cortex\\logs\\paper_session_events.jsonl",
+  "trades_path": "C:\\Users\\Perez T\\Desktop\\Algo-Cortex\\logs\\paper_session_trades.jsonl"
+}

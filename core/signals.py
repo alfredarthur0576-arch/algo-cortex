@@ -283,7 +283,20 @@ def build_signal_plan(analysis, decision_threshold=None,
     result["pass"] = _verdict.get("ok")
     result["filters"] = _verdict.get("filters")
     result["entry_location"] = _verdict.get("entry_location")
-    result["regime"] = _verdict.get("regime")
+    # A dict, because that is what the consumers do with it.
+    # scanner.py:966 and server.py:462 both read it as
+    # `(signal.get("regime") or {}).get("regime")`. The decision layer
+    # returns a plain STRING, and when that string was non-empty this
+    # raised AttributeError inside the scan loop - which killed the
+    # scanner on the first pass after a restart, left paper trading
+    # OFF with passes=0, and surfaced as an opaque last_error.
+    #
+    # The empty case used to hide it: None or "" made `or {}` yield a
+    # dict and `.get` worked by accident. Separating the two regime
+    # readings meant "regime" was finally populated on every verdict,
+    # including refusals, which turned a latent shape mismatch into a
+    # crash on every scan.
+    result["regime"] = {"regime": _verdict.get("regime")}
     # Both readings, and the class and the scan id. Without these a
     # dashboard row cannot be tied back to the decision that produced
     # it: `regime` alone is ambiguous, `blocking_rule` alone cannot say
