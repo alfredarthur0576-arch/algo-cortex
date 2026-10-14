@@ -582,6 +582,29 @@ def run_all_filters(canonical, spread_points=None, when=None,
 
     checks.append(session_gate_result["check"])
 
+    # Every check dict must carry `pass`. It did not, because
+    # `session_gate.check()` returns a verdict whose `check` block is
+    # built differently from the ones appended above. The KeyError
+    # propagated out of run_all_filters entirely, so the whole session
+    # block raised - and a caller that catches it turns an exception
+    # into a SESSION_FILTER refusal with no checks, no blocked_by and
+    # no reason. That is precisely the opaque refusal this project has
+    # spent a day eliminating.
+    #
+    # Fail CLOSED rather than skipping the check: a check that cannot
+    # say whether it passed is a check that did not pass.
+    for index, entry in enumerate(checks):
+        if not isinstance(entry, dict):
+            checks[index] = {
+                "name": "Malformed filter check",
+                "pass": False,
+                "reason": "A filter returned %s instead of a result."
+                          % type(entry).__name__,
+            }
+        elif "pass" not in entry:
+            entry["pass"] = False
+            entry.setdefault("reason", "A filter returned no verdict.")
+
     failed = [c for c in checks if not c["pass"]]
 
     return {
