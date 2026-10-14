@@ -183,6 +183,64 @@ def sample(closed):
     return [p for p in (closed or []) if in_sample(p)]
 
 
+# Trades with no version tag were opened before the tag existed, by an
+# earlier gate chain. They are LEGACY, not current. Naming them matters:
+# the alternative is crediting today's gates with 9 trades they did not
+# take, which is the same error as counting an experiment trade.
+LEGACY_VERSION = "legacy-untagged"
+
+
+def version_of(position):
+    """The gate chain that opened this trade."""
+    value = _get(position, "version", None)
+    return str(value) if value else LEGACY_VERSION
+
+
+def by_version(closed):
+    """
+    {version: [trades]} for the whole ledger.
+
+    Every trade is kept and attributed. Nothing is dropped - the point
+    is to show which claims rest on which version, not to discard the
+    evidence that does not support the current one.
+    """
+    out = {}
+    for position in (closed or []):
+        out.setdefault(version_of(position), []).append(position)
+    return out
+
+
+def current_version_trades(closed, version=None):
+    """Only the trades opened by the CURRENT gate chain."""
+    from paper.broker import STRATEGY_VERSION
+
+    wanted = version or STRATEGY_VERSION
+    return [p for p in sample(closed) if version_of(p) == wanted]
+
+
+def version_breakdown(closed):
+    """
+    The sample split by gate chain, for the heartbeat.
+
+    `current` is the number the Version 1 claim can actually rest on.
+    `older` is the history that predates the tag, reported rather than
+    hidden - it is real trading history and is not being discarded, it
+    just cannot answer a question about today's gates.
+    """
+    from paper.broker import STRATEGY_VERSION
+
+    groups = by_version(sample(closed))
+    current = groups.get(STRATEGY_VERSION, [])
+    older = {k: len(v) for k, v in groups.items() if k != STRATEGY_VERSION}
+    return {
+        "current_version": STRATEGY_VERSION,
+        "current": len(current),
+        "older": older,
+        "older_total": sum(older.values()),
+        "metrics": metrics(current),
+    }
+
+
 def excluded(closed):
     """The trades kept out of the sample, with the reason for each.
 

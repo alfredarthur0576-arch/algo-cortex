@@ -50,6 +50,10 @@ def isolate():
 
     if _ROOT is None:
         _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        # The project root has to be importable, and a test invoked as
+        # `python tests/test_x.py` only gets `tests/` on the path.
+        if _ROOT not in sys.path:
+            sys.path.insert(0, _ROOT)
 
     if _TEMP is None:
         _TEMP = tempfile.mkdtemp(prefix="acortex_test_")

@@ -203,10 +203,111 @@ def record(event, request=None, result=None, account=None, extra=None):
     return entry
 
 
+# ============================================================
+# QUARANTINE
+# ============================================================
+#
+# The journal is append-only. A record that should never have been
+# written therefore cannot be removed without breaking the one
+# property that makes the journal worth keeping. Deleting lines from
+# an append-only audit trail is indistinguishable, after the fact,
+# from tampering with it.
+#
+# So quarantined records stay exactly where they are, and a SIDECAR
+# manifest names them. Readers skip them; the file is never rewritten.
+#
+# Identity is the `at` field, the float from time.time() taken as the
+# record was written. The journal is append-only, so a record's `at`
+# never changes and never collides with another. Line numbers would
+# also be stable under append-only, but they break the moment anyone
+# rotates or restores the file, and a silently-wrong index would hide
+# real orders rather than hide fake ones.
+
+def quarantine_path():
+    return LOG_DIR / f"quarantine_{_today()}.json"
+
+
+def quarantine_keys():
+    """The `at` values currently quarantined, or an empty set."""
+    path = quarantine_path()
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return {float(k) for k in (data.get("keys") or [])}
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
+def quarantine_info():
+    """The manifest's metadata, for reporting. Never raises."""
+    path = quarantine_path()
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def is_quarantined(entry):
+    try:
+        return float(entry.get("at")) in quarantine_keys()
+    except (TypeError, ValueError):
+        return False
+
+
+def write_manifest(keys, reason, window=None, detail=None):
+    """
+    Write the sidecar naming quarantined records.
+
+    Refuses to overwrite an existing manifest. A manifest is the only
+    record that something was excluded, so silently replacing one would
+    lose the previous explanation along with the previous count.
+    """
+    path = quarantine_path()
+    if path.exists():
+        raise RuntimeError(
+            "A quarantine manifest already exists for %s: %s. Refusing to "
+            "overwrite it - the existing one is the record of what was "
+            "excluded and why." % (_today(), path)
+        )
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    manifest = {
+        "journal": str(_path()),
+        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "reason": reason,
+        "window": window or {},
+        "count": len(keys),
+        "keys": sorted(float(k) for k in keys),
+        "detail": detail or {},
+        "policy": (
+            "The journal is append-only and was NOT edited. These records "
+            "are named here and skipped by every reader. They are "
+            "fabricated test output, not evidence of any order."
+        ),
+    }
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(manifest, handle, indent=2)
+    return manifest
+
+
+def _not_quarantined(entries):
+    keys = quarantine_keys()
+    if not keys:
+        return list(entries)
+    return [e for e in entries
+            if not (isinstance(e, dict)
+                    and e.get("at") in keys)]
+
+
 def tail(limit=TAIL_LIMIT):
-    """Recent entries, newest last, for the dashboard."""
+    """Recent entries, newest last, for the dashboard.
+
+    Quarantined records are skipped. They are test output that reached
+    the live journal and must not be displayed as broker activity.
+    """
     with _lock:
-        return list(_tail[-limit:])
+        return _not_quarantined(list(_tail[-limit:]))
 
 
 def read_today(limit=500):
@@ -215,16 +316,18 @@ def read_today(limit=500):
 
     Falls back to the in-process tail if the file cannot be read, so
     the screen is never empty just because a file handle failed.
+    Quarantined records are skipped here too.
     """
     try:
         with open(_path(), "r", encoding="utf-8") as handle:
             lines = handle.readlines()
 
-        return [
+        entries = [
             json.loads(line)
             for line in lines[-limit:]
             if line.strip()
         ]
+        return _not_quarantined(entries)
 
     except (OSError, ValueError):
         return tail(limit)

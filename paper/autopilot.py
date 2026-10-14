@@ -100,6 +100,7 @@ def _sample_status(broker):
         "held_out": len(dropped),
         "held_out_trades": dropped,
         "metrics": summary,
+        "by_version": metrics.version_breakdown(closed),
     }
 
 

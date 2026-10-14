@@ -99,21 +99,124 @@ figures **are** available at `/api/control/paper-trading/status` under `sample`.
 
 | File | MD5 | Balance | Open | Closed |
 |---|---|---:|---:|---:|
-| `data/paper_account.json` | `95373831FB7A` | 10,172.79 | 0 | 9 |
+| `data/paper_account.json` | `9BBFB78FE60E` | 10,172.79 | 0 | 9 |
 
-**This hash moves on every legitimate restart** — the ticket counter advances.
-Compare the balance and position counts, not the hash alone.
+Earlier in this session the same file was `95373831FB7A`. **This hash moves on
+every legitimate restart** — the ticket counter advances. Compare the balance and
+position counts, not the hash alone.
 
-### An incident worth knowing about
+---
 
-`tests/test_sample_wall.py` initially overwrote the live account file: balance
-10,172.79 → 10,000.00, trade history 9 → 0. Cause: `persistence.state_path()`
+## 4a. THE ORDER JOURNAL WAS POLLUTED — quarantined, not deleted
+
+**1,468 fabricated order events were written into the live, append-only,
+day-dated journal `storage/orders/orders_2026-10-14.jsonl`.**
+
+Cause: `execution/audit.py:66` bound the journal path at **import** time, and no
+test redirected it. Running the 64-suite isolation audit therefore journalled
+every paper order those tests placed into the real file.
+
+```
+backend=test-fake  1443
+backend=paper        22
+backend=None          3
+backend=mt5            0     <- none
+events: demo_verified 364 · place_attempt 347 · place_rejected 187 ·
+        place_refused 132 · place_filled 66 · place_blocked 45 · close_attempt 33
+windows: 02:49:50–03:06:48 (the audit) and 03:07:53–03:11:04 (verifying the fix)
+```
+
+**No order reached any broker.** Three independent lines of evidence:
+
+1. **Code path** — `selector.backend("mt5")` refuses to construct the MT5 backend
+   while `MT5_ENABLED=False` (`blocked_code: MT5_DISABLED`), so
+   `mt5_backend.place()` is unreachable. `order_send` at `mt5_backend.py:826`
+   was therefore never reached with a real terminal object.
+2. **The audit's own marker** — `audit._fake_binding_active()` checks
+   `sys.modules["MetaTrader5"].__is_fake__` and rewrites `backend` to
+   `test-fake`. 1,443 records carry it; **zero** carry `mt5`.
+3. **The terminal's own history** — read-only, via the connection the engine
+   already holds for quotes:
+
+   ```
+   terminal: MetaTrader 5 EXNESS   login 81753474   Exness-MT5Trial10
+   history_orders_get(02:45, 03:10)  -> 0
+   history_deals_get (02:45, 03:10)  -> 0
+   history_deals_get (all time)      -> 0
+   ```
+
+   The terminal is running (pid 2600) and the account is real and connected, so
+   this is a genuine absence of broker activity, not an absent terminal.
+
+### The quarantine
+
+The journal was **not edited**. `storage/orders/quarantine_2026-10-14.json` names
+all 1,468 records by their `at` value, and `audit.tail()`, `audit.read_today()`
+and `selector.recent_attempts()` skip them. The file still contains every line.
+
+Identity is the `at` float rather than a line number: both are stable under
+append-only, but line numbers break on any rotation or restore, and a
+silently-wrong index would hide *real* orders rather than fake ones.
+
+`audit.write_manifest()` refuses to overwrite an existing manifest — that
+manifest is the only record of what was excluded and why.
+
+### Fixed going forward
+
+`LOG_DIR` honours `ALGOCORTEX_AUDIT_DIR`, and 20 suites call
+`tests/_isolation.py` before any project import. Verified: 348 tests across the
+three heaviest suites leave the journal byte-identical.
+
+**Running the isolation audit is not read-only.** It spawns every suite, and
+before the fix each of them wrote to the live journal.
+
+---
+
+## 4b. Account overwrite (earlier, same session)
+
+`tests/test_sample_wall.py` initially overwrote `data/paper_account.json`:
+balance 10,172.79 → 10,000.00, history 9 → 0. Cause: `persistence.state_path()`
 resolves `config.DATA_DIR` **at call time**, so `os.chdir` into a temp directory
-does nothing. Restored from `backup_prerestart_20261014_013418/paper_account.json`
-and verified against the running engine. The test now redirects `config.DATA_DIR`.
+does nothing. Restored from `backup_prerestart_20261014_013418/` and verified
+against the running engine.
 
 **Any test that constructs a broker must redirect `config.DATA_DIR`.** Chdir is
 not sufficient.
+
+---
+
+## 4c. Strategy version tagging
+
+The 9 trades in the ledger predate the gate changes and were opened by an
+earlier chain. They are tagged `legacy-untagged` and reported separately:
+
+```json
+"by_version": {
+  "current_version": "v1.1-gates",
+  "current": <n>, "older": {"legacy-untagged": 9}, "older_total": 9
+}
+```
+
+Headline metrics describe the **current** version only. Nothing is deleted.
+
+---
+
+## 4d. `test_execution.py` — 1 pre-existing failure
+
+```
+FAIL  every paper position key is present in the mt5 shape
+      missing: ['origin', 'profile']
+```
+
+**Asserts** that `MT5Backend.positions()` returns every key present in
+`PaperPosition.to_dict()`, because the dashboard reads one set of keys.
+
+**Fails because** `mt5_backend.py` emits neither key. `origin` was added to
+`to_dict()` before this session's wall work and `MT5Backend` was never updated —
+that half is genuinely pre-existing (verified against `857e01f~1`). **`profile`
+is mine**: I added it to `to_dict()` today without teaching the MT5 backend to
+emit it, so I extended a pre-existing failure by one key. Not fixed, as
+instructed.
 
 ---
 

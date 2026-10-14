@@ -38,6 +38,24 @@ import config
 STANDARD = "STANDARD"
 EXPERIMENT = "EXPERIMENT"
 
+# Which set of decision gates produced a trade.
+#
+# The sample is a count toward a claim about ONE strategy. The gate
+# chain has changed under it - safety/strategy split, state audit,
+# confidence bar, spread symmetry, daily-loss reconciliation - so the
+# 9 trades already in the ledger were opened by earlier gates and are
+# not evidence about the current ones. Averaging them together would
+# report a number that describes no strategy that has ever run.
+#
+# Bumped by hand when the gates change, exactly like a schema version.
+# Nothing is deleted: older trades stay in the ledger, counted under
+# the version that opened them.
+STRATEGY_VERSION = "v1.1-gates"
+
+
+def current_version():
+    return STRATEGY_VERSION
+
 
 def experiment_active():
     """
@@ -83,7 +101,7 @@ class PaperPosition:
     def __init__(self, ticket, canonical, direction, lots, entry,
                  stop_loss, take_profit, opened_at, spread, slippage,
                  pattern_names=None, signal_id=None, origin="bot",
-                 profile=None):
+                 profile=None, version=None):
         self.ticket = ticket
         self.canonical = canonical
         self.direction = direction      # BUY or SELL
@@ -125,6 +143,17 @@ class PaperPosition:
         # None is read as STANDARD: trades already in the ledger have
         # no tag, and an untagged bot trade is an ordinary one.
         self.profile = (profile or current_profile()).upper()
+
+        # Which gate chain opened it. Stamped at open for the same
+        # reason as the profile: a trade must be judged by the strategy
+        # that was running when it was taken, not by whatever runs when
+        # it is finally reported.
+        #
+        # Untagged positions are LEGACY, not current. Every position in
+        # the ledger predates this tag, and pretending they were opened
+        # by today's gates would credit the current strategy with 9
+        # trades it did not take.
+        self.version = version or STRATEGY_VERSION
 
         self.current = entry
         self.closed = False
@@ -361,6 +390,11 @@ class PaperPosition:
             # built. It would have worked for open positions and
             # silently failed for every closed one.
             "profile": self.profile,
+            # Carried here for the same reason as profile: _close()
+            # builds the closed record from to_dict(), and a tag that
+            # stopped existing at close would vanish from broker.closed
+            # - the only list the counter reads.
+            "version": self.version,
             # The link back to the signal that authorised this trade.
             #
             # PaperPosition stored signal_id from the start and
@@ -665,7 +699,7 @@ class PaperBroker:
     def open_position(self, canonical, direction, lots, mid_price,
                       stop_loss=None, take_profit=None,
                       pattern_names=None, signal_id=None, origin="bot",
-                      spread_pips=None, profile=None):
+                      spread_pips=None, profile=None, version=None):
         """
         Fill a position at the modelled spread plus slippage.
 
@@ -768,6 +802,7 @@ class PaperBroker:
             signal_id=signal_id,
             origin=origin,
             profile=profile or current_profile(),
+            version=version or STRATEGY_VERSION,
         )
 
         position.current = position.entry
