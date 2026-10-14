@@ -963,6 +963,31 @@ class Scanner:
                 "quality_maximum": signal.get("quality_maximum"),
                 "quality": signal.get("quality"),
                 "blocking_rule": signal.get("blocking_rule"),
+                # SAFETY or STRATEGY, so a refusal on the dashboard can
+                # be read for what it is. Without it, an opinion gate
+                # and a money protection print identically and are
+                # counted identically.
+                #
+                # READ-ONLY instrumentation: nothing here can change a
+                # decision, and gate_policy is imported for its table
+                # only. The authoritative value still travels on the
+                # signal itself, set by core/decision.py at the moment
+                # of refusal; this copies it onto the display row.
+                "gate_class": signal.get("gate_class"),
+                # The filter block, in full.
+                #
+                # This row carried `blocking_rule: SESSION_FILTER` and
+                # nothing else, so the dashboard named a gate that had
+                # no idea which of its own sub-rules had refused. The
+                # checks, the blocked_by list and the per-check
+                # reasons are what turn "the session filter blocked
+                # it" into "trading session refused: market closed".
+                "filters": signal.get("filters"),
+                # Both regime readings, separately named.
+                "analysis_regime": signal.get("analysis_regime"),
+                "regime_gate_regime": signal.get("regime_gate_regime"),
+                "confidence": signal.get("confidence"),
+                "scan_id": signal.get("scan_id"),
                 "regime": (signal.get("regime") or {}).get("regime"),
             }
 

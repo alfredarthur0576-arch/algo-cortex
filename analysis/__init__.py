@@ -44,6 +44,10 @@ def analyse_timeframe(candles, timeframe_name):
             "confluence": None,
             "support": None,
             "resistance": None,
+            # Explicitly None: the key is always present, so a reader
+            # never has to guess whether "missing" means "no data" or
+            # "this payload shape does not carry the field".
+            "close": None,
         }
 
     snapshot = indicator_snapshot(candles)
@@ -58,6 +62,19 @@ def analyse_timeframe(candles, timeframe_name):
         "signal": bias,
         "bias": bias,
         "score": score,
+        # The last VERIFIED candle close, read straight off the bar.
+        #
+        # This key was absent from the payload entirely, in both the
+        # no-data branch and the normal one. Downstream code reads it:
+        # core/regime_gate classifies from closes, and quality_checklist
+        # measures distance to a level against the current price. With
+        # it missing, regime_gate returned UNKNOWN on every pass and
+        # the checklist could never award its key-level line - which is
+        # why quality sat at 3 of 9 and never moved.
+        #
+        # Taken from `candles[-1]`, never synthesised. If the last bar
+        # carries no close, this is None and the reader sees None.
+        "close": candles[-1].get("close") if candles else None,
         "indicators": snapshot,
         "patterns": pattern_analysis["patterns"],
         "pattern_summary": {
