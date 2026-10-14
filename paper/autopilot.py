@@ -71,6 +71,60 @@ TRADING = "TRADING"
 ERROR = "ERROR"
 
 
+def _experiment_halt():
+    """
+    The experiment restart-safety halt, or None.
+
+    Read at the last gate before an open rather than once at startup,
+    so a disagreement raised mid-session also stops trading at once.
+
+    Imported lazily because `experiment` rewrites the working directory
+    at import; every other module here is happy with whatever the
+    current directory happens to be. If the import fails for any
+    reason the halt is None, which is the pre-existing behaviour -
+    the function is a guard, and a broken guard must not by itself
+    take the engine down.
+    """
+    try:
+        import experiment
+    except Exception:
+        return None
+    return experiment.halt_reason()
+
+
+def _experiment_profile():
+    """
+    The live experiment profile, or None when the shipped strategy runs.
+
+    Reported so the header can show which values are in force without
+    anybody having to remember whether the switch is on. `changed`
+    lists only the settings that differ from the shipped table, so an
+    empty list means "shipped, unambiguously".
+    """
+    try:
+        import experiment
+        import config
+        from core import decision as dec
+    except Exception:
+        return None
+
+    live = {
+        "ENTRY_LOCATION_ATR": config.ENTRY_LOCATION_ATR,
+        "QUALITY_FLOOR": dec.QUALITY_FLOOR,
+        "CONFIDENCE_BAR": dec.CONFIDENCE_BAR,
+    }
+    changed = {
+        key: {"shipped": experiment.SHIPPED[key], "active": value}
+        for key, value in live.items()
+        if experiment.SHIPPED.get(key) != value
+    }
+    return {
+        "active": bool(changed),
+        "applied_by": "environment",
+        "changed": changed,
+    }
+
+
 class Autopilot:
     """The switch, and what the bot has been doing under it."""
 
@@ -175,6 +229,19 @@ class Autopilot:
                 "The bot is disarmed. Arm it from Bot Control first."
             )
 
+        # Experiment restart safety. Checked HERE, at the last gate
+        # before an open, rather than once at startup - so a halt
+        # raised mid-session also stops trading immediately.
+        #
+        # The halt exists because the profile is applied by an
+        # environment variable that lives only in one shell. If the
+        # disk record and the flag disagree, this process does not
+        # know which strategy it is running, and every trade it opened
+        # would be unattributable. Refusing is the only safe answer.
+        halt = _experiment_halt()
+        if halt:
+            return False, halt
+
         return True, None
 
     # -------------------------------------------------------
@@ -270,6 +337,11 @@ class Autopilot:
             "floating": broker.floating_profit(),
             "persistence": persistence.status(broker),
             "decisions": self.last_decisions,
+            # Experiment restart safety, surfaced in the heartbeat so a
+            # disagreement is visible without reading the log. `halt`
+            # is non-empty exactly when this process must not trade.
+            "experiment_halt": _experiment_halt(),
+            "experiment_profile": _experiment_profile(),
             "note": (
                 "Paper trading only. Orders go to the simulated account "
                 "and never to a broker."

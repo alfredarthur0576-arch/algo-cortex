@@ -17,21 +17,38 @@ not a hope.
 
 WHAT IS RELAXED, AND WHY
 ------------------------
-Measured on 7,027 real candidates (reports/GATE_AUDIT.txt):
+Exactly one setting, and it is a LOOSENING:
 
-    SESSION_FILTER     2,555  SAFETY   36.4%   NOT RELAXED - safety
-    ENTRY_LOCATION     1,784  STRATEGY  25.4%   relaxed
-    NO_BIAS            1,197  STRATEGY  17.0%   NOT RELAXED - no direction
-                                                        is not a setup
-    QUALITY_CHECKLIST    535  STRATEGY   7.6%   relaxed
-    INTO_TREND           436  STRATEGY   6.2%   NOT RELAXED - measured
-                                                        harmful at
-                                                        +11.12 vs -14.08
-    CONFLICT             206  STRATEGY   2.9%   NOT RELAXED
-    REGIME_GATE          139  STRATEGY   2.0%   NOT RELAXED
+    CONFIDENCE_BAR   55.0 -> 45.0   STRATEGY
 
-Only two gates are touched, and only in the two directions that have
-no measured evidence against them.
+An earlier version of this profile carried three changes. Two of them
+pulled in opposite directions and one of those was not a relaxation at
+all - `ENTRY_LOCATION_ATR` 0.35 -> 0.60 WIDENS the band inside which
+entries are refused, so it refuses MORE (fold 1: 37 trades -> 17,
+fold 2: 32 -> 13, fold 3: 19 -> 7). Roughly 60% fewer trades. That
+change and `QUALITY_FLOOR` have been reverted to the shipped values.
+
+`CONFIDENCE_BAR` is the one remaining lever because it is continuous
+rather than a cliff, and it responds to how much independent evidence
+agrees - structure, key level, confirmation candle, D1/H4 alignment,
+reward-to-risk, session overlap, news. The question it actually asks:
+does a lower bar let genuinely-evidenced setups through, or does it
+admit noise?
+
+RESTART SAFETY
+--------------
+Two independent switches must AGREE before anything trades:
+
+    disk record  data/experiment_originals.json, field __intent__
+    env flag     ALGOCORTEX_EXPERIMENT
+
+The env flag alone was not enough. It lives only in the shell that set
+it, so it dies with that shell, and nothing on disk recorded the
+operator's intent. A restart without the flag silently reverted to the
+shipped strategy while the operator believed the experiment was
+running. That is now a DISAGREEMENT, and a disagreement is a halt:
+paper.autopilot.may_open() refuses and names the remedy. The halt is
+reported in the heartbeat as `experiment_halt`.
 
 WHAT IS NEVER TOUCHED
 ---------------------
@@ -173,17 +190,21 @@ def status():
 def on():
     saved = _load()
     if saved:
-        print("Experiment already applied. Run `off` first.")
+        print("Experiment already recorded as active. Run `off` first.")
         return saved
 
     state = original_state()
+    # The durable half of the switch. Written BEFORE the values are
+    # applied, so a crash between here and the apply still leaves a
+    # record that says "active" - which the next start will refuse,
+    # rather than silently trading the shipped strategy under the
+    # belief that the experiment is running.
+    state["__intent__"] = "active"
+    state["__applied_by__"] = "cli"
+    state["__applied_at__"] = datetime.datetime.utcnow().isoformat() + "Z"
 
     for key, value in RELAXATIONS.items():
-        if key in ("QUALITY_FLOOR", "CONFIDENCE_BAR"):
-            from core import decision as dec
-            state["__new__" + key] = value
-        else:
-            state["__new__" + key] = value
+        state["__new__" + key] = value
 
     _save(state)
 
@@ -199,10 +220,14 @@ def on():
     print("EXPERIMENT APPLIED  %s" % datetime.datetime.now().isoformat())
     print("=" * 68)
     for key, value in sorted(RELAXATIONS.items()):
-        print("  %-24s %-10s -> %s" % (key, state[key], value))
+        print("  %-24s %-10s -> %s" % (key, SHIPPED[key], value))
     print()
     print("Originals recorded in %s" % RECORD)
     print("RESTORE with:  python experiment.py off")
+    print()
+    print("NOTE: a process started WITHOUT %s=1 will now HALT on" % ENV_FLAG)
+    print("      startup, because disk and flag disagree. That is")
+    print("      deliberate. Restart the engine with the variable set.")
     print()
     print("UNTOUCHED: stop-loss, sizing, %s%% daily loss, spread"
           % config.MAX_DAILY_LOSS_PERCENT)
@@ -211,6 +236,13 @@ def on():
 
 
 def off():
+    """
+    Restore the shipped strategy and clear the record.
+
+    Restores from the SHIPPED table and then CHECKS, because a silent
+    partial restore is the one outcome that cannot be noticed later.
+    Raises if anything did not come back exactly.
+    """
     state = _load()
     if not state:
         print("No experiment is applied. Nothing to restore.")
@@ -218,21 +250,46 @@ def off():
 
     from core import decision as dec
 
-    for key, original in state.items():
-        if key.startswith("__new__"):
-            continue
+    # Restore every RELAXATION from SHIPPED, not from the record. The
+    # record could have been written by a second `on`, which would put
+    # experimental values in the "originals" slot and make `off`
+    # re-apply the experiment it was asked to undo.
+    for key in RELAXATIONS:
+        original = SHIPPED[key]
         if key in ("QUALITY_FLOOR", "CONFIDENCE_BAR"):
             setattr(dec, key, original)
         elif hasattr(config, key):
             setattr(config, key, original)
 
     _clear()
+
+    # Verify against SHIPPED rather than trusting the writes above.
+    from core import decision as dec
+    live = {
+        "ENTRY_LOCATION_ATR": config.ENTRY_LOCATION_ATR,
+        "QUALITY_FLOOR": dec.QUALITY_FLOOR,
+        "CONFIDENCE_BAR": dec.CONFIDENCE_BAR,
+    }
+    wrong = {k: (live.get(k), v) for k, v in SHIPPED.items()
+             if live.get(k) != v}
+    if wrong:
+        raise RuntimeError(
+            "RESTORE FAILED - the shipped strategy was not recovered: %s. "
+            "This process is NOT the shipped strategy; do not trade."
+            % wrong
+        )
+
     print("RESTORED to the shipped strategy:")
-    for key, original in sorted(state.items()):
-        if not key.startswith("__new__"):
-            print("  %-24s %s" % (key, original))
+    for key, value in sorted(SHIPPED.items()):
+        print("  %-24s %-10s (verified)" % (key, value))
+    print()
+    print("Protected values unchanged:")
+    for key in PROTECTED:
+        print("  %-24s %s" % (key, getattr(config, key, "(absent)")))
     print()
     print("Record removed: %s" % RECORD)
+    print("NOTE: a RUNNING engine keeps its in-memory profile until it is")
+    print("      restarted. Restart it to take effect.")
     return state
 
 
@@ -260,34 +317,100 @@ def _clear():
 
 ENV_FLAG = "ALGOCORTEX_EXPERIMENT"
 
+# Set by startup_reconcile() when the disk record and the environment
+# flag disagree. Read by paper.autopilot.may_open(). A non-empty value
+# means: DO NOT TRADE, whatever the strategy says.
+#
+# The failure this prevents. The env flag lives only in the shell that
+# set it, so it dies with that shell. Nothing on disk recorded that the
+# profile SHOULD be active, so a restart without the flag silently
+# reverted to the shipped strategy and collected untagged data while
+# the operator believed the experiment was running. Nothing detected it.
+# A restart with the flag and no record had the mirror problem. Both are
+# now a disagreement, and a disagreement is a halt, not a guess.
+TRADING_HALT = None
 
-def apply_from_env():
+
+def flag_active():
+    """Is the environment asking for the experiment?"""
+    return os.environ.get(ENV_FLAG, "").strip() in ("1", "true", "on", "yes")
+
+
+def intent_active():
     """
-    Apply the experiment when the environment asks for it, at IMPORT.
+    Does the DISK record say the experiment should be active?
 
-    The problem this solves: `on()` sets the values in the process that
-    runs it. A separately started `run.py` imports config.py from disk
-    and gets the SHIPPED values - so the profile silently did not
-    survive the restart that was supposed to activate it.
-
-    An environment variable is the one channel that crosses the process
-    boundary, so the profile is re-applied by whichever process is
-    started with it. Nothing is written to config.py, and the flag
-    defaults to absent.
-
-    Returns True when it applied something.
+    This is the durable half. It survives a crash, a reboot and a
+    restart, which the environment flag does not.
     """
-    if os.environ.get(ENV_FLAG, "").strip() not in ("1", "true", "on", "yes"):
-        return False
+    saved = _load()
+    return bool(saved and saved.get("__intent__") == "active")
 
-    # Deliberately NOT gated on the saved record. The record holds the
-    # ORIGINALS for restore; it is not a claim that the experiment is
-    # active. An earlier version skipped application whenever the file
-    # existed, so a record left by a previous `on` silently prevented
-    # the very restart it was meant to enable.
+
+def halt_reason():
+    """Why trading is halted, or None."""
+    return TRADING_HALT
+
+
+def startup_reconcile():
+    """
+    Decide what this process is allowed to be, at import.
+
+    Three inputs, two of which must agree:
+        disk record   - durable operator intent
+        env flag      - what this process was actually started with
+        RELAXATIONS   - what the profile contains
+
+    Agree and active  -> apply the profile, record the intent.
+    Agree and inactive-> shipped strategy, nothing written.
+    Disagree          -> HALT. Trade nothing.
+
+    Called at import so it runs before any decision is made.
+    Returns "applied", "shipped" or "halted".
+    """
+    global TRADING_HALT
+
+    want = intent_active()
+    have = flag_active()
+
+    if want != have:
+        if want:
+            remedy = (
+                "The experiment is meant to be ACTIVE but this process was "
+                "started without %s=1. Restart it with that variable set, "
+                "or run `python experiment.py off` to abandon the "
+                "experiment." % ENV_FLAG
+            )
+        else:
+            remedy = (
+                "This process was started with %s=1 but nothing on disk "
+                "says the experiment should be active. Run `python "
+                "experiment.py on` to record the intent, or restart "
+                "without the variable." % ENV_FLAG
+            )
+        TRADING_HALT = (
+            "EXPERIMENT STATE DISAGREEMENT - TRADING HALTED. "
+            "Disk record: %s (%s). This process: %s %s. Refusing to "
+            "trade, because a trade opened now could not be reliably "
+            "attributed to a profile and would corrupt the sample. %s"
+            % (
+                RECORD,
+                "ACTIVE" if want else "OFF/absent",
+                "has" if have else "does NOT have",
+                ENV_FLAG,
+                remedy,
+            )
+        )
+        return "halted"
+
+    if not have:
+        TRADING_HALT = None
+        return "shipped"
 
     state = _load() or original_state()
+    state["__intent__"] = "active"
     state["__applied_by__"] = "environment"
+    state["__applied_at__"] = datetime.datetime.utcnow().isoformat() + "Z"
 
     from core import decision as dec
 
@@ -298,12 +421,13 @@ def apply_from_env():
             setattr(config, key, value)
 
     _save(state)
-    return True
+    TRADING_HALT = None
+    return "applied"
 
 
-# Applied at import so a fresh engine picks it up before any decision
-# is made. Harmless when the flag is absent, which is the default.
-apply_from_env()
+# Run at import so a fresh engine picks it up before any decision is
+# made. Harmless when everything agrees on "shipped", which is default.
+startup_reconcile()
 
 
 if __name__ == "__main__":
