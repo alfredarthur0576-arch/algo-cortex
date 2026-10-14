@@ -399,6 +399,41 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
 
     verdict["regime"] = verdict["regime_gate_regime"]
 
+    # ---- Confidence, computed up front --------------------------
+    #
+    # It used to be computed at gate 10, so every refusal that
+    # happened earlier - trading session, entry location - carried no
+    # confidence at all. The dashboard showed a rule and nothing else,
+    # and the natural question was whether the bot had one and was not
+    # saying, or did not.
+    #
+    # It has one. The assessment reads the checklist, structure, ATR
+    # and reward-to-risk; all but reward-to-risk are available before
+    # the plan exists, so this early figure simply scores the
+    # reward_risk factor as absent. It is NOT the same number gate 10
+    # computes - gate 10 re-assesses with the real reward-to-risk once
+    # the plan is known, and that figure overwrites this one.
+    #
+    # DECISION: yes, confidence belongs on early refusals. It is
+    # measured from real inputs and is recomputed, never invented.
+    verdict["confidence"] = None
+    verdict["confidence_is_final"] = False
+    try:
+        # `mid` is only bound later in the function (line 648), and
+        # asking for it here raised NameError, which the except below
+        # swallowed - so confidence was silently None on every early
+        # refusal, which is the very thing this was meant to fix.
+        _early_mid = (
+            quote.get("mid") or quote.get("bid")
+            or (analysis.get("quote") or {}).get("close")
+        )
+        verdict["confidence"] = confidence_module.assess(
+            analysis, verdict.get("direction"),
+            quality=None, reward_risk=None, mid=_early_mid,
+        )
+    except Exception:
+        verdict["confidence"] = None
+
     def refuse(rule, message):
         # SAFETY or STRATEGY, recorded on the verdict itself.
         #
@@ -829,7 +864,10 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
         reward_risk=plan.get("risk_reward"),
         mid=mid,
     )
+    # Re-assessed with the real reward-to-risk now the plan exists.
+    # This supersedes the early figure computed before the plan.
     verdict["confidence"] = confidence
+    verdict["confidence_is_final"] = True
 
     below_floor = quality_score < QUALITY_FLOOR
     below_bar = confidence["score"] < CONFIDENCE_BAR

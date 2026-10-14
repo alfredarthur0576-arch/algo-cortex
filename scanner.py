@@ -987,6 +987,12 @@ class Scanner:
                 "analysis_regime": signal.get("analysis_regime"),
                 "regime_gate_regime": signal.get("regime_gate_regime"),
                 "confidence": signal.get("confidence"),
+                # True once the assessment has seen the real
+                # reward-to-risk. False means it was taken before the
+                # plan existed, so the reward_risk factor scored
+                # absent - which is a smaller number, not a guess.
+                "confidence_is_final": signal.get(
+                    "confidence_is_final"),
                 "scan_id": signal.get("scan_id"),
                 "regime": (signal.get("regime") or {}).get("regime"),
             }
