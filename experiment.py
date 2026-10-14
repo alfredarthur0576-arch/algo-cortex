@@ -74,14 +74,42 @@ import config
 RECORD = os.path.join("data", "experiment_originals.json")
 
 # name -> experimental value. Only STRATEGY inputs appear here.
+#
+# NARROWED TO ONE VARIABLE.
+#
+# The first profile carried three changes, two of which pulled in
+# opposite directions. `ENTRY_LOCATION_ATR` 0.35 -> 0.60 was
+# described in this file's header as "the gate most worth collecting
+# data on", which read as a relaxation. It is the opposite. The
+# tolerance is the band INSIDE WHICH entries are refused, so widening
+# it captures MORE bars and refuses MORE:
+#
+#     fold 1   0.35 -> 37 trades    0.60 -> 17
+#     fold 2   0.35 -> 32 trades    0.60 -> 13
+#     fold 3   0.35 -> 19 trades    0.60 ->  7
+#
+# Roughly 60% FEWER trades. The framing was wrong and it nearly ran
+# for a full session collecting less data than the baseline.
+#
+# ENTRY_LOCATION_ATR and QUALITY_FLOOR are therefore reverted to the
+# shipped values. ONE variable is tested: the confidence bar.
 RELAXATIONS = {
-    # 25.4% of candidates. Shadow ledger measured AT_RESISTANCE at
-    # -0.259R on the final test, so this is the gate most worth
-    # collecting data on - NOT because it is proven too strict.
-    "ENTRY_LOCATION_ATR": 0.60,
-    # 7.6% of candidates, and the gate the dashboard quotes most.
-    "QUALITY_FLOOR": 3,
+    # Continuous, not a cliff. It responds to how much independent
+    # evidence agrees - structure, key level, confirmation, higher
+    # timeframes, session, volatility, reward-to-risk - which is the
+    # question the experiment is actually asking: does a lower bar let
+    # genuinely-evidenced setups through, or does it admit noise?
+    #
+    # ATR and the floor stay at their shipped values. Only this moves.
     "CONFIDENCE_BAR": 45.0,
+}
+
+# Shipped values, restored by `off()`. Listed so the restore can be
+# checked against them rather than against whatever is in memory.
+SHIPPED = {
+    "ENTRY_LOCATION_ATR": 0.35,
+    "QUALITY_FLOOR": 4,
+    "CONFIDENCE_BAR": 55.0,
 }
 
 # Asserted unchanged by the tests. Listed so a future edit that
@@ -95,13 +123,17 @@ PROTECTED = (
 
 
 def original_state():
-    out = {}
-    for key in RELAXATIONS:
-        if key in ("QUALITY_FLOOR", "CONFIDENCE_BAR"):
-            from core import decision as dec
-            out[key] = getattr(dec, key)
-        else:
-            out[key] = getattr(config, key, None)
+    """
+    What to restore to.
+
+    Reads the SHIPPED table, not whatever is in memory right now.
+    Reading memory meant that applying the profile twice recorded the
+    experiment values as "originals", and `off()` would then restore
+    the experiment instead of undoing it.
+    """
+    from core import decision as dec
+
+    out = dict(SHIPPED)
     for key in PROTECTED:
         out[key] = getattr(config, key, None)
     return out
