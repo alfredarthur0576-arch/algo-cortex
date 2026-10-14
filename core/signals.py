@@ -305,6 +305,14 @@ def build_signal_plan(analysis, decision_threshold=None,
     result["analysis_regime"] = _verdict.get("analysis_regime")
     result["regime_gate_regime"] = _verdict.get("regime_gate_regime")
     result["gate_class"] = _verdict.get("gate_class")
+    # Read-only experiment verification. This wrapper copies fields
+    # off the verdict one by one, so a new verdict field does NOT
+    # appear here by being calculated - which is why the first attempt
+    # added these to decision.py and scanner.py and every field came
+    # back empty.
+    for _field in ("experiment_active", "entry_location_atr",
+                   "quality_floor", "confidence_bar"):
+        result[_field] = _verdict.get(_field)
     result["scan_id"] = _verdict.get("scan_id")
     result["regime_check"] = _verdict.get("regime_check")
     result["quality"] = _verdict.get("quality")
