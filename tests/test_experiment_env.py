@@ -114,11 +114,13 @@ def test_a_fresh_process_with_the_flag_gets_the_experiment_values():
     check("env: CONFIDENCE_BAR is 45.0", data["bar"] == 45.0, str(data["bar"]))
     # The profile is ONE variable. If a future edit ever re-adds the ATR
     # or the floor, this fails - which is the point of stating it here
-    # rather than only asserting what did change.
+    # rather than only asserting what did change. Compared against the
+    # SHIPPED values, which is the baseline that matters.
+    differing = [k for k, shipped in (("atr", 0.35), ("floor", 4),
+                                      ("bar", 55.0))
+                 if data[k] != shipped]
     check("env: exactly one setting differs from shipped",
-          sum(1 for k, v in (("atr", 0.35), ("floor", 4),
-                             ("bar", 45.0))
-              if data[k] != v) == 1)
+          differing == ["bar"], "differing=%s" % differing)
 
 
 @test
