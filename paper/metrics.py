@@ -146,6 +146,69 @@ def records(closed, canonical=None):
     return rows
 
 
+SAMPLE_PROFILE = "STANDARD"
+SAMPLE_ORIGIN = "bot"
+
+
+def in_sample(position):
+    """
+    Does this trade belong to the Version 1 50-trade sample?
+
+    Two conditions, both required:
+
+        profile == STANDARD   opened under the shipped strategy
+        origin  == bot        opened by the autopilot
+
+    An EXPERIMENT trade was opened under a deliberately lowered
+    confidence bar. Mixing it into the sample would answer a different
+    question than the one the sample exists to answer, and would do it
+    invisibly - the trades are in the same ledger, on the same
+    account, and nothing else distinguishes them.
+
+    A MANUAL trade is a human's decision. It shares the account
+    deliberately, but it is not evidence about the strategy.
+
+    An UNTAGGED trade counts. Every position predating the profile tag
+    is STANDARD - that is what it was - and excluding them would
+    silently discard real history to satisfy a filter added later.
+    """
+    profile = (_get(position, "profile", None) or SAMPLE_PROFILE)
+    origin = (_get(position, "origin", None) or SAMPLE_ORIGIN)
+    return (str(profile).upper() == SAMPLE_PROFILE
+            and str(origin).lower() == SAMPLE_ORIGIN)
+
+
+def sample(closed):
+    """Only the trades that count towards the 50-trade counter."""
+    return [p for p in (closed or []) if in_sample(p)]
+
+
+def excluded(closed):
+    """The trades kept out of the sample, with the reason for each.
+
+    Returned rather than discarded so an exclusion is always visible.
+    A filter that silently drops trades cannot be audited, and an
+    unauditable filter is how a sample gets quietly redefined.
+    """
+    out = []
+    for position in (closed or []):
+        if in_sample(position):
+            continue
+        profile = _get(position, "profile", None) or SAMPLE_PROFILE
+        origin = _get(position, "origin", None) or SAMPLE_ORIGIN
+        reason = ("opened under the EXPERIMENT profile"
+                  if str(profile).upper() != SAMPLE_PROFILE
+                  else "opened manually, not by the bot")
+        out.append({
+            "ticket": _get(position, "ticket"),
+            "canonical": _get(position, "canonical"),
+            "profile": profile,
+            "origin": origin,
+            "reason": reason,
+        })
+    return out
+
+
 def metrics(closed, canonical=None):
     """
     Every headline figure, all from `records`, all labelled with unit.

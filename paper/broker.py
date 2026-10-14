@@ -32,6 +32,48 @@ import config
 
 
 # ============================================================
+# PROFILE TAGGING
+# ============================================================
+
+STANDARD = "STANDARD"
+EXPERIMENT = "EXPERIMENT"
+
+
+def experiment_active():
+    """
+    Is the experimental profile actually in force right now?
+
+    Asked of `experiment`, which owns the answer, rather than reading
+    the flag directly here. Two reasons:
+
+      * the flag alone was not sufficient - a process can carry the
+        flag while the disk record says otherwise, and in that case
+        startup_reconcile() HALTS the engine. A halted engine must not
+        stamp "EXPERIMENT" on trades, because the halt means it was
+        not permitted to trade at all.
+      * defaulting to False when the import fails keeps tagging a
+        passive property of the position, not a new failure mode for
+        the engine.
+    """
+    try:
+        import experiment
+    except Exception:
+        return False
+    try:
+        if experiment.halt_reason():
+            return False
+    except Exception:
+        return False
+    return bool(getattr(experiment, "STARTUP_OUTCOME", None) == "applied"
+                or experiment.intent_active())
+
+
+def current_profile():
+    """The profile tag for a position opened right now."""
+    return EXPERIMENT if experiment_active() else STANDARD
+
+
+# ============================================================
 # POSITION
 # ============================================================
 
@@ -40,7 +82,8 @@ class PaperPosition:
 
     def __init__(self, ticket, canonical, direction, lots, entry,
                  stop_loss, take_profit, opened_at, spread, slippage,
-                 pattern_names=None, signal_id=None, origin="bot"):
+                 pattern_names=None, signal_id=None, origin="bot",
+                 profile=None):
         self.ticket = ticket
         self.canonical = canonical
         self.direction = direction      # BUY or SELL
@@ -67,6 +110,21 @@ class PaperPosition:
         # outcomes table as the autopilot's, and the 50-trade sample
         # stops being able to answer the question it was collected for.
         self.origin = origin or "bot"
+
+        # "STANDARD" or "EXPERIMENT", stamped at OPEN and never
+        # changed afterwards.
+        #
+        # Decided at the moment of entry rather than read at report
+        # time, because the report happens later and possibly after a
+        # restart. A trade opened under the experimental profile and
+        # closed after `experiment.py off` would otherwise be silently
+        # relabelled as standard and counted towards the 50-trade
+        # sample, which is exactly the contamination the tag exists to
+        # prevent.
+        #
+        # None is read as STANDARD: trades already in the ledger have
+        # no tag, and an untagged bot trade is an ordinary one.
+        self.profile = (profile or current_profile()).upper()
 
         self.current = entry
         self.closed = False
@@ -293,6 +351,16 @@ class PaperPosition:
             # it matters - when a human is deciding whether to add to a
             # trade, and needs to know the bot already has one on.
             "origin": self.origin,
+            # Which strategy profile opened it: STANDARD or EXPERIMENT.
+            #
+            # Carried here, not only on the object, because _close()
+            # builds the closed-trade record from to_dict(). A tag that
+            # lived only on PaperPosition would stop existing at the
+            # moment the trade closed - which is exactly when
+            # broker.closed, the list the 50-trade counter reads, is
+            # built. It would have worked for open positions and
+            # silently failed for every closed one.
+            "profile": self.profile,
             # The link back to the signal that authorised this trade.
             #
             # PaperPosition stored signal_id from the start and
@@ -597,7 +665,7 @@ class PaperBroker:
     def open_position(self, canonical, direction, lots, mid_price,
                       stop_loss=None, take_profit=None,
                       pattern_names=None, signal_id=None, origin="bot",
-                      spread_pips=None):
+                      spread_pips=None, profile=None):
         """
         Fill a position at the modelled spread plus slippage.
 
@@ -699,6 +767,7 @@ class PaperBroker:
             pattern_names=pattern_names,
             signal_id=signal_id,
             origin=origin,
+            profile=profile or current_profile(),
         )
 
         position.current = position.entry

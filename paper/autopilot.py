@@ -70,6 +70,38 @@ WAITING = "WAITING"
 TRADING = "TRADING"
 ERROR = "ERROR"
 
+# The sample the strategy is being judged on. Reported so "how far
+# along are we" needs no external tally.
+SAMPLE_TARGET = 50
+
+
+def _sample_status(broker):
+    """
+    The Version 1 sample: what counts, and what is held out of it.
+
+    Counts only profile=STANDARD and origin=bot, which is what the
+    50-trade counter, win rate, profit factor and expectancy are
+    supposed to describe. Everything else is listed with its reason
+    rather than dropped, because a filter whose effects cannot be
+    seen is a filter nobody can audit.
+    """
+    try:
+        from paper import metrics
+        closed = list(getattr(broker, "closed", []) or [])
+        kept = metrics.sample(closed)
+        dropped = metrics.excluded(closed)
+    except Exception as error:
+        return {"error": "%s: %s" % (type(error).__name__, error)}
+
+    summary = metrics.metrics(kept)
+    return {
+        "counted": len(kept),
+        "target": SAMPLE_TARGET,
+        "held_out": len(dropped),
+        "held_out_trades": dropped,
+        "metrics": summary,
+    }
+
 
 def _experiment_halt():
     """
@@ -342,6 +374,11 @@ class Autopilot:
             # is non-empty exactly when this process must not trade.
             "experiment_halt": _experiment_halt(),
             "experiment_profile": _experiment_profile(),
+            # The 50-trade counter, and what it is deliberately not
+            # counting. Reported together rather than as two panels so
+            # the exclusions can never be further from the number than
+            # the number is from the eye.
+            "sample": _sample_status(broker),
             "note": (
                 "Paper trading only. Orders go to the simulated account "
                 "and never to a broker."

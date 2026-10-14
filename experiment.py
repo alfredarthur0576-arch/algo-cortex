@@ -330,6 +330,12 @@ ENV_FLAG = "ALGOCORTEX_EXPERIMENT"
 # now a disagreement, and a disagreement is a halt, not a guess.
 TRADING_HALT = None
 
+# What startup_reconcile() concluded: "applied", "shipped" or
+# "halted". Read by paper.broker to decide the profile tag on a new
+# position, so a halted engine cannot stamp EXPERIMENT on a trade it
+# was not even permitted to open.
+STARTUP_OUTCOME = None
+
 
 def flag_active():
     """Is the environment asking for the experiment?"""
@@ -368,7 +374,7 @@ def startup_reconcile():
     Called at import so it runs before any decision is made.
     Returns "applied", "shipped" or "halted".
     """
-    global TRADING_HALT
+    global TRADING_HALT, STARTUP_OUTCOME
 
     want = intent_active()
     have = flag_active()
@@ -401,10 +407,12 @@ def startup_reconcile():
                 remedy,
             )
         )
+        STARTUP_OUTCOME = "halted"
         return "halted"
 
     if not have:
         TRADING_HALT = None
+        STARTUP_OUTCOME = "shipped"
         return "shipped"
 
     state = _load() or original_state()
@@ -422,6 +430,7 @@ def startup_reconcile():
 
     _save(state)
     TRADING_HALT = None
+    STARTUP_OUTCOME = "applied"
     return "applied"
 
 
