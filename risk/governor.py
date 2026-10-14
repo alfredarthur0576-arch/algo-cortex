@@ -474,13 +474,23 @@ class Governor:
     def check_position_count(self, open_positions):
         count = len(open_positions or [])
 
-        if count >= config.MAX_OPEN_POSITIONS:
+        # The explorer raises this to 8. Read, never modified: the
+        # shipped MAX_OPEN_POSITIONS stays 6 for everything else.
+        limit = config.MAX_OPEN_POSITIONS
+        try:
+            import explorer
+            if explorer.active():
+                limit = explorer.cap_for("max_open_positions") or limit
+        except Exception:
+            pass
+
+        if count >= limit:
             return False, (
                 f"Already holding {count} positions. The limit is "
-                f"{config.MAX_OPEN_POSITIONS}."
+                f"{limit}."
             )
 
-        return True, f"Holding {count} of {config.MAX_OPEN_POSITIONS}."
+        return True, f"Holding {count} of {limit}."
 
     def check_daily_trade_count(self):
         taken = self.state.get("trades_taken", 0)

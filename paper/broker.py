@@ -37,6 +37,19 @@ import config
 
 STANDARD = "STANDARD"
 EXPERIMENT = "EXPERIMENT"
+EXPLORER = "EXPLORER"
+
+
+def explorer_active():
+    """Is the explorer profile in force right now?"""
+    try:
+        import explorer
+    except Exception:
+        return False
+    try:
+        return bool(explorer.active())
+    except Exception:
+        return False
 
 # Which set of decision gates produced a trade.
 #
@@ -91,6 +104,20 @@ def current_profile():
     return EXPERIMENT if experiment_active() else STANDARD
 
 
+def current_profile_or_explorer():
+    """
+    The profile tag for a position opened right now.
+
+    The explorer takes precedence over the experiment, and cannot in
+    fact be active alongside it - explorer.startup_reconcile() halts the
+    process when both records claim to be active. The order here is
+    belt and braces, not policy.
+    """
+    if explorer_active():
+        return EXPLORER
+    return current_profile()
+
+
 # ============================================================
 # POSITION
 # ============================================================
@@ -101,7 +128,9 @@ class PaperPosition:
     def __init__(self, ticket, canonical, direction, lots, entry,
                  stop_loss, take_profit, opened_at, spread, slippage,
                  pattern_names=None, signal_id=None, origin="bot",
-                 profile=None, version=None):
+                 profile=None, version=None,
+                 session=None, open_at_entry=None,
+                 would_have_blocked=None):
         self.ticket = ticket
         self.canonical = canonical
         self.direction = direction      # BUY or SELL
@@ -154,6 +183,13 @@ class PaperPosition:
         # by today's gates would credit the current strategy with 9
         # trades it did not take.
         self.version = version or STRATEGY_VERSION
+
+        # Explorer attribution, captured at open. None for every
+        # non-explorer trade, which is what keeps them out of the
+        # explorer report without filtering for them.
+        self.session = session
+        self.open_at_entry = open_at_entry
+        self.would_have_blocked = list(would_have_blocked or [])
 
         self.current = entry
         self.closed = False
@@ -390,6 +426,14 @@ class PaperPosition:
             # built. It would have worked for open positions and
             # silently failed for every closed one.
             "profile": self.profile,
+            # Explorer attribution. Recorded only on explorer trades,
+            # and it is the reason those trades can be interpreted:
+            # which gates would have refused them, in which session,
+            # and how many positions were already open when they went
+            # in. Without this an explorer trade is just a trade.
+            "session": self.session,
+            "open_at_entry": self.open_at_entry,
+            "would_have_blocked": self.would_have_blocked,
             # Carried here for the same reason as profile: _close()
             # builds the closed record from to_dict(), and a tag that
             # stopped existing at close would vanish from broker.closed
@@ -699,7 +743,9 @@ class PaperBroker:
     def open_position(self, canonical, direction, lots, mid_price,
                       stop_loss=None, take_profit=None,
                       pattern_names=None, signal_id=None, origin="bot",
-                      spread_pips=None, profile=None, version=None):
+                      spread_pips=None, profile=None, version=None,
+                      session=None, open_at_entry=None,
+                      would_have_blocked=None):
         """
         Fill a position at the modelled spread plus slippage.
 
@@ -801,8 +847,12 @@ class PaperBroker:
             pattern_names=pattern_names,
             signal_id=signal_id,
             origin=origin,
-            profile=profile or current_profile(),
+            profile=profile or current_profile_or_explorer(),
             version=version or STRATEGY_VERSION,
+            session=session,
+            open_at_entry=(len(self.positions) if open_at_entry is None
+                           else open_at_entry),
+            would_have_blocked=would_have_blocked,
         )
 
         position.current = position.entry

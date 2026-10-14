@@ -39,6 +39,15 @@ try:
 except Exception:
     pass
 
+# The explorer profile, same arrangement: imported for its import-time
+# reconciliation, so a fresh engine agrees with the disk record before
+# it decides anything. Also where the "two profiles are active" halt is
+# raised.
+try:
+    import explorer  # noqa: F401
+except Exception:
+    pass
+
 from core import guard
 from core import session as session_filters
 from paper.broker import get_broker

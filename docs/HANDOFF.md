@@ -5,7 +5,88 @@ Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disa
 
 ---
 
-## 0. CURRENTLY ASLEEP (2026-10-14 02:44 UTC)
+## 0b. EXPLORER PROFILE — ACTIVE (2026-10-14 08:52 UTC)
+
+The CONFIDENCE_BAR experiment is **off**. `python experiment.py off` restored
+0.35 / 4 / 55.0 and verified them, then cleared `data/experiment_originals.json`.
+Only one profile may run at a time, and `explorer.startup_reconcile()` halts if
+both records claim to be active.
+
+**Verified from the engine API:**
+
+```
+explorer.active                = True        halt = none
+same_direction_max_open        = 4    (shipped 2 — config.py untouched)
+max_open_positions             = 8    (shipped 6 — config.py untouched)
+open_risk_cap_percent          = 2.0
+risk_per_trade=0.5  daily_loss=3.0  min_reward_risk=1.5   UNCHANGED
+mt5_enabled=False  allow_live_account=False             UNCHANGED
+can_reach_broker=False
+Version 1 sample = 9/50 counted, 2 held out — UNCHANGED
+```
+
+**Relaxed (still computed and recorded on every pass):**
+`SESSION_TIME`, `QUALITY_CHECKLIST`, `REGIME_GATE`, `INTO_TREND`,
+`ENTRY_LOCATION`, `CONFIDENCE_BAR`
+
+**Kept:** market-open and time-to-close, quote freshness, provenance, spread
+trust, stop loss, take profit, sizing, daily loss, drawdown, integrity,
+broker routing.
+
+### Two of the six are SAFETY-classified — deliberately
+
+`core/gate_policy.py` calls **`SESSION_TIME` SAFETY**, and calls
+**`CONFIDENCE_BAR` SAFETY** by the fail-closed default for unknown names. Both
+are relaxed anyway, because the instructions for this profile were explicit.
+
+The override is made **by name** in `explorer.SAFETY_OVERRIDES` rather than by
+reclassifying either gate. `gate_policy.py` is left alone, so any report over
+gate classes still counts `SESSION_TIME` as safety. A test fails if a *third*
+safety gate ever enters the relaxed set.
+
+### OPEN_RISK_CAP
+
+New, explorer only. Combined stop-loss risk across all open positions plus the
+proposed trade, against 2.0% of balance. Refused outright rather than shrunk —
+silently reducing a stop to fit a cap would create a position sizing never
+approved. A position with **no stop** is counted at the full per-trade size, so
+removing a stop can never make the cap easier to pass.
+
+### Attribution and the wall
+
+Every explorer position carries `session` (asia/london/newyork/overlap),
+`open_at_entry` (how many were already open), and `would_have_blocked` (list of
+gate names with reasons) — stamped **at open**.
+
+`EXPLORER` trades are excluded from the Version 1 counter, win rate, PF and
+expectancy, exactly like `EXPERIMENT`. They are reported in their own section,
+grouped by would-have-blocked gate, by session, and by open count, with
+**"blocked by nothing" as the control**. The gate groups **overlap** — a trade
+blocked by several gates counts under each — so they do not sum to the total;
+that is stated in the payload.
+
+`tests/test_explorer_wall.py`: **59 passed, 0 failed**, run with
+`config.DATA_DIR` and `ALGOCORTEX_AUDIT_DIR` redirected to a temp dir and the
+journal and account MD5s verified unchanged before and after.
+
+### Currently
+
+`explorer report trades = 0` — no explorer trade has closed yet, because the
+profile only became active at 08:52.
+
+Two `EXPERIMENT` trades (tickets 1000098, 1000099) closed at 09:36-ish with
+reason **`CLOSE ALL`**, profit +11.73 and +13.75, taking the balance from
+10,172.79 to **10,198.27**. I did not place or close them. One `MANUAL` position
+(ticket 1000102, 0.03 lots, +1.15) also appeared. All three are correctly held
+out of the Version 1 sample.
+
+### A defect found and NOT fixed
+
+`data/paper_account.json` was observed with `open` empty while the broker held
+open positions. Worth investigating: if the open book is not persisted, a crash
+loses live paper positions along with their stops.
+
+---
 
 Paper trading **disarmed**. `INTERNAL AUTOPILOT: OFF`, state `OFF`, 0 open,
 balance 10,172.79. The engine process is still running so the heartbeat and

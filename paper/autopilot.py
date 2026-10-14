@@ -75,6 +75,48 @@ ERROR = "ERROR"
 SAMPLE_TARGET = 50
 
 
+def _explorer_status(closed):
+    """The explorer profile's own state and report."""
+    try:
+        import explorer
+        from paper import metrics
+    except Exception as error:
+        return {"error": "%s: %s" % (type(error).__name__, error)}
+
+    state = {
+        "active": False,
+        "halt": explorer.halt_reason(),
+        "relaxed_gates": list(explorer.RELAXED_GATES),
+        "position_caps": dict(explorer.POSITION_CAPS),
+    }
+    try:
+        state["active"] = bool(explorer.active())
+    except Exception:
+        pass
+
+    # The caps the engine will actually enforce right now, so the
+    # screen cannot show 4 while the code is enforcing 2.
+    state["effective"] = {
+        "same_direction_max_open": (
+            explorer.cap_for("same_direction_max_open")
+            if state["active"]
+            else getattr(config, "SAME_DIRECTION_MAX_OPEN", None)),
+        "max_open_positions": (
+            explorer.cap_for("max_open_positions")
+            if state["active"]
+            else getattr(config, "MAX_OPEN_POSITIONS", None)),
+        "open_risk_cap_percent": (
+            explorer.open_risk_cap_percent() if state["active"] else None),
+        "risk_per_trade_percent": config.RISK_PER_TRADE_PERCENT,
+        "max_daily_loss_percent": config.MAX_DAILY_LOSS_PERCENT,
+        "min_reward_risk": config.MIN_REWARD_RISK,
+        "mt5_enabled": config.MT5_ENABLED,
+        "allow_live_account": config.ALLOW_LIVE_ACCOUNT,
+    }
+    state["report"] = metrics.explorer_report(closed)
+    return state
+
+
 def _sample_status(broker):
     """
     The Version 1 sample: what counts, and what is held out of it.
@@ -101,6 +143,10 @@ def _sample_status(broker):
         "held_out_trades": dropped,
         "metrics": summary,
         "by_version": metrics.version_breakdown(closed),
+        # The explorer section. Separate from `sample` on purpose: these
+        # trades are excluded from the Version 1 figures above, and
+        # showing them in the same block would invite adding them.
+        "explorer": _explorer_status(closed),
     }
 
 

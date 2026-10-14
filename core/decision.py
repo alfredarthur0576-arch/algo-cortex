@@ -78,6 +78,7 @@ import config
 from core import confidence as confidence_module
 from core import gate_policy
 from core import regime_gate
+import explorer
 
 
 # ============================================================
@@ -460,6 +461,32 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
         # with opinion refusals. The class is read from the gate_policy
         # table and is therefore derived from one list, not restated
         # here.
+        # ---- EXPLORER: record instead of blocking ------------------
+        #
+        # A relaxed gate must still be COMPUTED and must still say what
+        # it would have said. Skipping the call entirely would make
+        # "relaxed" indistinguishable from "deleted", and this profile
+        # exists to measure what the gates cost.
+        #
+        # So the gate runs, produces its reason, and the reason is kept
+        # in `would_have_blocked` - then the chain continues. The
+        # trade that eventually opens carries the list of gates that
+        # tried to stop it, which is the only way to learn whether
+        # relaxing them was a good idea.
+        _relaxed = explorer.relaxed(rule)
+
+        if _relaxed:
+            verdict.setdefault("would_have_blocked", []).append({
+                "gate": rule,
+                "reason": message,
+                "class": gate_policy.classify(rule),
+            })
+            verdict["reasons"].append(
+                "EXPLORER: %s would have blocked this (%s)"
+                % (rule, message))
+            # None means "carry on". Call sites test for it.
+            return None
+
         verdict["reasons"].append(message)
         verdict["blocking_rule"] = rule
         verdict["gate_class"] = gate_policy.classify(rule)
@@ -819,10 +846,12 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
     verdict["entry_location"] = placement
 
     if not placement.get("ok"):
-        return refuse(
+        _refused = refuse(
             "ENTRY_LOCATION",
             "Entry location refused it. " + placement.get("reason", ""),
         )
+        if _refused is not None:
+            return _refused
 
     # ---- 8. INTO_TREND -----------------------------------------
     #
@@ -833,10 +862,12 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
     verdict["into_trend"] = into_trend
 
     if into_trend:
-        return refuse(
+        _refused = refuse(
             "INTO_TREND",
             placement.get("into_trend_note") or "Against the trend.",
         )
+        if _refused is not None:
+            return _refused
 
     # ---- 9. REGIME_GATE ----------------------------------------
     regime = regime_gate.check(analysis, direction, mid=mid)
@@ -847,7 +878,9 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
     verdict["regime"] = regime["regime"]
 
     if not regime["pass"]:
-        return refuse("REGIME_GATE", regime["check"]["reason"])
+        _refused = refuse("REGIME_GATE", regime["check"]["reason"])
+        if _refused is not None:
+            return _refused
 
     # ---- 10. QUALITY_CHECKLIST + CONFIDENCE --------------------
     #
@@ -916,7 +949,26 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
         verdict["reasons"].append(
             "Quality checklist scored %d of %d." % (quality_score, quality_max)
         )
-        return refuse("QUALITY_CHECKLIST", reason)
+        _refused = refuse("QUALITY_CHECKLIST", reason)
+        if _refused is not None:
+            return _refused
+
+    # ---- 10b. OPEN_RISK_CAP (explorer only) ----------------------
+    #
+    # The explorer raises the position limits, and raising them
+    # multiplies exposure: 8 positions at 0.5% each is 4% of balance
+    # at risk before anything has gone wrong. RISK_PER_TRADE is
+    # untouched at 0.5%; what this bounds is the TOTAL.
+    #
+    # Combined stop-loss risk across every open position, plus the one
+    # being proposed, against 2.0% of balance. Refused outright rather
+    # than shrunk: silently reducing a stop to fit a cap would produce a
+    # position the sizing never approved.
+    if explorer.active():
+        _cap = explorer._open_risk_check(verdict, open_positions)
+        verdict["open_risk"] = _cap
+        if not _cap["pass"]:
+            return refuse("OPEN_RISK_CAP", _cap["reason"])
 
     # ---- 11. SAME_DIRECTION_MAX_OPEN ---------------------------
     #
@@ -926,8 +978,14 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
     try:
         from paper.parity import same_direction_cooldown
 
+        # Explorer raises the same-direction cap from 2 to 4. The
+        # shipped limit is untouched; this reads the explorer value only
+        # when the explorer is actually in force.
+        _cap = (explorer.cap_for("same_direction_max_open")
+                if explorer.active() else None)
         cooldown = same_direction_cooldown(
-            canonical, direction, open_positions or [], when
+            canonical, direction, open_positions or [], when,
+            max_open=_cap,
         )
     except Exception as exc:
         cooldown = {"pass": True, "reason": "cap unavailable (%s)" % exc}
@@ -944,7 +1002,14 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
     session = session_gate.check(when=when)
 
     if not session["pass"]:
-        return refuse("SESSION_TIME", session["check"]["reason"])
+        # Recorded either way. An explorer trade states the session it
+        # was taken in, so a result can be grouped by it later - which
+        # is the whole reason to ignore the hour in the first place.
+        verdict["session"] = session_gate.session_quality(when) or "asia"
+        verdict["session_active"] = session_gate.active_sessions(when)
+        _refused = refuse("SESSION_TIME", session["check"]["reason"])
+        if _refused is not None:
+            return _refused
 
     verdict["ok"] = True
     verdict["decision"] = "ENTER"

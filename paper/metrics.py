@@ -148,6 +148,7 @@ def records(closed, canonical=None):
 
 SAMPLE_PROFILE = "STANDARD"
 SAMPLE_ORIGIN = "bot"
+EXPLORER_PROFILE = "EXPLORER"
 
 
 def in_sample(position):
@@ -160,10 +161,11 @@ def in_sample(position):
         origin  == bot        opened by the autopilot
 
     An EXPERIMENT trade was opened under a deliberately lowered
-    confidence bar. Mixing it into the sample would answer a different
-    question than the one the sample exists to answer, and would do it
-    invisibly - the trades are in the same ledger, on the same
-    account, and nothing else distinguishes them.
+    confidence bar. An EXPLORER trade was opened with six gates
+    deliberately ignored. Mixing either into the sample would answer a
+    different question than the one the sample exists to answer, and
+    would do it invisibly - the trades are in the same ledger, on the
+    same account, and nothing else distinguishes them.
 
     A MANUAL trade is a human's decision. It shares the account
     deliberately, but it is not evidence about the strategy.
@@ -218,6 +220,108 @@ def current_version_trades(closed, version=None):
     return [p for p in sample(closed) if version_of(p) == wanted]
 
 
+def _stats(rows):
+    """count / win rate / net R / expectancy for a group of trades."""
+    summary = metrics(rows)
+    total = summary.get("total_r")
+    n = summary.get("n_with_r") or summary.get("n") or 0
+    return {
+        "count": len(rows),
+        "win_rate": summary.get("win_rate"),
+        "net_profit": summary.get("net_profit"),
+        "net_r": total,
+        "expectancy_r": summary.get("expectancy_r"),
+        "profit_factor": summary.get("profit_factor"),
+        "max_drawdown": summary.get("max_drawdown"),
+        "with_r": n,
+    }
+
+
+def explorer_trades(closed):
+    """Every closed EXPLORER trade. None are deleted."""
+    return [p for p in (closed or [])
+            if str(_get(p, "profile", None) or "").upper()
+            == EXPLORER_PROFILE]
+
+
+def _gate_names(trade):
+    blocked = _get(trade, "would_have_blocked", None) or []
+    names = []
+    for item in blocked:
+        if isinstance(item, dict):
+            names.append(item.get("gate"))
+        else:
+            names.append(str(item))
+    return [n for n in names if n]
+
+
+def explorer_report(closed):
+    """
+    The explorer section, in its own report.
+
+    Grouped three ways, because each answers a different question:
+
+      by would-have-blocked-by  what do the gates cost, and which one
+                                costs most
+      by session                does the hour of day matter at all
+      by positions open at entry does stacking more trades help or hurt
+
+    "blocked by nothing" is included as the CONTROL. Without it there is
+    no baseline: every explorer trade was taken against some gate, and
+    a set of results with no comparison says nothing on its own.
+    """
+    rows = explorer_trades(closed)
+
+    if not rows:
+        return {
+            "trades": 0,
+            "note": "No closed explorer trades yet.",
+            "by_gate": {}, "by_session": {}, "by_open_count": {},
+            "control": None,
+        }
+
+    by_gate = {}
+    control = []
+    for trade in rows:
+        names = _gate_names(trade)
+        if not names:
+            control.append(trade)
+            continue
+        # A trade blocked by several gates is counted under EACH of
+        # them, so the groups overlap and do not sum to `trades`. That
+        # is deliberate: "of the explorer trades, how many would the
+        # regime gate have stopped" is the useful question, and it has
+        # no single-denominator answer.
+        for name in names:
+            by_gate.setdefault(name, []).append(trade)
+
+    by_session = {}
+    for trade in rows:
+        key = _get(trade, "session", None) or "unknown"
+        by_session.setdefault(str(key), []).append(trade)
+
+    by_open = {}
+    for trade in rows:
+        key = _get(trade, "open_at_entry", None)
+        key = "unknown" if key is None else str(key)
+        by_open.setdefault(key, []).append(trade)
+
+    return {
+        "trades": len(rows),
+        "overall": _stats(rows),
+        "by_gate": {k: _stats(v) for k, v in sorted(by_gate.items())},
+        "by_session": {k: _stats(v) for k, v in sorted(by_session.items())},
+        "by_open_count": {k: _stats(v) for k, v in sorted(by_open.items())},
+        "control": {
+            "label": "blocked by nothing",
+            **_stats(control),
+        } if control else None,
+        "note": ("by_gate groups overlap - a trade blocked by several "
+                 "gates is counted under each of them, so the groups do "
+                 "not sum to `trades`."),
+    }
+
+
 def version_breakdown(closed):
     """
     The sample split by gate chain, for the heartbeat.
@@ -254,7 +358,9 @@ def excluded(closed):
             continue
         profile = _get(position, "profile", None) or SAMPLE_PROFILE
         origin = _get(position, "origin", None) or SAMPLE_ORIGIN
-        reason = ("opened under the EXPERIMENT profile"
+        reason = ("opened under the EXPLORER profile"
+                  if str(profile).upper() == EXPLORER_PROFILE
+                  else "opened under the EXPERIMENT profile"
                   if str(profile).upper() != SAMPLE_PROFILE
                   else "opened manually, not by the bot")
         out.append({

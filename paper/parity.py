@@ -310,9 +310,12 @@ def build_analysis(candles_by_timeframe, at_time, canonical,
 # ============================================================
 
 def same_direction_cooldown(canonical, direction, open_positions,
-                            when=None):
+                            when=None, max_open=None):
     """
     Cap how many same-direction trades may be open at once.
+
+    `max_open` overrides SAME_DIRECTION_MAX_OPEN. The explorer passes 4
+    instead of the shipped 2. The shipped constant is never modified.
 
     Now a CONCURRENCY CAP, not a wait. It used to hold a position shut
     until the previous same-direction trade closed or 60 minutes
@@ -356,7 +359,10 @@ def same_direction_cooldown(canonical, direction, open_positions,
         "open_same_direction": 0,
     }
 
-    limit = getattr(config, "SAME_DIRECTION_MAX_OPEN", 2)
+    # The explorer passes max_open=4. The shipped constant is read, not
+    # modified, so nothing about the default behaviour changes.
+    limit = max_open if max_open else getattr(
+        config, "SAME_DIRECTION_MAX_OPEN", 2)
 
     result["same_direction_limit"] = limit
 
