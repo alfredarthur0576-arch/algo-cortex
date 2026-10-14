@@ -987,6 +987,11 @@ class Scanner:
                 "analysis_regime": signal.get("analysis_regime"),
                 "regime_gate_regime": signal.get("regime_gate_regime"),
                 "confidence": signal.get("confidence"),
+                # Proof the RUNNING engine loaded the experiment.
+                "experiment_active": signal.get("experiment_active"),
+                "entry_location_atr": signal.get("entry_location_atr"),
+                "quality_floor": signal.get("quality_floor"),
+                "confidence_bar": signal.get("confidence_bar"),
                 # True once the assessment has seen the real
                 # reward-to-risk. False means it was taken before the
                 # plan existed, so the reward_risk factor scored

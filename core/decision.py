@@ -373,6 +373,22 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
         # verdict, refusal or not, so a decision can be read after the
         # fact without re-deriving it.
         "confidence": None,
+        # ---- Read-only experiment verification -------------------
+        #
+        # The experiment profile is applied by an environment variable
+        # at import time, in the engine's own process. Nothing exposed
+        # it, so the only way to check whether the RUNNING engine
+        # actually holds the experimental tolerance was to start a
+        # separate interpreter - which, having no flag, correctly
+        # reported the shipped value and proved nothing either way.
+        #
+        # These three fields make the running configuration readable
+        # from outside, which is the only way to confirm a restart
+        # loaded it. READ-ONLY: nothing below influences a decision.
+        "experiment_active": os.environ.get("ALGOCORTEX_EXPERIMENT") or None,
+        "entry_location_atr": config.ENTRY_LOCATION_ATR,
+        "quality_floor": QUALITY_FLOOR,
+        "confidence_bar": CONFIDENCE_BAR,
         "timeframe_grade": None,
         "atr": ((setup.get("indicators") or {}).get("atr") or {}).get(
             "value"),
