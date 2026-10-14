@@ -226,6 +226,54 @@ def _clear():
         pass
 
 
+ENV_FLAG = "ALGOCORTEX_EXPERIMENT"
+
+
+def apply_from_env():
+    """
+    Apply the experiment when the environment asks for it, at IMPORT.
+
+    The problem this solves: `on()` sets the values in the process that
+    runs it. A separately started `run.py` imports config.py from disk
+    and gets the SHIPPED values - so the profile silently did not
+    survive the restart that was supposed to activate it.
+
+    An environment variable is the one channel that crosses the process
+    boundary, so the profile is re-applied by whichever process is
+    started with it. Nothing is written to config.py, and the flag
+    defaults to absent.
+
+    Returns True when it applied something.
+    """
+    if os.environ.get(ENV_FLAG, "").strip() not in ("1", "true", "on", "yes"):
+        return False
+
+    # Deliberately NOT gated on the saved record. The record holds the
+    # ORIGINALS for restore; it is not a claim that the experiment is
+    # active. An earlier version skipped application whenever the file
+    # existed, so a record left by a previous `on` silently prevented
+    # the very restart it was meant to enable.
+
+    state = _load() or original_state()
+    state["__applied_by__"] = "environment"
+
+    from core import decision as dec
+
+    for key, value in RELAXATIONS.items():
+        if key in ("QUALITY_FLOOR", "CONFIDENCE_BAR"):
+            setattr(dec, key, value)
+        else:
+            setattr(config, key, value)
+
+    _save(state)
+    return True
+
+
+# Applied at import so a fresh engine picks it up before any decision
+# is made. Harmless when the flag is absent, which is the default.
+apply_from_env()
+
+
 if __name__ == "__main__":
     action = (sys.argv[1] if len(sys.argv) > 1 else "status").lower()
     if action == "on":

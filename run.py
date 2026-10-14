@@ -24,6 +24,21 @@ BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
 import config
+
+# The reversible paper-learning experiment, if it is switched on.
+#
+# Imported for its side effect: with ALGOCORTEX_EXPERIMENT set it
+# applies the profile at import time, so a freshly started engine picks
+# it up. `on()` alone could not do that - it changed only the process
+# that ran it, and the restart that was meant to activate the profile
+# was the very thing that discarded it.
+#
+# With the flag absent this is a no-op and the shipped strategy stands.
+try:
+    import experiment  # noqa: F401
+except Exception:
+    pass
+
 from core import guard
 from core import session as session_filters
 from paper.broker import get_broker
