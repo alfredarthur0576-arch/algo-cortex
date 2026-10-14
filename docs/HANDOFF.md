@@ -5,7 +5,36 @@ Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disa
 
 ---
 
-## 1. THE ACTIVE EXPERIMENT
+## 0. CURRENTLY ASLEEP (2026-10-14 02:44 UTC)
+
+Paper trading **disarmed**. `INTERNAL AUTOPILOT: OFF`, state `OFF`, 0 open,
+balance 10,172.79. The engine process is still running so the heartbeat and
+dashboard stay readable; only the ability to open a position was removed.
+
+`may_open()` is the last gate before an entry and its first check is
+`if not self.enabled: return False, "Paper trading is off."` Nothing can be
+opened while disarmed, independent of every other gate.
+
+### To wake it tomorrow
+
+1. Confirm the window. `SESSION_FILTER` is a SAFETY gate; London is 08:00–17:00
+   UTC. Nothing before 08:00 UTC counts, and nothing should be forced.
+2. Start the engine **with** `ALGOCORTEX_EXPERIMENT=1`. The disk record says the
+   experiment should be active, so a start *without* the flag halts by design.
+3. `POST /api/control/paper-trading {"enabled": true}`
+4. Verify before trusting anything:
+   - `experiment_halt` empty
+   - `profile.changed` is exactly `{CONFIDENCE_BAR: 55.0 -> 45.0}`
+   - `entry_location_atr` 0.35, `quality_floor` 4
+   - `can_reach_broker` False, `mt5_enabled` False, `allow_live_account` False
+
+### To abandon the experiment instead
+
+`python experiment.py off` — restores 0.35 / 4 / 55.0, verifies, clears the
+record. Restart the engine afterwards; a running process keeps its in-memory
+profile until it is restarted.
+
+---
 
 **One variable. `CONFIDENCE_BAR` 55.0 → 45.0.** Nothing else moves.
 
