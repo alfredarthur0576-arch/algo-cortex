@@ -55,6 +55,11 @@ def _analysis():
     # "missing data does not refuse" path while claiming to test a
     # counter-trend refusal.
     return {
+        # `overall` carries the direction. Without it gate 1 (NO_BIAS)
+        # refuses with "Direction is NEUTRAL. The engine has no
+        # opinion." and the fixture never reaches the strategy stage -
+        # which is how this test passed vacuously for several runs.
+        "overall": {"signal": "SELL", "bias": "BEARISH", "score": 10.0},
         "structure": {"trend": "DOWNTREND"},
         "regime": {"regime": "TRENDING_DOWN", "efficiency": 0.54},
         "timeframes": {
@@ -207,7 +212,7 @@ def test_an_accepted_decision_carries_final_confidence():
     check("accepted: flagged final",
           verdict.get("confidence_is_final") is True)
     rr = [f for f in verdict["confidence"]["factors"]
-          if f["name"] == "reward_risk"]
+              if f.get("name") == "reward_risk"]
     check("accepted: reward_risk scored from the plan, not absent",
           rr and rr[0]["present"] is True, str(rr))
 
