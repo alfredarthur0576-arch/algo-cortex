@@ -54,7 +54,15 @@ PROBE = (
 
 
 def _probe(env_flag):
-    """Run the probe in a FRESH interpreter, like run.py does."""
+    """
+    Run the probe in a FRESH interpreter, like run.py does.
+
+    Since restart safety was added, the environment flag is no longer
+    sufficient on its own: the disk record must ALSO say the experiment
+    is active, or the fresh process halts instead of applying. So the
+    record is staged to match whatever the flag is set to, and removed
+    again afterwards. The real record is restored either way.
+    """
     env = dict(os.environ)
     env.pop("ALGOCORTEX_EXPERIMENT", None)
     if env_flag is not None:
@@ -64,6 +72,16 @@ def _probe(env_flag):
     had = os.path.exists(record)
     saved = open(record, encoding="utf-8").read() if had else None
     try:
+        # Stage the durable half of the switch so the two agree.
+        if os.path.exists(record):
+            os.remove(record)
+        if env_flag is not None:
+            state = {"ENTRY_LOCATION_ATR": 0.35, "QUALITY_FLOOR": 4,
+                     "CONFIDENCE_BAR": 55.0, "__intent__": "active"}
+            os.makedirs(os.path.dirname(record), exist_ok=True)
+            with open(record, "w", encoding="utf-8") as handle:
+                json.dump(state, handle)
+
         out = subprocess.run([sys.executable, "-c", PROBE], cwd=ROOT,
                              env=env, capture_output=True, text=True,
                              timeout=120)
@@ -89,10 +107,18 @@ def test_a_fresh_process_with_the_flag_gets_the_experiment_values():
     if not data:
         return
 
-    check("env: ENTRY_LOCATION_ATR is 0.60", data["atr"] == 0.60,
+    check("env: ENTRY_LOCATION_ATR is UNCHANGED at 0.35", data["atr"] == 0.35,
           str(data["atr"]))
-    check("env: QUALITY_FLOOR is 3", data["floor"] == 3, str(data["floor"]))
+    check("env: QUALITY_FLOOR is UNCHANGED at 4", data["floor"] == 4,
+          str(data["floor"]))
     check("env: CONFIDENCE_BAR is 45.0", data["bar"] == 45.0, str(data["bar"]))
+    # The profile is ONE variable. If a future edit ever re-adds the ATR
+    # or the floor, this fails - which is the point of stating it here
+    # rather than only asserting what did change.
+    check("env: exactly one setting differs from shipped",
+          sum(1 for k, v in (("atr", 0.35), ("floor", 4),
+                             ("bar", 45.0))
+              if data[k] != v) == 1)
 
 
 @test

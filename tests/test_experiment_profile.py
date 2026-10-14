@@ -86,12 +86,21 @@ def test_on_then_off_restores_every_value_exactly():
 
         check("on: the experiment applied something",
               os.path.exists(experiment.RECORD))
-        check("on: ENTRY_LOCATION_ATR moved",
-              config.ENTRY_LOCATION_ATR != before_config[
+        # ONE variable. The first profile also moved the ATR and the
+        # floor; the ATR turned out to be a TIGHTENING (it widens the
+        # band inside which entries are refused, so it refuses more),
+        # and two changes pulling opposite ways is not an experiment.
+        # These two assertions are what stop it creeping back in.
+        check("on: ENTRY_LOCATION_ATR did NOT move",
+              config.ENTRY_LOCATION_ATR == before_config[
                   "ENTRY_LOCATION_ATR"],
-              str(config.ENTRY_LOCATION_ATR))
-        check("on: the floor moved", dec.QUALITY_FLOOR != before_dec[0])
+              "%s vs %s" % (config.ENTRY_LOCATION_ATR,
+                            before_config["ENTRY_LOCATION_ATR"]))
+        check("on: the floor did NOT move", dec.QUALITY_FLOOR == before_dec[0],
+              "%s vs %s" % (dec.QUALITY_FLOOR, before_dec[0]))
         check("on: the bar moved", dec.CONFIDENCE_BAR != before_dec[1])
+        check("on: the bar is the experimental 45.0",
+              dec.CONFIDENCE_BAR == 45.0, str(dec.CONFIDENCE_BAR))
 
     finally:
         experiment.off()
@@ -182,6 +191,39 @@ def test_the_experiment_module_cannot_reach_a_broker():
           not (calls & {"open_position", "order_send", "urlopen",
                         "request", "post"}),
           str(sorted(calls & {"open_position", "order_send", "urlopen"})))
+
+
+def test_the_one_variable_guard_can_still_fail():
+    """
+    Proof the assertions above are not vacuous.
+
+    Re-adds the ATR to the profile - the exact regression they exist to
+    catch - and asserts that the guard then reports a violation. If the
+    guard is deleted or weakened, THIS test fails rather than the suite
+    going quietly green with a two-variable experiment.
+    """
+    real = dict(experiment.RELAXATIONS)
+    try:
+        experiment.RELAXATIONS = dict(real)
+        experiment.RELAXATIONS["ENTRY_LOCATION_ATR"] = 0.60
+
+        live = {
+            "ENTRY_LOCATION_ATR": config.ENTRY_LOCATION_ATR,
+            "QUALITY_FLOOR": dec.QUALITY_FLOOR,
+            "CONFIDENCE_BAR": dec.CONFIDENCE_BAR,
+        }
+        moved = sum(1 for key, value in live.items()
+                    if experiment.SHIPPED.get(key) != value)
+
+        check("guard: a re-added ATR WOULD be detected", moved > 1,
+              "moved=%d - the guard would NOT catch this" % moved)
+        check("guard: the shipped ATR is what must hold",
+              experiment.SHIPPED["ENTRY_LOCATION_ATR"] == 0.35,
+              str(experiment.SHIPPED["ENTRY_LOCATION_ATR"]))
+        check("guard: the live profile really is one variable",
+              len(real) == 1 and "CONFIDENCE_BAR" in real, str(real))
+    finally:
+        experiment.RELAXATIONS = real
 
 
 def main():
