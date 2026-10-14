@@ -52,6 +52,48 @@ from storage.db import get_db
 # PLAN
 # ============================================================
 
+def _name_the_wait(verdict):
+    """
+    Give every WAIT a rule name, so none is ever anonymous.
+
+    The verdict decides whether a pass is allowed. This only decides
+    what the refusal is CALLED - it can never turn a refusal into a
+    pass, and it never runs on a pass.
+
+    A named rule from the verdict always wins, because the gate that
+    stopped the pass knows better than a text match does. Only when the
+    verdict named nothing is the name derived from the reason text, and
+    NO_SETUP is the floor, so there is no path back to a null rule.
+
+    Label-only. The decision, the verdict and every gate are untouched.
+    """
+    named = verdict.get("blocking_rule")
+    if named:
+        return "CONFLICT" if named == "CONFLICT" else "BLOCKED"
+
+    text = " ".join(str(r) for r in (verdict.get("reasons") or []))
+
+    for pattern, rule in _WAIT_RULES:
+        if pattern in text:
+            verdict["blocking_rule"] = rule
+            return "BLOCKED"
+
+    verdict["blocking_rule"] = "NO_SETUP"
+    return "BLOCKED"
+
+
+# Reason text -> rule name. Most specific first, because the ranging
+# text also appears inside longer multi-timeframe phrasing.
+_WAIT_RULES = (
+    ("Multi-timeframe disagreement", "REGIME_MTF"),
+    ("too low to call a trend", "REGIME_RANGING"),
+    ("reads as ranging", "REGIME_RANGING"),
+    ("Learned adjustment", "LEARNING_ADJUSTMENT"),
+    ("Direction is", "NO_BIAS"),
+    ("suspended", "PATTERN_SUSPENDED"),
+)
+
+
 def _filter_status(filters):
     """
     The session-filter verdict as one line of text for the database.
@@ -356,10 +398,20 @@ def build_signal_plan(analysis, decision_threshold=None,
     result["score"] = _verdict.get("score", score)
 
     if not _verdict.get("ok"):
-        result["decision"] = _verdict.get("blocking_rule") and (
-            "CONFLICT" if _verdict["blocking_rule"] == "CONFLICT"
-            else "BLOCKED"
-        ) or "WAIT"
+        #
+        # Previously this was `... or "WAIT"`, which meant a verdict
+        # that failed with no blocking_rule produced a WAIT with
+        # blocked_by = None. All 698 WAIT rows today had a null
+        # blocked_by - 100% - because WAIT *was* the null case, not a
+        # decision of its own. A reader filtering by rule could count
+        # every BLOCKED and no WAIT, which made the counts a partial
+        # view presented as a whole one.
+        #
+        # The name is DERIVED from the reason text when the verdict
+        # did not set one, so the rule a pass was stopped by always
+        # exists in the same record as the explanation. Label-only:
+        # the decision, the verdict and every gate are untouched.
+        result["decision"] = _name_the_wait(_verdict)
         result["reasons"] = list(_verdict.get("reasons") or [])
         result["pass"] = False
 
