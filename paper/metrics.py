@@ -150,15 +150,26 @@ SAMPLE_PROFILE = "STANDARD"
 SAMPLE_ORIGIN = "bot"
 EXPLORER_PROFILE = "EXPLORER"
 
+# Opened by the bot on the shipped strategy, but before the explorer
+# profile existed and before explorer attribution had been proven to
+# survive to the position record.
+#
+# It COUNTS towards the Version 1 sample. These are ordinary bot
+# trades on the shipped gates, and excluding them would shrink the
+# sample for the sake of a bookkeeping label rather than for any
+# question about attribution. The tag exists to say when they were
+# taken, not to remove them.
+PRE_EXPLORER_PROFILE = "PRE_EXPLORER"
+
+# Profiles that are NOT evidence about the shipped strategy.
+EXCLUDED_PROFILES = (EXPLORER_PROFILE, "EXPERIMENT")
+
 
 def in_sample(position):
     """
     Does this trade belong to the Version 1 50-trade sample?
 
-    Two conditions, both required:
-
-        profile == STANDARD   opened under the shipped strategy
-        origin  == bot        opened by the autopilot
+    profile in {STANDARD, PRE_EXPLORER} and origin == bot.
 
     An EXPERIMENT trade was opened under a deliberately lowered
     confidence bar. An EXPLORER trade was opened with six gates
@@ -174,10 +185,13 @@ def in_sample(position):
     is STANDARD - that is what it was - and excluding them would
     silently discard real history to satisfy a filter added later.
     """
-    profile = (_get(position, "profile", None) or SAMPLE_PROFILE)
+    profile = str(_get(position, "profile", None) or SAMPLE_PROFILE).upper()
     origin = (_get(position, "origin", None) or SAMPLE_ORIGIN)
-    return (str(profile).upper() == SAMPLE_PROFILE
-            and str(origin).lower() == SAMPLE_ORIGIN)
+
+    if profile not in (SAMPLE_PROFILE, PRE_EXPLORER_PROFILE):
+        return False
+
+    return str(origin).lower() == SAMPLE_ORIGIN
 
 
 def sample(closed):
@@ -361,7 +375,7 @@ def excluded(closed):
         reason = ("opened under the EXPLORER profile"
                   if str(profile).upper() == EXPLORER_PROFILE
                   else "opened under the EXPERIMENT profile"
-                  if str(profile).upper() != SAMPLE_PROFILE
+                  if str(profile).upper() == "EXPERIMENT"
                   else "opened manually, not by the bot")
         out.append({
             "ticket": _get(position, "ticket"),

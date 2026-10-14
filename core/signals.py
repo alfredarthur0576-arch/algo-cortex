@@ -280,6 +280,17 @@ def build_signal_plan(analysis, decision_threshold=None,
     # that had cleared every gate. The parity assertion caught it by
     # comparing two fields that were supposed to agree.
     result["ok"] = _verdict.get("ok")
+
+    # Keys that are the signal's own shape rather than attribution.
+    # Everything else on the signal is stamped onto the position, so
+    # `_EXECUTION_FIELDS` is the list that must NOT be carried - a
+    # shorter one means more attribution, not less.
+    global _EXECUTION_FIELDS
+    _EXECUTION_FIELDS = {
+        "canonical", "label", "group", "direction", "lots", "entry",
+        "stop_loss", "take_profit", "mid", "patterns", "plan", "risk",
+        "score", "plan_shaped", "signal", "filters", "quality",
+    }
     result["pass"] = _verdict.get("ok")
     result["filters"] = _verdict.get("filters")
     result["entry_location"] = _verdict.get("entry_location")
@@ -305,18 +316,28 @@ def build_signal_plan(analysis, decision_threshold=None,
     result["analysis_regime"] = _verdict.get("analysis_regime")
     result["regime_gate_regime"] = _verdict.get("regime_gate_regime")
     result["gate_class"] = _verdict.get("gate_class")
-    # Explorer attribution. This wrapper copies fields off the verdict
-    # one at a time, so a new verdict field does NOT appear here by
-    # being calculated - it has to be named.
+
+    # ---- STRUCTURAL: carry EVERY verdict field onto the signal ----
     #
-    # Without these two, an explorer position opens with session=None
-    # and an empty would_have_blocked list: the gate ran, recorded what
-    # it would have said, and then the record was dropped on the floor
-    # between here and the broker.
-    result["would_have_blocked"] = _verdict.get("would_have_blocked")
-    result["session"] = _verdict.get("session")
-    result["session_active"] = _verdict.get("session_active")
-    result["session_gate_passed"] = _verdict.get("session_gate_passed")
+    # This used to be a hand-written list, one line per field, and that
+    # is the direct cause of FOUR separate bugs in this project:
+    # gate_class vanished, `close` vanished, the experiment fields
+    # vanished, and the explorer attribution vanished. Every one had the
+    # same shape - a new verdict field was calculated correctly, then
+    # dropped, because copying it was a separate act someone had to
+    # remember.
+    #
+    # So it is no longer a list. Every verdict key the signal does not
+    # already carry is carried. A field added to the verdict now reaches
+    # the signal without anyone editing this function, which is the only
+    # way it cannot be forgotten.
+    #
+    # "not already present" is deliberate: the explicit assignments
+    # above still win, so a shaped or transformed value is never
+    # clobbered by the raw verdict value.
+    for _key, _value in _verdict.items():
+        if _key not in result:
+            result[_key] = _value
     # Read-only experiment verification. This wrapper copies fields
     # off the verdict one by one, so a new verdict field does NOT
     # appear here by being calculated - which is why the first attempt
@@ -544,6 +565,22 @@ def open_position(analysis, decision_threshold=None, allow_ai_veto=True):
         session=signal.get("session"),
         would_have_blocked=signal.get("would_have_blocked") or [],
     )
+
+    # ---- STRUCTURAL: stamp the rest of the signal onto the position ----
+    #
+    # Same lesson as above, one level down. `session` and
+    # `would_have_blocked` are named explicitly because the broker has
+    # dedicated parameters for them; anything else the verdict carried
+    # is attached here, so a new verdict field reaches the position
+    # record without a second hand-written list to forget.
+    #
+    # Read-only. Nothing in this loop can refuse, size or close
+    # anything - it is attribution, and attribution must not be able to
+    # change a trade.
+    position.attribution = {
+        k: v for k, v in signal.items()
+        if k not in _EXECUTION_FIELDS
+    }
 
     # The risk governor refused.
     #
