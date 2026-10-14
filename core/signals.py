@@ -305,6 +305,18 @@ def build_signal_plan(analysis, decision_threshold=None,
     result["analysis_regime"] = _verdict.get("analysis_regime")
     result["regime_gate_regime"] = _verdict.get("regime_gate_regime")
     result["gate_class"] = _verdict.get("gate_class")
+    # Explorer attribution. This wrapper copies fields off the verdict
+    # one at a time, so a new verdict field does NOT appear here by
+    # being calculated - it has to be named.
+    #
+    # Without these two, an explorer position opens with session=None
+    # and an empty would_have_blocked list: the gate ran, recorded what
+    # it would have said, and then the record was dropped on the floor
+    # between here and the broker.
+    result["would_have_blocked"] = _verdict.get("would_have_blocked")
+    result["session"] = _verdict.get("session")
+    result["session_active"] = _verdict.get("session_active")
+    result["session_gate_passed"] = _verdict.get("session_gate_passed")
     # Read-only experiment verification. This wrapper copies fields
     # off the verdict one by one, so a new verdict field does NOT
     # appear here by being calculated - which is why the first attempt
@@ -525,6 +537,12 @@ def open_position(analysis, decision_threshold=None, allow_ai_veto=True):
         take_profit=signal["take_profit"],
         pattern_names=signal.get("patterns"),
         signal_id=signal_id,
+        # Explorer attribution, stamped at open so it survives the
+        # close. Non-explorer trades carry None and an empty list, which
+        # is what keeps them out of the explorer report without needing
+        # to filter for them.
+        session=signal.get("session"),
+        would_have_blocked=signal.get("would_have_blocked") or [],
     )
 
     # The risk governor refused.

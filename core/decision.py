@@ -1001,12 +1001,22 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
     # ---- 12. SESSION_TIME --------------------------------------
     session = session_gate.check(when=when)
 
+    # Recorded on EVERY pass, whether the gate passed or was relaxed.
+    #
+    # Setting it only on failure was wrong: an explorer trade taken
+    # inside London hours passed the gate, so nothing was recorded, and
+    # the trade reported session=None - the very information the
+    # explorer exists to collect. A gate that only reports itself when
+    # it objects is a gate that is silent about most of what it sees.
+    verdict["session"] = session_gate.session_quality(when) or "asia"
+    verdict["session_active"] = session_gate.active_sessions(when)
+    verdict["session_gate_passed"] = bool(session["pass"])
+
     if not session["pass"]:
-        # Recorded either way. An explorer trade states the session it
-        # was taken in, so a result can be grouped by it later - which
-        # is the whole reason to ignore the hour in the first place.
-        verdict["session"] = session_gate.session_quality(when) or "asia"
-        verdict["session_active"] = session_gate.active_sessions(when)
+        # The gate is still evaluated and its verdict kept, even though
+        # the explorer does not act on it. The relaxation is in
+        # refuse(), which records into `would_have_blocked` and carries
+        # on; this records that the gate ran at all.
         _refused = refuse("SESSION_TIME", session["check"]["reason"])
         if _refused is not None:
             return _refused

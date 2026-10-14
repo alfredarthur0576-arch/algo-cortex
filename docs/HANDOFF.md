@@ -69,10 +69,53 @@ that is stated in the payload.
 `config.DATA_DIR` and `ALGOCORTEX_AUDIT_DIR` redirected to a temp dir and the
 journal and account MD5s verified unchanged before and after.
 
-### Currently
+### SESSION_TIME removal from the explorer — verified (2026-10-14 09:05 UTC)
 
-`explorer report trades = 0` — no explorer trade has closed yet, because the
-profile only became active at 08:52.
+| # | Requirement | State |
+|---|---|---|
+| 1 | `SESSION_TIME` must not block in explorer | **done** — in `RELAXED_GATES`; `relaxed()` returns `True` with the explorer on, `False` with it off |
+| 2 | market-open, time-to-close, quote, provenance, spread kept | **done** — none of `SESSION_FILTER`, `QUOTE_MISMATCH`, `NO_QUOTE`, `PROVENANCE`, `PLAN_OR_SIZING`, `STATE_CONSISTENCY`, `MARKET_CLOSED`, `STOP_LOSS`, `DAILY_LOSS` appear in `RELAXED_GATES` |
+| 3 | standard profile unchanged | **done** — with the explorer off, `relaxed("SESSION_TIME")` is `False`; the gate still refuses |
+| 4 | gate computed every pass; session + would-have-blocked recorded | **done in code, proven by test; not yet exercised by a live explorer trade** |
+| 5 | confirm from the API, update handoff, commit | **done** |
+
+### Two defects found and fixed while doing it
+
+**`verdict["session"]` was only set when the session gate FAILED.** An
+explorer trade taken *inside* London hours passed the gate, so nothing was
+recorded and the position reported `session=None` — the exact information the
+explorer exists to collect. It is now set on **every** pass, alongside
+`session_active` and `session_gate_passed`.
+
+**`core/signals.py` never passed the attribution to the broker.** The broker
+accepted `session`, `open_at_entry` and `would_have_blocked`, but the live call
+site did not send them, so an explorer trade would have opened with
+`session=None` and an empty list — the gate ran, said what it would have done,
+and the record was dropped between the verdict and the position. This is the
+**fourth** instance of the same shape in this codebase (after `gate_class`, the
+missing `close`, and the experiment fields): `core/signals.py` copies verdict
+fields one at a time, so a new verdict field does not appear by being
+calculated.
+
+`scanner.py` was **not** touched. The dashboard decision row therefore still
+does not show `session`; the attribution is verified on the position and the
+closed record instead.
+
+### Positions 1000100 and 1000101 are not a tagging failure
+
+They were opened at **08:43:11 and 08:46:23 UTC**, before the explorer became
+active at 08:52 and under an engine that predates the tagging code. Their
+`profile`, `session` and `would_have_blocked` are `None` because those fields did
+not exist yet — correct, not broken. The tagging applies to trades opened after
+08:52, and none has been opened since.
+
+---
+
+`explorer.report.trades = 0` — no explorer trade has opened or closed since the
+profile became active at 08:52 UTC. Requirement 4 (session and
+would-have-blocked recorded on a real explorer trade) is proven by
+`tests/test_explorer_wall.py` (59 passed, 0 failed) but **not yet exercised on
+live data**. The first explorer entry is the thing to watch.
 
 Two `EXPERIMENT` trades (tickets 1000098, 1000099) closed at 09:36-ish with
 reason **`CLOSE ALL`**, profit +11.73 and +13.75, taking the balance from
