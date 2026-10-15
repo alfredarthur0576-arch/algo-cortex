@@ -136,13 +136,32 @@ def _sample_status(broker):
         return {"error": "%s: %s" % (type(error).__name__, error)}
 
     summary = metrics.metrics(kept)
+    current = metrics.current_version_trades(closed)
+
+    # The headline count is the CURRENT version only.
+    #
+    # It used to be len(kept), which also counted PRE_EXPLORER trades -
+    # bot trades taken before the version tag existed. The dashboard then
+    # showed "13/50" while the current-version figure was 4, and the two
+    # numbers described different things under the same label.
+    #
+    # Older-version trades are reported separately below rather than
+    # dropped. They are real trading history and are not being discarded;
+    # they simply are not evidence about the gates that are running now.
+    breakdown = metrics.version_breakdown(closed)
+
     return {
-        "counted": len(kept),
+        "counted": len(current),
         "target": SAMPLE_TARGET,
+        "counted_all_versions": len(kept),
+        "earlier_version": {
+            "count": len(kept) - len(current),
+            "by_version": breakdown["older"],
+        },
         "held_out": len(dropped),
         "held_out_trades": dropped,
-        "metrics": summary,
-        "by_version": metrics.version_breakdown(closed),
+        "metrics": metrics.metrics(current),
+        "by_version": breakdown,
         # The explorer section. Separate from `sample` on purpose: these
         # trades are excluded from the Version 1 figures above, and
         # showing them in the same block would invite adding them.
