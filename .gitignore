@@ -10,6 +10,11 @@ logs/
 db/
 reports/
 
+# Timestamped safety copies of the account file and the database.
+# They are kept on disk, never in version control: each holds a full
+# snapshot of live state, and a restore reads the file, not the history.
+backup_*/
+
 *.jsonl
 *.db
 *.pyc
