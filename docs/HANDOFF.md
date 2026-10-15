@@ -2,9 +2,11 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-15 ~01:50 UTC: ENTRIES PAUSED, awaiting the operator's
-confirmation.** Section 0c is current; everything below it is the 2026-10-14
-handoff, kept as history.
+**Current state 2026-10-15 ~02:15 UTC: ENTRIES ENABLED, and the risk governor is
+holding them.** The engine is armed, scanning and healthy; it is refusing to open
+because it has halted on four consecutive losses. That halt is a KEPT safety
+control and it has **not** been cleared — see "THE GOVERNOR IS HALTED" below.
+Section 0c is current; everything below it is the 2026-10-14 handoff.
 
 > ## THE HEADLINE NUMBER IS NOW A LOSS. READ THIS BEFORE QUOTING ANYTHING.
 >
@@ -29,6 +31,132 @@ handoff, kept as history.
 >
 > Both figures are now on screen together, the honest one labelled as the one to
 > quote. **No profit figure from this ledger is a result of the strategy yet.**
+
+---
+
+## THE GOVERNOR IS HALTED — and that is the bot working
+
+```
+logs/governor.json
+  halted            : true
+  halt_reason       : "4 consecutive losses. Halting until you review the
+                       setup. This is a stop-loss for the bot itself."
+  consecutive_losses: 27        (see the warning below)
+MAX_CONSECUTIVE_LOSSES = 4
+```
+
+Four genuine consecutive losses, on the fixed code path:
+
+| ticket | R | reason | closed by |
+|---|---:|---|---|
+| 1000102 | -1.01 | STOP | bot |
+| 1000103 | -1.01 | STOP | bot |
+| 1000108 | -0.21 | HUMAN CLOSE | operator |
+| 1000109 | -0.30 | HUMAN CLOSE | operator |
+
+That is above the limit on its own, before any inflation. **The halt has not
+been cleared here.** Clearing a risk halt to make trading possible is the exact
+thing the halt exists to prevent, the brief says the daily loss limit stays, and
+the decision belongs to the operator. Every entry attempt is recorded as
+`BLOCKED_BY_RISK` with `was_taken=0` — 74 of them today.
+
+**The counter reads 27, not 4, and that is my fault.** Between finding the
+test-isolation hole and fixing it I ran four suites against the governed
+singleton, and each `open_position` incremented the *live* risk ledger. The fix
+is in `tests/_isolation.py`, which repoints the governor at a temp file; the live
+`logs/governor.json` MD5 is now unchanged across a full suite run. `realised_pnl`
+drifted the same way. The halt itself is genuine and would stand regardless, but
+the numbers around it are contaminated and should be treated as unknown until
+someone decides what to do with them.
+
+## A RISK REFUSAL USED TO CRASH THE ENGINE
+
+`core/signals.open_position` stamped `position.attribution` and *then* tested
+whether the object was `None`. The test was correct and unreachable.
+
+`position` is `None` whenever the governor refuses — documented, normal, and not
+an error. So the path a risk control deliberately takes was the one that raised:
+
+```
+AttributeError: 'NoneType' object has no attribute 'attribution'
+```
+
+The first time the governor halted, **every scan pass died** and the autopilot
+went to `state: ERROR` and stayed there. Because the halt is permanent until a
+human acts, it was not a transient that would clear itself: a safety control
+working correctly had taken the bot down with it. The guard now precedes the
+dereference, and the test proves the ordering by parsing the AST and comparing
+line numbers — a comment or a reordering cannot satisfy it.
+
+Verified live: `state WAITING`, `scanner.running true`, `scan_count` climbing,
+`last_error` empty, XAUUSD ranked 1 and then refused.
+
+## A CLOSE NOW SAYS WHO MADE IT
+
+`signals.close_position` hardcoded `reason="MANUAL"` for every close that was
+not a stop or a target, and both callers above it — `core/manual.py` and
+`execution/paper_backend.py` — accepted a `reason` and **discarded it**. So the
+word was constant, and a constant carries no information.
+
+That is how two positions closed on 2026-10-15 came to read `MANUAL` with
+nothing able to distinguish a person clicking Close from a routine doing it
+unattended. Now `close_position` **requires** a reason and raises without one — a
+default would look deliberate — and `closed_by` records WHO separately from
+`close_reason`, which records WHAT: `bot`, `operator`, `order_path`. A breached
+stop still fills as `STOP` by the `bot` whatever the caller asked, so a
+protective fill is never recorded as a human's exit. `close_all` now selects by
+uid, which was the last path still resolving a close by number.
+
+## A TEST-ISOLATION HOLE THAT BROKE FOUR SUITES
+
+`reset_broker()` hands back the `governed=True` **singleton**, and a governed
+broker reads the real risk ledger in `logs/governor.json`. So every test that
+opened a position through it inherited whatever the live bot recorded that day.
+When the governor halted, `open_position` began returning `None` — a refusal,
+not an error — and `test_group_cap_gate`, `test_persistence_roundtrip`,
+`test_ticket_close_safety` and `test_explorer_wall` all failed with
+`NoneType has no attribute 'ticket'`, for reasons unrelated to what they test.
+All four had passed minutes earlier. `PaperBroker`'s own comment predicts
+precisely this. `tests/_isolation.py` now repoints the governor at a temp file;
+redirecting `config.LOG_DIR` cannot work, because the singleton captures its
+path at import time.
+
+## OPEN_RISK_CAP IS NOW DECLARED
+
+It was absent from `gate_policy`'s table, so it fell through to
+`DEFAULT_CLASS = SAFETY` — right by accident, and invisible. It is now declared
+SAFETY, `unclassified()` returns `[]`, and the pre-existing cross-check in
+`test_rule_name_agreement` that had been failing on it is green.
+
+## EXTERNAL 1000002 IS ARCHIVED, NOT OPEN
+
+`SELL 0.14 @ 4165.591, SL 4168.970, TP 4160.522` — an entry with no exit, in a
+session stopped on 2026-10-12. It was merged into `open`, so the screen showed
+three positions while the header said two, and the group-exposure list counted a
+third XAUUSD against a cap of two. It is now `ARCHIVED_ABANDONED`, returned
+under `archived`, shown in its own panel, and counted nowhere. **Not deleted.**
+
+## THE API vs DATABASE MISMATCH — report only, not fixed
+
+`test_dashboard` fails: "reported history matches the stored row count,
+api=40 db=57". It is a **test defect, not a data inconsistency**.
+
+`/api/signals` returns `history: db.recent_signals(limit=40)`, which is
+`SELECT * FROM signals ORDER BY timestamp DESC LIMIT ?`. The cap is deliberate.
+The test compares that capped response against an unbounded `COUNT(*)`, so it
+can only hold while the table holds 40 rows or fewer. The table crossed 40 on
+**2026-10-13** (35 -> 43), so this has been failing for two days and has nothing
+to do with the engine running current code.
+
+Left alone as instructed. The fix is to assert against the same limit, or to
+compare the newest N rather than the whole table.
+
+## ALSO PRE-EXISTING, NOT TOUCHED
+
+`test_daily_loss_governor` fails one check: `trading_universe()` returns
+`['XAUUSD']` because `config.INITIAL_TRADING_UNIVERSE` is a one-tuple, while the
+test expects three. That constant was set in `3b315eb`, a post-merge snapshot,
+long before this work.
 
 ---
 
@@ -509,11 +637,19 @@ in the record. Not fixed.
 
 ## WHAT A READER SHOULD DO NEXT
 
-1. **Re-enable entries** once the operator confirms — `POST
-   /api/control/paper-trading {"enabled": true}`. Nothing else is required:
-   every check passes and the engine already runs the current code.
-2. **Decide what to do with external ticket 1000002.** Displayed, not counted,
-   not closable, empty uid, on a number that named three different trades.
+1. **Decide about the governor halt.** Entries are already enabled and the engine
+   is scanning; every entry is refused as `BLOCKED_BY_RISK` on four consecutive
+   losses. Nothing will be collected until that is resolved, and it is the
+   operator's call, not a code change. The counter reads 27 rather than 4
+   because of the test pollution described above, so the first question is
+   whether that ledger is trusted at all.
+2. **Decide what to do with external ticket 1000002.** Now archived and counted
+   nowhere, but still on screen with an empty uid, on a number that named three
+   different trades.
+3. **Fix the two pre-existing test defects named above** — the history-count
+   assertion in `test_dashboard`, and `INITIAL_TRADING_UNIVERSE` against the
+   three-instrument expectation in `test_daily_loss_governor`. Neither is a
+   product fault; both are red for reasons that predate this session.
 3. **Declare `OPEN_RISK_CAP` in `gate_policy`.** `test_rule_name_agreement`
    reports it unclassified, so it falls through to the fail-closed SAFETY
    default. Same defect class as `LEARNING_ADJUSTMENT` was, left for a decision
