@@ -2,13 +2,22 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-15 01:07 UTC: ENTRIES PAUSED, AND THEY STAY PAUSED.**
-Two Step 4 checks fail. The bot is not re-armed and the engine was not restarted.
-Read section 0c first; everything below it is the 2026-10-14 handoff, kept as history.
+**Current state 2026-10-15 ~01:30 UTC: ENTRIES ON, explorer active, trading paper.**
+Both Step 4 blockers are fixed and every check passed before re-arming. The engine
+was restarted exactly once. Section 0c is current; everything below it is the
+2026-10-14 handoff, kept as history.
+
+> **NO FIGURE IN THE LEDGER IS MEANINGFUL YET.** 19 of 21 closed records are
+> **LEGACY** — written before `position_uid` existed. Seven of them name two or
+> three different trades each, and two carry fabricated exits (+247.27 / +246.49,
+> R 5.97 / 5.84). They are marked in `data/legacy_records.json` and excluded from
+> every figure *in the handoff*, but the **dashboard still displays them as
+> ordinary closed trades**, and `total_profit` still includes them. Do not quote
+> any profit number, win rate or expectancy as a result of this strategy.
 
 ---
 
-## 0c. 2026-10-15 — ticket/uid work, and why entries are still paused
+## 0c. 2026-10-15 — uid/collision work, re-arm, and what is still broken
 
 ### DONE
 
@@ -59,41 +68,63 @@ The −0.39 is a **mark, not a realised close**, so it is correctly out of P&L. 
 because 1000002 is ambiguous, this trade **cannot be recovered by ticket number** —
 it exists only as an audit record, surfaced by `tools/session_report.py::adjustments()`.
 
-### BLOCKERS — why entries stay paused
+### RESOLVED — both blockers are fixed, and entries are re-armed
 
-**1. `tests/test_explorer_wall.py` — 58 passed, 2 FAILED** (handoff recorded 59/0).
+**Blocker 1 — `LEARNING_ADJUSTMENT` was misfiled by omission. FIXED (commit `845b46f`).**
 
-```
-FAIL  safety: LEARNING_ADJUSTMENT is classified STRATEGY   -> classified SAFETY
-FAIL  scope: exactly six relaxed gates                      -> 7
-```
+It was added to `RELAXED_GATES` in `deac85c` but never added to `GATE_CLASSES`, so
+`classify()` fell through to `DEFAULT_CLASS = SAFETY` and a **third**
+safety-classified gate entered the relaxed set. This handoff's own guard exists to
+catch exactly that, and it was firing.
 
-`RELAXED_GATES` has **7** members, not 6, and **three** of them are SAFETY-classified:
+Resolution: `"LEARNING_ADJUSTMENT": STRATEGY` added to `GATE_CLASSES`. It scales a
+score by what patterns have historically done and touches no stop, no sizing, no
+price, no account. It is STRATEGY on its merits. `GATE_CLASSES` is now complete —
+`unclassified()` returns `[]`.
 
-```
-SESSION_TIME, CONFIDENCE_BAR, LEARNING_ADJUSTMENT
-```
+The `exactly six relaxed gates` assertion was **stale, not wrong**: the 7th gate is
+relaxed on purpose (`deac85c`), so the count moved 6 → 7 and stays an exact equality.
+A **set-equality** assertion was added beside it, which is *stricter* than the count:
+swapping a named gate for an unnamed one at constant count now fails. Proven by
+mutation — add a third safety gate → count fails; swap a gate → set-equality fails;
+drop a named gate → count fails. The guard was not loosened.
 
-`LEARNING_ADJUSTMENT` was added to the relaxed set by commit `deac85c` and was
-**never added to `GATE_CLASSES`**, so `classify()` falls through to
-`DEFAULT_CLASS = SAFETY`. This handoff's own guard exists to catch precisely this —
-*"A test fails if a third safety gate ever enters the relaxed set"* — and it is
-firing. The test is doing its job; **the code drifted, not the test.**
+**Blocker 2 — ticket collisions in the live ledger. NOW GATED (commit `78ca8e6`).**
 
-In practice it cannot block today: `MIN_SIGNAL_SCORE` is `None`, so `SCORE_GATE`
-never fires and the adjustment only lowers a score nothing gates on. That is a
-reason it is *safe*, not a reason the guard should be loosened. **The two candidate
-fixes are a judgement call and neither has been made:**
-- **(a)** add `"LEARNING_ADJUSTMENT": STRATEGY` to `GATE_CLASSES` — it is a scoring
-  adjustment, genuinely strategy, and it is what the test was written to expect; or
-- **(b)** keep it SAFETY and drop it from `RELAXED_GATES`, restoring the set to six.
+`paper/state_audit.py` splits collisions by age, because `position_uid` stops new
+collisions and repairs no history:
 
-(a) is the honest one: the gate was only ever STRATEGY-in-spirit and is misfiled by
-omission. `gate_policy.py` was deliberately left alone earlier, so this was not
-touched without a decision.
+| | blocks? |
+|---|---|
+| two OPEN positions on one number | **BLOCKS** |
+| two post-fix records (they carry a uid) on one number | **BLOCKS** |
+| an OPEN position on a post-fix number | **BLOCKS** |
+| collisions confined to pre-fix records | reported only |
+| a post-fix record on a number a pre-fix record used | reported only |
 
-**2. Ticket collisions still exist in the live ledger.** Tickets **1000102** and
-**1000103** each name two genuinely different trades:
+A collision is the exact condition under which `close_position(ticket)` resolves to
+the wrong position, so a live one stops new entries. A pre-fix one is history, it
+can never be closed again, and no action can clear it — a permanent block is a block
+people learn to ignore, so it is counted, named in the summary, and excluded from
+every figure instead.
+
+`LEGACY_TICKET_COLLISION` is deliberately absent from `BLOCKING_FINDINGS`.
+
+**This also fixed a defect that made every check above necessary rather than merely
+nice:** the audit read the open book under `open_positions`, but
+`data/paper_account.json` and `data/paper_sessions/active.json` both spell it `open`.
+So on every real file it saw an **empty book**. The old fixtures wrote the same
+wrong key the reader wanted, so no test ever pointed it at a file the project
+actually produces — and an auditor that cannot see the open book cannot check it
+for anything.
+
+`tests/test_ticket_collision_gate.py` — 29 assertions, each case asserting the
+**opposite** of the one before it, so always-block and never-block both fail.
+Proven by mutation: disabling the detector flips the blocking cases to
+`may_trade=True`; making it always block flips the legacy case to `False`. It also
+reproduces the live ledger's own 21 records and asserts they do **not** block.
+
+**Ticket 1000102 / 1000103, the two with a post-fix record:**
 
 | ticket | dir | lots | entry | exit | profit | R | reason | uid |
 |---|---|---|---|---|---|---|---|---|
@@ -103,9 +134,12 @@ touched without a decision.
 | 1000103 | SELL | 0.07 | 4188.303 | 4186.494 | +12.66 | 0.20 | CLOSE ALL | — |
 | 1000103 | BUY | 0.07 | 4145.006 | 4139.053 | −42.13 | −1.01 | STOP | `8cfef65d` |
 
-The uid work stops *new* collisions. It does not repair history, and `close by
-ticket` is refused as ambiguous rather than guessing — so these are inert, but they
-are still there.
+**CORRECTION to the earlier report in this file.** It previously said two colliding
+tickets. That was an **undercount**: it compared distinct `position_uid` values, and
+the 19 pre-fix records have no uid at all, so most collisions were invisible to it.
+The true figure is **seven tickets carrying two or three different trades each** —
+1000098, 1000099, 1000100, 1000101, 1000102, 1000106, 1000107 — spanning 16 of the
+19 pre-fix records. All 19 are LEGACY.
 
 **3. 19 of 21 closed records carry no `position_uid`.** The backfill runs on restore
 of **open** positions; already-closed records are untouched. Only the two newest
@@ -129,6 +163,39 @@ The two newest closes, on the fixed path, are coherent: −1.01R stop-outs with
 
 **All 19 records with no `position_uid` are LEGACY for the same reason.**
 
+### THE LEGACY MARKER — `tools/legacy_records.py` (commit `62ce08b`)
+
+A **sidecar**, never an edit. The account file is opened read-only and its MD5 is
+asserted unchanged before and after (verified). A copy rather than a field, because
+the writer cannot tell an already-corrupt record from a good one and would stamp
+whatever it found — and because a marker that cannot be re-derived is a marker you
+have to trust.
+
+A record is pre-fix **iff it carries no `position_uid`**: the ticket fix gave every
+record it created one, so the absence of the key dates it. Legacy is the *default*
+for those, not a judgement about any single one. Each row carries a verbatim copy of
+the record, its reasons, and `counts_as_result: false`, so a consumer cannot read
+the profit without also reading that it means nothing.
+
+```
+data/legacy_records.json
+  closed records            21
+  post-fix (has uid)         2
+  LEGACY (no uid)           19
+    reused ticket           16 records across 7 tickets
+    outlier exit             2 records, tickets 1000100 and 1000101
+```
+
+`--check` verifies the sidecar still matches the account and exits non-zero if it
+does not, without writing. `data/` is gitignored, so the marker is live derived
+state rather than a committed artefact that goes stale.
+
+**THE MARKER IS NOT WIRED TO ANYTHING YET.** It is a file. The dashboard still lists
+the 19 legacy records as ordinary closed trades with full profit figures, and
+`/api/positions` reports `total_profit: 716.72`, which contains the 247.27 + 246.49
+= **493.76 of fabricated profit**. Until the marker is consumed, the headline
+balance movement is not a result.
+
 ### A FIELD-NAME TRAP — three of them, all verified
 
 The exit price is stored under a different name at each layer. Getting this wrong
@@ -143,6 +210,39 @@ produces a false "close_price is missing" alarm:
 `current is None` on **0 of 21** records, so the exit price *is* persisted. What is
 `None` is `exit_price`, which only appears in the server-down restore path.
 
+## THE OPEN BOOK ON DISK IS MISSING ITS IDENTITY — live defect, not yet fixed
+
+`paper/persistence.py::position_to_dict()` is a **second, older serialiser** used
+for the `open` list in the snapshot. `PaperPosition.to_dict()` was extended with the
+uid and the explorer attribution; this one was not. Verified on the two live
+positions that opened after the fix:
+
+```
+ticket 1000108: position_uid=''  profile=''  session=''  would_have_blocked ABSENT
+ticket 1000109: position_uid=''  profile=''  session=''  would_have_blocked ABSENT
+```
+
+…while `/api/positions` returns all of them correctly, because the dashboard reads
+the in-memory broker. So the live view is right and the **file on disk is not**.
+
+Why it matters, in order of severity:
+
+1. **An open position cannot be closed by `position_uid` across a restart.**
+   `load()` mints a fresh uid *and reissues a fresh ticket* (`_ensure_uid`,
+   `_reissue_ticket`), keeping the old number in `ticket_alias`. The identity the
+   whole collision fix rests on does not survive a restart — which is the exact
+   failure the fix was made to end, arriving by a different door.
+2. **Explorer attribution is destroyed for any open position on restart.**
+   `session` and `would_have_blocked` are the entire reason the explorer exists,
+   and they are not persisted. The handoff's own requirement 4 — attribution proven
+   on a real explorer trade — is satisfied live and lost on the next restart.
+3. `profile` and `version` are lost the same way, so a trade could be reclassified
+   in the metrics wall.
+
+The fix is to emit those keys in `position_to_dict()`, or better, to stop
+duplicating the schema and serialise the open book through `to_dict()`. Not done
+here: it changes the persisted shape of live state while two positions are open.
+
 ### ONE REAL DEFECT FOUND, NOT FIXED
 
 `paper/persistence.py:420` does `record.get("close_price")` on the dict returned by
@@ -151,46 +251,217 @@ produces a false "close_price is missing" alarm:
 (server-down restore only, not the live ledger) but wrong, and the key it wants is
 `current`. Not touched, as instructed.
 
+## THE RE-ARM — 2026-10-15, after every check passed
+
+Engine restarted **exactly once**, then entries enabled.
+
+```
+==================== targeted suites, all green ====================
+tests/test_ticket_close_safety.py        20 passed,  0 failed
+tests/test_parity.py                     59 passed,  0 failed
+tests/test_explorer_wall.py              62 passed,  0 failed
+tests/test_state_audit.py                38 passed,  0 failed
+tests/test_ticket_collision_gate.py      29 passed,  0 failed
+                                                    208 assertions, 0 failed
+```
+
+**One trap before the restart:** the engine must be started with
+`ALGOCORTEX_EXPLORER=1`, because `data/explorer_state.json` records the intent as
+active and `startup_reconcile()` halts on disagreement between the disk record and
+the env flag. Started without it the engine halts rather than trading.
+
+`data/explorer_state.json` also still listed **six** relaxed gates from before
+`deac85c` added the seventh. Nothing reads that field — `relaxed()` consults the
+code — so it could not halt, but it would have misled a reader. Refreshed with the
+project's own CLI (`explorer.py off` then `on`), which rewrites the list from
+`RELAXED_GATES`.
+
+### Verified from the engine API after the restart
+
+```
+GET /api/control/paper-trading/status
+enabled / state         : True / WAITING   INTERNAL AUTOPILOT: ON
+experiment_halt         : null
+explorer.active         : True    halt: null
+relaxed_gates           : 7  (the 6 + LEARNING_ADJUSTMENT)
+caps same_direction_max_open   4        (want 4)
+caps max_open_positions        8        (want 8)
+caps open_risk_cap_percent     2.0      (want 2.0)
+risk_per_trade_percent         0.5      (want 0.5)
+max_daily_loss_percent         3.0      (want 3.0)
+min_reward_risk                1.5
+mt5_enabled                    False    (want False)
+allow_live_account             False    (want False)
+can_reach_broker               False    (want False)
+balance / equity               10716.72 / 10734.14
+state_audit may_trade          True
+  blocking collisions          none
+  legacy collisions            1000098 1000099 1000100 1000101 1000102 1000106 1000107
+  post-fix collisions          none
+```
+
+**Ticket allocation proven, not assumed.** The persisted `next_ticket` reads
+`1000101`, *lower* than the highest ticket in the ledger, because
+`persistence.load()` stores a high-water mark (`stored_next - 1`). The number that
+matters comes from `_next_ticket()`, which recomputes against the live ledger on
+every issue. Verified against a temp copy through the real load path:
+
+```
+closed records restored : 21
+highest ticket in ledger: 1000107
+next ticket it would issue: 1000108   then 1000109, 1000110, 1000111
+```
+
+An earlier probe of mine wrongly reported `1000102`; it had reset the broker before
+copying the account, so it was reading an empty ledger. The corrected probe uses the
+real `persistence.load()`.
+
+### THE FIRST TRADES AFTER RE-ARM
+
+Two positions opened 3 seconds apart, both fully attributed. Reported from
+`/api/positions`, which is what the dashboard reads.
+
+**Trade 1 — ticket 1000108**
+
+| | |
+|---|---|
+| `position_uid` | `d91977f245f54e6aa2eb5278b336d889` |
+| instrument | XAUUSD (Gold, metals) |
+| direction / lots | BUY / 0.07 |
+| entry | 4148.313 |
+| stop | 4140.192 (risk 8.121) |
+| target | 4160.495 (reward 12.182) |
+| R:R | 1.5001 |
+| `profile` | EXPLORER |
+| `session` | asia |
+| `open_at_entry` | 0 |
+| `would_have_blocked` | 5 gates |
+
+**Trade 2 — ticket 1000109**
+
+| | |
+|---|---|
+| `position_uid` | `32ac5653659743a28ec5280c27f6c536` |
+| direction / lots | BUY / 0.07 |
+| entry | 4149.472 |
+| stop | 4140.192 (risk 9.280) |
+| target | 4163.392 (reward 13.920) |
+| R:R | 1.5000 |
+| `profile` | EXPLORER |
+| `session` | asia |
+| `open_at_entry` | 1 |
+| `would_have_blocked` | 4 gates |
+
+`would_have_blocked` on trade 1, the control group of the experiment:
+
+```
+ENTRY_LOCATION     [STRATEGY]  entry 0.30 ATR from resistance, inside the 0.35 tolerance
+INTO_TREND         [STRATEGY]  BUY into a confirmed downtrend
+REGIME_GATE        [STRATEGY]  TRENDING_DOWN, price below D1 and H4 EMA, 80% efficiency
+QUALITY_CHECKLIST  [STRATEGY]  4 of 9, confidence 49 against a bar of 55
+SESSION_TIME       [SAFETY]    outside London and New York hours
+```
+
+This is the attribution working end to end for the first time on live data, which
+is what the explorer exists to collect. Note the one SAFETY-classified gate in the
+list: it is relaxed by name, and `gate_policy` still calls it safety, so any report
+grouped by gate class counts it correctly.
+
+### A KEPT CONTROL FIRED — and it should be recorded as a success
+
+The third pass was refused with:
+
+```
+"Exposure protection: group 'metals' already has 2 open position(s); maximum is 2."
+```
+
+A group cap that is **not** in the relaxed set, doing its job, refusing a third
+concurrent gold position. It is a KEPT gate. This is the first evidence in the
+session that a non-relaxed safety control actually stops a trade.
+
+### THE DASHBOARD: THREE POSITIONS, TWO BOOKS, TWO BALANCES
+
+The Positions tab shows all three rows, correctly labelled:
+
+```
+Gold BUY  0.07 @ 4,148.31 · ticket 1000108 · SL 4,140.19 · TP 4,160.50 · +14.75
+Gold BUY  0.07 @ 4,149.47 · ticket 1000109 · SL 4,140.19 · TP 4,163.39 · +6.64
+Gold SELL 0.14 @ 4,165.59 · ticket 1000002 · external paper session · -0.39
+```
+
+The third row is the **stranded external position from 2026-10-12** — the one that
+"disappeared" in the earlier investigation. It is correctly marked
+`source: external`, `stranded: true`, `session_running: false`, `closable: false`,
+and carries an **empty `position_uid`**. The header shows `SAFE - MT5 DISABLED`.
+
+**But the summary tiles contradict both the top bar and the rows beneath them:**
+
+| where | balance | open | floating |
+|---|---|---|---|
+| top bar / `paper-trading/status` | **10,716.72** | **2** | 17.42 → −67.39 |
+| Positions panel tiles | **10,000.00** (`balance_origin: external paper session`) | **3** | **0.00** |
+
+So the Positions panel's BALANCE, OPEN, FLOATING and REALISED tiles are reading the
+**external session's** account, not the internal one the bot trades on. Two balances
+on one screen, and FLOATING reads 0.00 directly above rows showing +14.75 and +6.64.
+`exposure.groups.metals` also lists three XAUUSD against `max_per_group: 2`, so the
+external row consumes group exposure budget while the header excludes it from the
+open count. This is the two-books problem the external session was killed to end,
+still visible in the UI. **Not fixed here** — it is a display-source bug in the
+dashboard and out of scope for this pass.
+
 ### NOT DONE
 
-- **Step 5 did not run.** It needs a trade to open, and entries are paused.
-- **No restart was performed.** The engine is the one already running (`python -u
-  run.py`, pid 2808, listening on 127.0.0.1:8000) and was left alone.
+- **The close of the first trade was still being watched when this was written.**
+  Both positions were drifting toward their stop at 4140.192 with floating −67.39
+  against a 3% daily cap of ~321. No CLOSE ALL was issued and no manual trade was
+  placed; the exits are the bot's own stop or target.
+- **The open-book persistence defect above is unfixed** — the two serialisers.
+- **The LEGACY marker is not consumed by anything.** The dashboard still shows the
+  19 legacy records, and `total_profit` still contains ~493.76 of fabricated profit.
 - **`data/paper_account.json` and `db/algo_cortex.db` were copied to
-  `backup_prework_20261015_020216/` before any work.** The account file MD5 is
-  unchanged across every test run this session:
-  `0C07C3A582BED6D358B08AC42E1BCE58`.
+  `backup_prework_20261015_020216/` before any work**, plus a copy of the account
+  immediately before the restart. MD5 `0C07C3A582BED6D358B08AC42E1BCE58` was
+  unchanged across every test run. It moved only when the engine restarted and
+  rewrote its own snapshot, which is expected — compare balance and counts, not the
+  hash.
+- **7 tracked backup files in 4 other `backup_*` directories were left alone**, as
+  instructed. `backup_*/` in `.gitignore` does not untrack anything already indexed.
 
-### VERIFIED FROM THE ENGINE API (read-only, no POST)
+### WHAT A READER SHOULD DO NEXT
 
-`GET /api/control/paper-trading/status` at 2026-10-15 01:07 UTC:
+1. **Wire the LEGACY marker into the dashboard** so the 19 pre-fix records are
+   labelled and excluded from `total_profit`. Until then the balance movement is not
+   a result, and this is the single highest-value fix on the list.
+2. **Fix `position_to_dict()`** so the open book on disk carries `position_uid`,
+   `profile`, `version`, `session`, `open_at_entry` and `would_have_blocked`. Until
+   then a restart costs every open position its identity and its attribution. Prefer
+   deleting the duplicate schema and serialising the open book through `to_dict()`.
+3. **Point the Positions summary tiles at the internal book.** The external session
+   is dead; its balance should not be the one on screen.
+4. **Decide what to do with external ticket 1000002.** It is displayed with an empty
+   uid on a number that has named three different trades. It cannot be closed from
+   the screen and must never be actioned by ticket.
+5. Then collect explorer trades. `explorer.report.trades` counts the 4 pre-existing
+   ones only; the two opened here are the first with live attribution.
+
+### TO PAUSE AGAIN
+
+`POST /api/control/paper-trading {"enabled": false}`. `may_open()` is the last gate
+before an entry and its first check is `if not self.enabled: return False`, so
+nothing can be opened while paused, independent of every other gate. The engine
+keeps running so the heartbeat and dashboard stay readable.
+
+**To restart, the env flag is not optional:**
 
 ```
-enabled=false  state=OFF  label="INTERNAL AUTOPILOT: OFF"
-open_positions=0  balance=10716.72  equity=10716.72  passes=309
-experiment_halt=null  experiment_profile={active:false, changed:{}}
-confidence_bar=55.0  entry_location_atr=0.35  quality_floor=4   (shipped values)
-explorer.active=true   explorer.halt=null
-explorer.relaxed_gates = 7  (the 6 + LEARNING_ADJUSTMENT)
-position_caps   : same_direction_max_open=4  max_open_positions=8  open_risk_cap_percent=2.0
-effective       : risk_per_trade_percent=0.5  max_daily_loss_percent=3.0
-                  min_reward_risk=1.5  mt5_enabled=false  allow_live_account=false
-can_reach_broker = False   (MT5_ENABLED and ALLOW_LIVE_ACCOUNT, guard.py:305)
-sample          : counted=4/50, counted_all_versions=13, earlier_version legacy-untagged=9
+ALGOCORTEX_EXPLORER=1 python -u run.py
 ```
 
-All the **risk** numbers are exactly right. What fails is the ticket/uid integrity
-and the explorer guard above.
-
-### TO RE-ARM, IN ORDER
-
-1. Decide the `LEARNING_ADJUSTMENT` classification — (a) or (b). Then
-   `python tests/test_explorer_wall.py` must be **61 passed, 0 failed**.
-2. Re-run all three: `test_ticket_close_safety`, `test_parity`, `test_explorer_wall`.
-3. Restart **once**.
-4. Re-read the API: unique tickets, no new collisions, explorer active, caps
-   4/8/2.0%, risk 0.5%, daily loss 3.0%, `can_reach_broker` False.
-5. Only then `POST /api/control/paper-trading {"enabled": true}`.
+`data/explorer_state.json` records the intent as active, and
+`explorer.startup_reconcile()` halts on disagreement between that record and the
+flag. Without it the engine halts instead of trading — by design, and the same
+shape as the experiment's two-switch rule.
 
 ---
 
