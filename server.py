@@ -724,7 +724,28 @@ class Handler(BaseHTTPRequestHandler):
                         "error": str(error),
                     }
 
-                open_rows = internal_open + external.get("open", [])
+                # ARCHIVED, NOT OPEN.
+                #
+                # The external session was stopped on 2026-10-12 with one
+                # position live. The view reconstructs it from the event
+                # log forever, marked `stranded`, because the ENTRY is
+                # real and no EXIT will ever exist.
+                #
+                # It used to be merged into `open`, so the Positions
+                # screen showed three open positions while the header
+                # said two, and the group-exposure list counted a third
+                # XAUUSD against a cap of two. Both were wrong: nobody
+                # owns it, it cannot be closed, and its -0.39 mark will
+                # never resolve into a result.
+                #
+                # It is NOT deleted. The row keeps its entry, stop,
+                # target and mark, and is returned under `archived` where
+                # it is visible and inert.
+                archived = list(external.get("archived") or [])
+                live_external = [r for r in (external.get("open") or [])
+                                 if not r.get("stranded")]
+
+                open_rows = internal_open + live_external
                 closed_rows = external.get("closed", []) + \
                     internal_closed
 
@@ -804,10 +825,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({
                     "open": open_rows,
                     "closed": closed_rows,
+                    "archived": archived,
                     "account": account,
                     "external": {
                         "running": external.get("running"),
-                        "open": len(external.get("open", [])),
+                        "open": len(live_external),
+                        "archived": len(archived),
                         "closed": len(external.get("closed", [])),
                         "last_pass_at": external.get("last_pass_at"),
                         "note": (

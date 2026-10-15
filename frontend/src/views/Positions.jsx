@@ -169,9 +169,35 @@ const floating =
       {data?.external && (
         <div className="tiny faint">
           External paper session: {data.external.open} open,{' '}
+          {data.external.archived ?? 0} archived,{' '}
           {data.external.closed} closed ·{' '}
           {data.external.running ? 'running' : 'not running'} ·{' '}
           {data.external.note}
+        </div>
+      )}
+
+      {!!data?.archived?.length && (
+        <div className="card">
+          <div className="tiny faint">
+            ARCHIVED — NOT OPEN. An entry with no exit, in a paper
+            session that was stopped. Nobody owns it, it cannot be
+            closed, and a mark on it is not a result. Kept rather than
+            deleted, and excluded from every tile and total above.
+          </div>
+          <div className="stack" style={{ marginTop: 10 }}>
+            {data.archived.map((p) => (
+              <div key={`archived-${p.ticket}`} className="row">
+                <div>
+                  <strong>{p.canonical}</strong>{' '}
+                  <span className="tiny faint">
+                    {p.direction} {p.lots} lots @ {p.entry} · ticket{' '}
+                    {p.ticket} · {p.state} · SL {p.stop_loss} · TP{' '}
+                    {p.take_profit} · mark {money(p.profit, true)}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

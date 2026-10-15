@@ -288,12 +288,31 @@ def external_positions(price=None):
         # Not open any more - stranded. Somebody stopped the process
         # while these were live, so there will never be an exit for
         # them and no price will ever move them again.
+        #
+        # ARCHIVED_ABANDONED, not OPEN. It is the state the position is
+        # in: an entry with no exit, in a session that died, that nobody
+        # owns. Calling it OPEN put a position nobody can close, holding
+        # a mark that will never resolve, into the same list as live
+        # exposure - and it was counted in the open total and the group
+        # exposure, so the screen claimed more risk than the account had
+        # and the numbers disagreed with the header.
+        #
+        # Nothing is deleted. The row is still built, still carries its
+        # entry, stop, target and mark, and is still returned - under
+        # `archived`, where it is visible and inert.
         for row in open_rows:
             row["stranded"] = True
             row["session_running"] = False
+            row["state"] = "ARCHIVED_ABANDONED"
+            row["note"] = (
+                "An entry with no exit, in a paper session that was "
+                "stopped. It is not open exposure, it cannot be closed, "
+                "and its mark is not a result. Retained for the record."
+            )
 
     return {
         "open": open_rows,
+        "archived": [r for r in open_rows if r.get("stranded")],
         "closed": closed_rows,
         "balance": last.get("balance"),
         "equity": last.get("equity"),
