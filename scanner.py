@@ -167,13 +167,30 @@ def _group_exposure(group, canonical_candidate):
     return count
 
 
-MAX_POSITIONS_PER_GROUP = 2   # at most 2 positions per group at once
+# The per-group concentration cap is a NAMED SAFETY gate.
+#
+# It used to be a bare `MAX_POSITIONS_PER_GROUP = 2` defined right here,
+# with no name, no gate_policy entry, and no dashboard row. It refused a
+# real trade on 2026-10-15 - the third concurrent gold position - and the
+# only record was a sentence in `skipped`. A cap that cannot be named
+# cannot be counted, classified, or grouped in a report, and it silently
+# defeated the explorer's same-direction raise from 2 to 4 because
+# metals is capped at 2 regardless.
+#
+# The VALUE now lives in config.py, next to the caps it constrains, and
+# it is named. Kept at 2 by decision.
+GROUP_CAP = "GROUP_CAP"
+
+# Kept as a module attribute so existing importers of
+# scanner.MAX_POSITIONS_PER_GROUP keep working. config.py is the single
+# source of truth; this is an alias, not a second definition.
+MAX_POSITIONS_PER_GROUP = config.MAX_POSITIONS_PER_GROUP
 
 
 def may_open_with_exposure(canonical):
     """
     Return (allowed, reason).  allowed is False if opening a position
-    in the same group would exceed MAX_POSITIONS_PER_GROUP.
+    in the same group would exceed config.MAX_POSITIONS_PER_GROUP.
 
     An instrument with no known group is refused rather than allowed
     through. Nothing in the current call path can produce one — the
@@ -187,28 +204,84 @@ def may_open_with_exposure(canonical):
     """
     if not canonical:
         return False, (
-            "Exposure protection: no instrument was supplied, so its "
-            "exposure cannot be counted."
+            "GROUP_CAP: no instrument was supplied, so its exposure "
+            "cannot be counted."
         )
 
     group = INSTRUMENT_GROUP.get(canonical)
 
     if not group:
         return False, (
-            f"Exposure protection: {canonical} has no known group, so "
-            "its exposure cannot be counted against the limit."
+            f"GROUP_CAP: {canonical} has no known group, so its "
+            "exposure cannot be counted against the limit."
         )
 
     existing = _group_exposure(group, canonical)
 
-    if existing >= MAX_POSITIONS_PER_GROUP:
+    if existing >= config.MAX_POSITIONS_PER_GROUP:
         return False, (
-            f"Exposure protection: group '{group}' already has "
-            f"{existing} open position(s); maximum is "
-            f"{MAX_POSITIONS_PER_GROUP}."
+            f"GROUP_CAP: group '{group}' already has {existing} open "
+            f"position(s); maximum is "
+            f"{config.MAX_POSITIONS_PER_GROUP}. Gold and silver are "
+            f"both 'metals', so metals stays capped at "
+            f"{config.MAX_POSITIONS_PER_GROUP} whatever the "
+            f"same-direction cap allows."
         )
 
     return True, None
+
+
+def record_group_cap_refusal(decisions, canonical, signal, reason):
+    """
+    Write a GROUP_CAP refusal onto the decision row, in the fields the
+    dashboard and the gate reports actually read.
+
+    It used to be written only to `skipped`, which is a sentence with
+    no name in it. On 2026-10-15 this cap refused the third concurrent
+    gold position and left nothing behind that could be counted,
+    classified, or grouped by gate: a report cannot show a refusal it
+    cannot name, and core/gate_policy.py had no entry to classify it
+    against.
+
+    `blocking_rule` and `gate_class` are set ONLY when the signal would
+    otherwise have been tradeable. A signal already refused for another
+    reason keeps that reason, because GROUP_CAP is moot when nothing was
+    going to be opened anyway, and overwriting the real cause would
+    hide it.
+
+    The row's `blocking_rule` stays forwarded verbatim from the signal,
+    which remains authoritative for every refusal the decision layer
+    makes. This names the one refusal that happens after it said yes.
+    """
+    if not isinstance(decisions, dict) or canonical not in decisions:
+        return False
+
+    row = decisions.get(canonical) or {}
+    already_refused = (row.get("decision") not in (None, "SIGNAL")
+                       or bool(row.get("blocking_rule")))
+
+    if already_refused:
+        return False
+
+    from core import gate_policy
+
+    reasons = list(row.get("all_reasons") or []) + ([reason] if reason
+                                                     else [])
+
+    decisions[canonical] = dict(
+        row,
+        blocking_rule=GROUP_CAP,
+        gate_class=gate_policy.classify(GROUP_CAP),
+        skipped=reason,
+        all_reasons=reasons,
+        reasons=reasons,
+    )
+
+    if isinstance(signal, dict) and signal.get("decision") == "SIGNAL":
+        signal["blocking_rule"] = GROUP_CAP
+        signal["gate_class"] = gate_policy.classify(GROUP_CAP)
+
+    return True
 
 
 def _round_score(value):
@@ -1039,9 +1112,11 @@ class Scanner:
                         "skipped": blocked_reason,
                     }
                 elif not exposed:
-                    self._decisions[canonical] |= {
-                        "skipped": exposure_reason,
-                    }
+                    # Named, not just a sentence. A refusal the reports
+                    # cannot name is a refusal nobody can learn from.
+                    record_group_cap_refusal(
+                        self._decisions, canonical, signal, exposure_reason,
+                    )
                 else:
                     # Collected, not opened.
                     #
@@ -1116,9 +1191,9 @@ class Scanner:
             )
 
             if not exposed:
-                self._decisions[canonical] |= {
-                    "skipped": exposure_reason,
-                }
+                record_group_cap_refusal(
+                    self._decisions, canonical, signal, exposure_reason,
+                )
                 continue
 
             outcome = signal_engine.open_position(

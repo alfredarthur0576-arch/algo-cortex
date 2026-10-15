@@ -120,6 +120,16 @@ KEPT_GATES = (
     "OPEN_RISK_CAP",           # combined stop risk over 2.0%
     "SAME_DIRECTION_MAX_OPEN",  # cap 4
     "MAX_OPEN_POSITIONS",      # cap 8
+    # Cap 2 per instrument group. KEPT, and SAFETY.
+    #
+    # This one is stricter than anything the explorer raises, and that is
+    # the point. XAUUSD and XAGUSD are both `metals`, so GROUP_CAP
+    # refuses the third precious-metal position before the same-direction
+    # cap of 4 can ever be reached. **Gold is capped at 2 per group,
+    # whatever SAME_DIRECTION_MAX_OPEN says.** Evidence the explorer
+    # gathers about four same-direction positions must therefore come
+    # from different groups, never from one instrument.
+    "GROUP_CAP",
     "DAILY_LOSS",              # 3.0%
     "STATE_CONSISTENCY",       # paper records disagree
     "STOP_LOSS",               # no stop means no trade

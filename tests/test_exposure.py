@@ -323,9 +323,30 @@ def test_scanner_wiring():
         "an `or` here would let one gate alone authorise a trade",
     )
 
+    # The refusal must still be recorded, with its reason.
+    #
+    # This used to assert the literal text '"skipped": exposure_reason',
+    # which pinned the old formatting rather than the behaviour: it said
+    # nothing about whether the refusal was NAMED, and the whole point
+    # of the change is that it now is. The cap moved to config and became
+    # GROUP_CAP, so the recording goes through
+    # record_group_cap_refusal() instead of a bare dict write.
+    #
+    # Both halves are asserted, and the naming half is new - a refusal
+    # that is only a sentence cannot be counted or classified by a gate
+    # report, which is the defect this replaced.
     check(
         "a refusal is recorded with its reason",
-        '"skipped": exposure_reason' in source,
+        "exposure_reason," in source
+        and "record_group_cap_refusal(" in source,
+        "the exposure refusal is no longer passed to a recorder",
+    )
+
+    check(
+        "and it is recorded under a NAME, not only as a sentence",
+        "blocking_rule=GROUP_CAP" in source
+        and "skipped=reason" in source,
+        "a refusal nothing can classify is a refusal nothing can report",
     )
 
 

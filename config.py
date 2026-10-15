@@ -1196,6 +1196,49 @@ SAME_DIRECTION_COOLDOWN_MINUTES = 60  # LEGACY - not consulted
 SAME_DIRECTION_MAX_OPEN = 2
 
 
+# ---- How many positions may be open in one GROUP at once ---------
+#
+# MOVED HERE FROM scanner.py, WHERE IT WAS A BARE MODULE CONSTANT.
+#
+# It was `MAX_POSITIONS_PER_GROUP = 2` sitting in scanner.py with no
+# name, no table entry and no dashboard row. It refused a real trade -
+# on 2026-10-15 it stopped the third concurrent gold position - and the
+# only trace it left was a sentence in a `skipped` field, with no gate
+# name and no gate class. Three consequences, all real:
+#
+#   * It could not appear in any report grouped by gate, because it was
+#     not a gate. A report cannot show a refusal it cannot name.
+#   * It was invisible to core/gate_policy.py, so the dashboard's
+#     SAFETY/STRATEGY column had nothing to print.
+#   * The explorer's own design note says a gate that is neither in
+#     KEPT_GATES nor RELAXED_GATES "cannot quietly become a blocker in
+#     explorer mode by omission". This one did exactly that - and it
+#     blocks HARDER than anything the explorer allows.
+#
+# WHY IT IS STILL 2, AND WHY THAT MATTERS MORE THAN THE OTHER CAPS
+#
+# **Gold is capped at 2 per instrument group, whatever the
+# same-direction cap says.**
+#
+# The explorer raises SAME_DIRECTION_MAX_OPEN from 2 to 4. That raise
+# cannot be exercised on metals: XAUUSD and XAGUSD are both in the
+# `metals` group, so the group cap of 2 refuses the third position
+# first. Any evidence the explorer gathers about "four same-direction
+# positions" has to come from positions spread across DIFFERENT groups -
+# never from a single instrument.
+#
+# This is the control that actually did the work. It is deliberately
+# stricter than the caps the explorer advertises, and it is a SAFETY
+# gate: a third correlated position in one group is one bet at three
+# times the intended risk, sharing a stop, and no amount of relaxed
+# strategy gate should be able to authorise it.
+#
+# The aggregate ceiling this implies across the enabled set is
+# 5 groups x 2 = 10, so the explorer's max_open_positions of 8 is still
+# the binding total. The group cap binds per group, not overall.
+MAX_POSITIONS_PER_GROUP = 2
+
+
 # ============================================================
 # SIGNALS
 # ============================================================

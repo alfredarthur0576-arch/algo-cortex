@@ -130,6 +130,20 @@ GATE_CLASSES = {
     "SESSION_FILTER": SAFETY,
     # The session gate that runs after the plan exists.
     "SESSION_TIME": SAFETY,
+    # A third position in one instrument group. Gold and silver are both
+    # `metals`, so this refuses the third concurrent precious-metal
+    # position at 2, BEFORE the same-direction cap the explorer raises to
+    # 4 is ever reached.
+    #
+    # SAFETY because it is the one cap that must not be relaxed by a
+    # strategy opinion: correlated positions sharing a stop are one bet at
+    # N times the intended risk, and no argument about the market makes
+    # the third one a separate bet.
+    #
+    # It was enforced for a long time as an unnamed constant in
+    # scanner.py, so this entry gives a name to something that was
+    # already refusing. See config.MAX_POSITIONS_PER_GROUP.
+    "GROUP_CAP": SAFETY,
     # ---- STRATEGY -----------------------------------------------
     "NO_BIAS": STRATEGY,
     "SCORE_GATE": STRATEGY,
