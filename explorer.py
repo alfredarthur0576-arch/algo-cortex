@@ -88,6 +88,46 @@ RELAXED_GATES = (
     "INTO_TREND",
     "ENTRY_LOCATION",
     "CONFIDENCE_BAR",
+    # Named so the set is complete and the intent is explicit.
+    #
+    # It does not currently block anything: MIN_SIGNAL_SCORE is None,
+    # so SCORE_GATE never fires and the adjustment only lowers a score
+    # that nothing gates on. It is listed so that if a score floor is
+    # ever reinstated the explorer cannot be blocked by it by accident,
+    # and so "compute it, do not act on it" is written down rather than
+    # true by coincidence.
+    "LEARNING_ADJUSTMENT",
+)
+
+# The rule: if no KEPT safety check blocks, the bot trades.
+#
+# KEPT_GATES may block. RELAXED_GATES are computed on every pass,
+# recorded as would_have_blocked, and then ignored.
+#
+# KEPT_GATES is an ALLOWLIST, not a list of things to relax. Anything
+# not named in KEPT_GATES and not named in RELAXED_GATES is neither
+# explicitly relaxed nor explicitly kept, and `kept()` refuses to
+# assume it can block - so a gate added later cannot quietly become a
+# blocker in explorer mode by omission.
+KEPT_GATES = (
+    "NO_BIAS",                 # no direction at all
+    "SESSION_FILTER",          # market closed, time to close, weekend, rollover
+    "NO_QUOTE",                # no price to trade
+    "PROVENANCE",              # whose data is this
+    "SPREAD",                  # unknown or zero spread
+    "PLAN_OR_SIZING",          # no plan, or sizing failed
+    "MIN_REWARD_RISK",         # below 1.5
+    "OPEN_RISK_CAP",           # combined stop risk over 2.0%
+    "SAME_DIRECTION_MAX_OPEN",  # cap 4
+    "MAX_OPEN_POSITIONS",      # cap 8
+    "DAILY_LOSS",              # 3.0%
+    "STATE_CONSISTENCY",       # paper records disagree
+    "STOP_LOSS",               # no stop means no trade
+    "TAKE_PROFIT",
+    "RISK_GOVERNOR",
+    "SCORE_GATE",
+    "MARKET_CLOSED",
+    "QUOTE_MISMATCH",
 )
 
 # TWO OF THESE ARE SAFETY-CLASSIFIED, AND THAT IS DELIBERATE.
@@ -240,6 +280,22 @@ def active():
 def relaxed(rule):
     """Should this gate's refusal be ignored?"""
     return active() and rule in RELAXED_GATES
+
+
+def kept(rule):
+    """
+    May this rule block in explorer mode?
+
+    True only for a rule on the KEPT allowlist. A rule that is neither
+    kept nor relaxed - a gate someone adds later - returns False,
+    meaning `relaxed()` will be asked next and, if it is not in
+    RELAXED_GATES either, the gate falls through to the standard chain.
+
+    This is the fail-safe direction on purpose: an unknown gate is not
+    silently given permission to block a trade that the whole point of
+    the explorer is to take, but it is also not silently granted a pass.
+    """
+    return rule in KEPT_GATES
 
 
 def open_risk_cap_percent():
