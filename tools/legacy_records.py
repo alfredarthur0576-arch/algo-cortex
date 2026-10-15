@@ -71,19 +71,20 @@ if _ROOT not in sys.path:
 ACCOUNT = os.path.join(_ROOT, "data", "paper_account.json")
 SIDECAR = os.path.join(_ROOT, "data", "legacy_records.json")
 
-# The ticket fix, and the only thing that can date a record after it.
-UID_KEY = "position_uid"
+# The classifier lives in paper/legacy.py so this tool, the server and
+# any test cannot disagree about which records are results. It used to be
+# defined here, which meant the tool and the dashboard could each hold a
+# different opinion of the same ledger - and the dashboard's opinion is
+# the one nobody sees.
+from paper import legacy  # noqa: E402
 
-# r_multiple outside this cannot come from the trade's own target or
-# stop. config.MIN_REWARD_RISK is 1.5, so a target is about +1.5R, and a
-# stop is -1.0R before slippage.
-OUTLIER_HIGH = 2.0
-OUTLIER_LOW = -1.5
+ACCOUNT = os.path.join(_ROOT, "data", "paper_account.json")
+SIDECAR = os.path.join(_ROOT, "data", "legacy_records.json")
 
-REASON_NO_UID = "NO_POSITION_UID"
-REASON_REUSED = "TICKET_REUSED"
-REASON_OUTLIER = "EXIT_PRICE_OUTLIER"
-REASON_CROSSES = "CROSSES_FIX"
+REASON_NO_UID = legacy.NO_UID
+REASON_REUSED = legacy.REUSED_TICKET
+REASON_OUTLIER = legacy.OUTLIER_EXIT
+REASON_CROSSES = legacy.CROSSES_FIX
 
 
 def _md5(path):
@@ -99,104 +100,107 @@ def _as_float(value):
 
 
 def build(account_state):
-    """Classify every closed record. Pure: takes the dict, returns the marker."""
+    """
+    Classify every closed record. Pure: takes the dict, returns the marker.
+
+    A thin wrapper over paper.legacy.classify_all. The logic used to be
+    duplicated here, which meant this tool and the dashboard could each
+    hold a different opinion of the same ledger - and the dashboard's
+    opinion is the one nobody sees. There is now ONE classifier, and the
+    server and this tool both call it.
+    """
     closed = [r for r in (account_state.get("closed") or [])
               if isinstance(r, dict)]
 
-    post_fix = [r for r in closed if r.get(UID_KEY)]
-    pre_fix = [r for r in closed if not r.get(UID_KEY)]
+    split = legacy.classify_all(closed)
+    by_index = {row["index"]: row for row in split["untrusted"]}
+    overlap_by_index = {row["index"]: row
+                        for row in split["trusted_overlaps"]}
 
-    pre_tickets = {}
-    for r in pre_fix:
-        pre_tickets.setdefault(r.get("ticket"), []).append(r)
-    post_tickets = {r.get("ticket") for r in post_fix}
+    rows = []
+    for index, record in enumerate(closed):
+        verdict = by_index.get(index)
+        overlap = overlap_by_index.get(index)
 
-    legacy = []
-    for index, r in enumerate(pre_fix):
-        reasons = [REASON_NO_UID]
-        ticket = r.get("ticket")
+        if verdict is None and overlap is None:
+            continue
 
-        siblings = pre_tickets.get(ticket) or []
-        if len(siblings) > 1:
-            reasons.append(REASON_REUSED)
+        reasons = (verdict or overlap)["reasons"]
+        entry = legacy.as_float(record.get("entry"))
+        exit_price = legacy.as_float(record.get("current"))
+        move = (None if entry is None or exit_price is None
+                else abs(exit_price - entry))
 
-        r_multiple = _as_float(r.get("r_multiple"))
-        entry = _as_float(r.get("entry"))
-        exit_price = _as_float(r.get("current"))
-        move = None
-        if entry is not None and exit_price is not None:
-            move = abs(exit_price - entry)
-
-        if r_multiple is not None and not (
-            OUTLIER_LOW <= r_multiple <= OUTLIER_HIGH
-        ):
-            reasons.append(REASON_OUTLIER)
-
-        crosses_fix = ticket in post_tickets
-        if crosses_fix:
-            reasons.append(REASON_CROSSES)
-
-        legacy.append({
+        rows.append({
             "index": index,
             "legacy": True,
-            "ticket": ticket,
+            "trustworthy": verdict is None,
+            "ticket": record.get("ticket"),
             "reasons": reasons,
             # A verbatim copy, so the marker stands alone and the reason
             # can be read against the numbers it is about.
-            "record": r,
+            "record": record,
             "observed": {
-                "direction": r.get("direction"),
-                "lots": r.get("lots"),
+                "direction": record.get("direction"),
+                "lots": record.get("lots"),
                 "entry": entry,
                 "exit_price": exit_price,
                 "move_in_price": move,
-                "profit": r.get("profit"),
-                "r_multiple": r_multiple,
-                "exit_cost": r.get("exit_cost"),
-                "close_reason": r.get("close_reason"),
+                "profit": record.get("profit"),
+                "r_multiple": legacy.as_float(record.get("r_multiple")),
+                "exit_cost": record.get("exit_cost"),
+                "close_reason": record.get("close_reason"),
             },
             # Stated on every row so no consumer can read the profit
             # without also reading that it means nothing.
-            "counts_as_result": False,
+            "counts_as_result": verdict is None,
             "note": (
-                "Written before position_uid existed. Its profit is not a "
+                "Reported, not condemned: a record the ticket fix created, "
+                "whose number an older record also used. It is a real "
+                "trade, closed by uid."
+                if verdict is None else
+                "Written before position_uid existed, or carrying an R its "
+                "own target and stop cannot produce. Its profit is not a "
                 "verified close and must not appear in any total."
             ),
         })
 
-    reused_tickets = sorted(t for t, rs in pre_tickets.items() if len(rs) > 1)
-    outlier_tickets = sorted(
-        {row["ticket"] for row in legacy if REASON_OUTLIER in row["reasons"]}
-    )
+    untrusted = [r for r in rows if not r["trustworthy"]]
 
     return {
-        "version": 1,
+        "version": 2,
         "kind": "legacy record marker",
         "basis": (
             "A closed record is pre-fix iff it carries no position_uid. "
             "The ticket fix gave every record it created one, so the "
-            "absence of the key dates the record to before the fix."
+            "absence of the key dates the record to before the fix. A "
+            "record is also untrustworthy when its r_multiple is outside "
+            "what its own target and stop can produce. The classification "
+            "itself lives in paper/legacy.py."
         ),
         "source": os.path.relpath(ACCOUNT, _ROOT).replace("\\", "/"),
         "counts": {
-            "closed_total": len(closed),
-            "post_fix": len(post_fix),
-            "pre_fix_legacy": len(legacy),
+            "closed_total": split["total"],
+            "post_fix": split["post_fix_count"],
+            "pre_fix_legacy": split["pre_fix_count"],
+            "untrusted": split["untrusted_count"],
+            "trusted": split["trusted_count"],
             "legacy_with_reused_ticket": sum(
-                1 for row in legacy if REASON_REUSED in row["reasons"]),
+                1 for r in untrusted if REASON_REUSED in r["reasons"]),
             "legacy_with_outlier_exit": sum(
-                1 for row in legacy if REASON_OUTLIER in row["reasons"]),
-            "reused_tickets": len(reused_tickets),
+                1 for r in untrusted if REASON_OUTLIER in r["reasons"]),
+            "reused_tickets": len(split["reused_tickets"]),
         },
-        "reused_tickets": reused_tickets,
-        "outlier_tickets": outlier_tickets,
+        "reused_tickets": split["reused_tickets"],
+        "outlier_tickets": split["outlier_tickets"],
         "post_fix_records": [
-            {"ticket": r.get("ticket"), "position_uid": r.get(UID_KEY),
+            {"ticket": r.get("ticket"),
+             "position_uid": r.get(legacy.UID_KEY),
              "direction": r.get("direction"), "lots": r.get("lots"),
              "entry": r.get("entry"), "r_multiple": r.get("r_multiple")}
-            for r in post_fix
+            for r in split["trusted"]
         ],
-        "legacy": legacy,
+        "legacy": rows,
     }
 
 

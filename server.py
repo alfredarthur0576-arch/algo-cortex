@@ -679,7 +679,7 @@ class Handler(BaseHTTPRequestHandler):
                 # can show which exposure cap is close to binding.
                 # Without them the dashboard shows six open trades and
                 # no indication that four of them are the same bet.
-                from scanner import MAX_POSITIONS_PER_GROUP
+                from scanner import MAX_POSITIONS_PER_GROUP  # noqa: F401
 
                 groups = {}
                 for position in broker.open_positions():
@@ -737,21 +737,69 @@ class Handler(BaseHTTPRequestHandler):
 
                 account = broker.summary()
 
-                # When the external session is the thing trading, its
-                # balance and equity are the ones that moved. Showing
-                # the idle internal account's figures beside its live
-                # positions reads as a frozen dashboard.
-                if external.get("balance") is not None and (
-                    external.get("open") or external.get("closed")
-                ):
-                    account = dict(account)
+                # The tiles must read the LIVE book.
+                #
+                # This block used to overwrite `balance` and `equity`
+                # with the external session's figures whenever that
+                # session held any row at all. That session was killed
+                # on 2026-10-12, but it still has one stranded position
+                # reconstructed from its event log, so the condition
+                # stayed true forever and the override never lifted.
+                #
+                # The result was a Positions screen showing the DEAD
+                # session's 10,000.00 above live rows worth +14.75, and -
+                # because the tile derives floating as equity - balance
+                # and realised as balance - starting_balance - both of
+                # which had been overwritten too - a FLOATING tile of
+                # 0.00 and a REALISED tile of 0.00, directly above rows
+                # carrying money.
+                #
+                # The internal book is the governing account and the only
+                # one the risk controls can see, so its figures are the
+                # ones on screen. The external session's numbers are
+                # reported beside them, never in place of them.
+                account = dict(account)
+                account["balance_origin"] = "internal paper account"
+                account["open_positions_live"] = len(internal_open)
+                account["open_positions_displayed"] = len(open_rows)
+
+                if external.get("balance") is not None:
                     account["external_balance"] = external["balance"]
                     account["external_equity"] = external.get("equity")
-                    account["balance"] = external["balance"]
-                    account["equity"] = external.get("equity")
-                    account["balance_origin"] = (
-                        "external paper session"
+                    account["external_note"] = (
+                        "The external paper session was stopped on "
+                        "2026-10-12. Its figures are shown for reference "
+                        "only and are NOT the account the bot trades on."
                     )
+
+                # Every statistic, with and without the records that
+                # cannot be believed.
+                #
+                # 19 of 23 closed records predate the ticket fix, and two
+                # of them carry an exit price ~35 points from entry with
+                # an R near 6 on a 1.5R target. Counting them produced an
+                # 82.6% win rate and a 6.36 profit factor over wreckage.
+                # Both figures are returned, and the one to quote is named
+                # `excluding_untrusted`.
+                try:
+                    from paper import legacy as _legacy
+
+                    account["figures"] = _legacy.figures(
+                        list(broker.closed),
+                        starting_balance=broker.starting_balance,
+                    )
+                    account["total_profit_untrusted"] = (
+                        account["figures"]["including_untrusted"]
+                        .get("net_profit")
+                    )
+                    account["untrusted_count"] = (
+                        account["figures"]["counts"]["untrusted"]
+                    )
+                except Exception as error:
+                    # A missing figure must not take the screen down, and
+                    # it must not be reported as zero - that would look
+                    # like a real result.
+                    account["figures"] = {"error": str(error)}
 
                 self._json({
                     "open": open_rows,
@@ -765,11 +813,12 @@ class Handler(BaseHTTPRequestHandler):
                         "note": (
                             "External paper session rows are managed by "
                             "another process and cannot be closed from "
-                            "this screen."
+                            "this screen. They are NOT counted in the "
+                            "tiles above, which read the live book."
                         ),
                     },
                     "exposure": {
-                        "max_per_group": MAX_POSITIONS_PER_GROUP,
+                        "max_per_group": config.MAX_POSITIONS_PER_GROUP,
                         "max_open": config.MAX_OPEN_POSITIONS,
                         "groups": groups,
                     },

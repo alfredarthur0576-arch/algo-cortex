@@ -40,11 +40,34 @@ const floating =
     ? account.equity - account.balance
     : account.floating_profit ?? 0;
 
-const realised =
-  account.balance != null && account.starting_balance != null
-    ? account.balance - account.starting_balance
-    : (account.external_balance ?? 0) -
-      (account.starting_balance ?? 10000);
+  // Read the LIVE book, not the merged display rows.
+  //
+  // `open` includes rows from the dead external paper session, which is
+  // still reconstructed from its event log with one stranded position.
+  // Counting those made this tile read 3 while the header read 2 - two
+  // numbers for one book on one screen. The external row is still shown
+  // below, clearly marked; it is just not part of the count the risk
+  // controls act on, so it must not be part of the count here.
+  const openCount =
+    account.open_positions_live ?? account.open_positions ?? open.length;
+
+  // Every statistic below EXCLUDES records that cannot be believed.
+  //
+  // 19 of 23 closed records predate the ticket fix, and two of them
+  // carry an exit price ~35 points from their entry with an R near 6 on
+  // a 1.5R target. Counting them produced an 82.6% win rate and a 6.36
+  // profit factor over wreckage. `excluding_untrusted` is the figure to
+  // quote; the other is shown beneath it so the gap stays visible rather
+  // than being discovered later.
+  const figures = account.figures;
+  const clean = figures?.excluding_untrusted;
+  const dirty = figures?.including_untrusted;
+
+  const realised =
+    clean?.net_profit ??
+    (account.balance != null && account.starting_balance != null
+      ? account.balance - account.starting_balance
+      : 0);
 
   const closeOne = async (ticket) => {
     if (!window.confirm(`Close ticket ${ticket}?`)) return;
@@ -98,12 +121,12 @@ const realised =
       <div className="stats">
         <Stat
           label="Open"
-          value={open.length}
+          value={openCount}
           note={
             maxOpen
               ? `limit ${maxOpen}${
                   perGroup ? `, ${perGroup} per group` : ''
-                }`
+                }${openCount !== open.length ? ' (live book)' : ''}`
               : undefined
           }
         />
@@ -116,10 +139,21 @@ const realised =
           label="Realised"
           value={money(realised, true)}
           tone={realised > 0 ? 'up' : realised < 0 ? 'down' : ''}
+          note={
+            clean && dirty && dirty.net_profit !== clean.net_profit
+              ? `${clean.count} believable trade${
+                  clean.count === 1 ? '' : 's'
+                } · excludes ${
+                  figures.counts.untrusted
+                } unverified record${
+                  figures.counts.untrusted === 1 ? '' : 's'
+                }`
+              : undefined
+          }
         />
         <Stat
           label="Balance"
-          value={num(account.balance)}
+          value={num(balance)}
           note={
             account.balance_origin
               ? account.balance_origin
@@ -134,6 +168,56 @@ const realised =
           {data.external.closed} closed ·{' '}
           {data.external.running ? 'running' : 'not running'} ·{' '}
           {data.external.note}
+        </div>
+      )}
+
+      {clean && dirty && (
+        <div className="card">
+          <div className="tiny faint">
+            What counts as a result, and what does not. Nothing is deleted
+            — every record is still in the ledger below.
+          </div>
+          <div className="stats" style={{ marginTop: 8 }}>
+            <Stat
+              label="Beievable trades"
+              value={clean.count}
+              note={`of ${figures.counts.closed_total} closed`}
+            />
+            <Stat
+              label="Win rate"
+              value={clean.win_rate == null ? '—' : `${clean.win_rate}%`}
+              note={`${clean.wins}W / ${clean.losses}L`}
+            />
+            <Stat
+              label="Expectancy"
+              value={
+                clean.expectancy_r == null ? '—' : `${clean.expectancy_r}R`
+              }
+              tone={
+                clean.expectancy_r > 0
+                  ? 'up'
+                  : clean.expectancy_r < 0
+                    ? 'down'
+                    : ''
+              }
+            />
+            <Stat
+              label="Net"
+              value={money(clean.net_profit, true)}
+              tone={clean.net_profit > 0 ? 'up' : clean.net_profit < 0 ? 'down' : ''}
+            />
+          </div>
+          <div className="tiny faint" style={{ marginTop: 10 }}>
+            If the {figures.counts.untrusted} unverified record
+            {figures.counts.untrusted === 1 ? ' is' : 's are'} counted, the
+            same figures read {dirty.count} trades, {dirty.win_rate}% win
+            rate, {dirty.expectancy_r}R expectancy and{' '}
+            {money(dirty.net_profit, true)} net. That is the number this
+            screen used to show.{' '}
+            {figures.outlier_tickets?.length
+              ? `Tickets ${figures.outlier_tickets.join(', ')} carry an exit price ~35 points from entry at R near 6 on a 1.5R target — a close resolved to the wrong position.`
+              : ''}
+          </div>
         </div>
       )}
 
