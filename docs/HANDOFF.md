@@ -2,22 +2,37 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-15 ~01:30 UTC: ENTRIES ON, explorer active, trading paper.**
-Both Step 4 blockers are fixed and every check passed before re-arming. The engine
-was restarted exactly once. Section 0c is current; everything below it is the
-2026-10-14 handoff, kept as history.
+**Current state 2026-10-15 ~01:50 UTC: ENTRIES PAUSED, awaiting the operator's
+confirmation.** Section 0c is current; everything below it is the 2026-10-14
+handoff, kept as history.
 
-> **NO FIGURE IN THE LEDGER IS MEANINGFUL YET.** 19 of 21 closed records are
-> **LEGACY** — written before `position_uid` existed. Seven of them name two or
-> three different trades each, and two carry fabricated exits (+247.27 / +246.49,
-> R 5.97 / 5.84). They are marked in `data/legacy_records.json` and excluded from
-> every figure *in the handoff*, but the **dashboard still displays them as
-> ordinary closed trades**, and `total_profit` still includes them. Do not quote
-> any profit number, win rate or expectancy as a result of this strategy.
+> ## THE HEADLINE NUMBER IS NOW A LOSS. READ THIS BEFORE QUOTING ANYTHING.
+>
+> The dashboard was reporting **23 trades, 82.61% win rate, +622.87, 0.5926R
+> expectancy, profit factor 6.364.**
+>
+> Nineteen of those 23 records were written before the ticket fix, so nothing
+> about their identity can be checked. Seven of their ticket numbers name two
+> or three *different* trades each. Two of them carry an exit price ~35 points
+> from their entry with an R of 5.97 and 5.84 on a 1.5R target — a close that
+> resolved to the wrong position. That is **493.76 of profit that never
+> happened**, and it was inside the balance, so it was inside every figure
+> derived from the balance.
+>
+> Counting only the four records that can be believed — all four written after
+> the fix, and **not one of them a win**:
+>
+> ```
+> BELIEVABLE   4 trades    0.00% win rate   -116.12   -0.6325R   PF 0.0
+> AS REPORTED 23 trades   82.61% win rate   +622.87   +0.5926R   PF 6.364
+> ```
+>
+> Both figures are now on screen together, the honest one labelled as the one to
+> quote. **No profit figure from this ledger is a result of the strategy yet.**
 
 ---
 
-## 0c. 2026-10-15 — uid/collision work, re-arm, and what is still broken
+## 0c. 2026-10-15 — uid/collision work, GROUP_CAP, and the figures
 
 ### DONE
 
@@ -428,22 +443,88 @@ dashboard and out of scope for this pass.
 - **7 tracked backup files in 4 other `backup_*` directories were left alone**, as
   instructed. `backup_*/` in `.gitignore` does not untrack anything already indexed.
 
-### WHAT A READER SHOULD DO NEXT
+## THE FOUR THINGS DONE SINCE THAT LIST WAS WRITTEN
 
-1. **Wire the LEGACY marker into the dashboard** so the 19 pre-fix records are
-   labelled and excluded from `total_profit`. Until then the balance movement is not
-   a result, and this is the single highest-value fix on the list.
-2. **Fix `position_to_dict()`** so the open book on disk carries `position_uid`,
-   `profile`, `version`, `session`, `open_at_entry` and `would_have_blocked`. Until
-   then a restart costs every open position its identity and its attribution. Prefer
-   deleting the duplicate schema and serialising the open book through `to_dict()`.
-3. **Point the Positions summary tiles at the internal book.** The external session
-   is dead; its balance should not be the one on screen.
-4. **Decide what to do with external ticket 1000002.** It is displayed with an empty
-   uid on a number that has named three different trades. It cannot be closed from
-   the screen and must never be actioned by ticket.
-5. Then collect explorer trades. `explorer.report.trades` counts the 4 pre-existing
-   ones only; the two opened here are the first with live attribution.
+All four items above are now done. Details and commits:
+
+1. **The LEGACY marker is wired in** — `paper/legacy.py`, and it is the only
+   classifier. The tool, the server and the tests all call it, so they cannot
+   each hold a different opinion of the same ledger.
+2. **`position_to_dict()` is fixed** — it now writes `position_uid`, `profile`,
+   `version`, `session`, `open_at_entry`, `would_have_blocked` and
+   `ticket_alias`, and `_rebuild` reads them back. `load()` needed no change:
+   `_ensure_uid` and `_reissue_ticket` were already no-ops for a post-fix
+   position, which is what made this a save-side defect only.
+3. **The tiles read the live book** — the server no longer overwrites the
+   account block with the dead external session's figures.
+4. **External 1000002 is still displayed, still not counted.** It remains a
+   decision, not a fix: it cannot be closed from the screen, carries an empty
+   uid, and its number has named three different trades.
+
+## THE GROUP CAP — now a named SAFETY gate (decision taken)
+
+`MAX_POSITIONS_PER_GROUP` was a bare `= 2` in scanner.py. It refused a real
+trade and left only a sentence in a `skipped` field: no gate name, no gate
+class, no `gate_policy` entry, no appearance in any report grouped by gate. A
+report cannot show a refusal it cannot name.
+
+**Kept at 2, now named `GROUP_CAP`:**
+- value moved to `config.MAX_POSITIONS_PER_GROUP`; scanner keeps the old
+  attribute as an alias, config is the single source of truth
+- written to `blocking_rule` with `gate_class: SAFETY`, not only to `skipped`
+- classified `SAFETY` in `gate_policy`, and in `explorer.KEPT_GATES` — so it is
+  explicitly KEPT rather than being the omission the explorer warns about
+- named only when the signal would otherwise have been tradeable; a signal
+  already refused for another reason keeps that reason
+
+**Gold is capped at 2 per instrument group, whatever the same-direction cap
+says.** XAUUSD and XAGUSD are both `metals`, so `GROUP_CAP` refuses the third
+position *before* the explorer's raise from 2 to 4 can be reached. The
+explorer's advertised same-direction cap of 4 can therefore only ever be
+exercised across *different* groups, never on one instrument. That is now
+stated in config.py, in the explorer comments, in the refusal text itself, and
+asserted by a test.
+
+## THE TWO TRADES THAT OPENED, AND HOW THEY CLOSED
+
+Opened 3s apart, both fully attributed (`session: asia`, 5 and 4
+`would_have_blocked` gates, `open_at_entry` 0 and 1, R:R 1.50). A third
+concurrent gold position was refused by `GROUP_CAP`.
+
+They did **not** close on their own stops or targets. Price never reached
+4140.192 (closest 4142.40) or the targets, and the operator closed both by
+hand, so `close_reason` is `MANUAL` and they are **not attributable to the
+strategy** — the wall holds them out, which is correct. Pausing had already
+handed the book over, so `origin` is `manual`.
+
+Every attribution field survived the close: `close_price` filled (it travels as
+`current`), `exit_cost` present, and `position_uid`, `profile`, `session`,
+`would_have_blocked` all intact. Both are post-fix records and both are
+counted in the believable four.
+
+**A gap worth naming:** `core/signals.py:760` hardcodes `reason="MANUAL"` for
+every close through the normal path, and there is no order journal for paper
+closes at all. So a human click and an automated routine are indistinguishable
+in the record. Not fixed.
+
+## WHAT A READER SHOULD DO NEXT
+
+1. **Re-enable entries** once the operator confirms — `POST
+   /api/control/paper-trading {"enabled": true}`. Nothing else is required:
+   every check passes and the engine already runs the current code.
+2. **Decide what to do with external ticket 1000002.** Displayed, not counted,
+   not closable, empty uid, on a number that named three different trades.
+3. **Declare `OPEN_RISK_CAP` in `gate_policy`.** `test_rule_name_agreement`
+   reports it unclassified, so it falls through to the fail-closed SAFETY
+   default. Same defect class as `LEARNING_ADJUSTMENT` was, left for a decision
+   because whether it should be declared SAFETY is a call about what it protects.
+4. **Investigate the API/DB history mismatch.** `test_dashboard` reports
+   "reported history matches the stored row count, api=40 db=57". Pre-existing;
+   the engine was still running pre-change code when it was observed.
+5. **Close the audit gap for paper closes** — no order journal is written, and
+   `signals.close_position` hardcodes `reason="MANUAL"`.
+6. Then collect explorer trades. All four believable trades so far are losses;
+   the sample is 4 of 50.
 
 ### TO PAUSE AGAIN
 

@@ -69,6 +69,10 @@ const floating =
       ? account.balance - account.starting_balance
       : 0);
 
+  // The live book's balance, named once so the tile and the fallback
+  // above read the same value rather than two lookups that could drift.
+  const balance = account.balance;
+
   const closeOne = async (ticket) => {
     if (!window.confirm(`Close ticket ${ticket}?`)) return;
 
@@ -179,7 +183,7 @@ const floating =
           </div>
           <div className="stats" style={{ marginTop: 8 }}>
             <Stat
-              label="Beievable trades"
+              label="Believable trades"
               value={clean.count}
               note={`of ${figures.counts.closed_total} closed`}
             />

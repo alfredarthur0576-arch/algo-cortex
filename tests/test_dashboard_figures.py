@@ -333,6 +333,12 @@ def test_the_tiles_read_the_live_book():
 
     check("tiles: the Balance tile reads the account balance",
           "value={num(balance)}" in src)
+    check("tiles: and `balance` is actually DECLARED",
+          "const balance = account.balance" in src,
+          "the tile referenced an undeclared identifier, which is a "
+          "ReferenceError at render time and blanks the whole screen - "
+          "source-text checks cannot see that, so the declaration is "
+          "pinned explicitly")
 
     check("tiles: Realised comes from the CLEAN figures",
           "clean?.net_profit" in src)
