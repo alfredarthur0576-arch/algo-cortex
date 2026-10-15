@@ -65,9 +65,32 @@ def state_path(root=None):
 # ============================================================
 
 def position_to_dict(position):
-    """One open position as plain data."""
+    """
+    One open position as plain data.
+
+    This is a SECOND schema, separate from PaperPosition.to_dict() which
+    builds the CLOSED record. It was not kept in step: the ticket fix
+    added position_uid and the explorer added profile, version, session,
+    open_at_entry and would_have_blocked, and all six went into
+    to_dict() and none of them into this.
+
+    So the open book on disk had no identity, while the live API showed
+    one. Verified on the two positions that opened on 2026-10-15: both
+    read position_uid="" and profile="" from the file, and correctly
+    from /api/positions.
+
+    That is not cosmetic. load() mints a fresh uid for any position
+    without one, and the explorer attribution has no fallback at all,
+    so a restart cost every open position its identity and the very data
+    the explorer exists to collect. The collision fix relies on the uid
+    being stable; this is where that stability was being thrown away.
+    """
     return {
         "ticket": position.ticket,
+        # Identity. Stable, never re-minted, never derived from the
+        # ticket. This is the field the whole collision fix rests on,
+        # and losing it on restart is the one way to make the fix fail.
+        "position_uid": getattr(position, "position_uid", None),
         "canonical": position.canonical,
         "direction": position.direction,
         "lots": position.lots,
@@ -86,6 +109,29 @@ def position_to_dict(position):
         # would silently reclassify a manual trade as the bot's, which
         # is the exact confusion the tag exists to prevent.
         "origin": getattr(position, "origin", "bot"),
+        # Which strategy profile opened it, and which version.
+        #
+        # Stamped at open, never re-stamped, and read back as-is. If
+        # these are lost the metrics wall cannot tell an explorer trade
+        # from a standard one after a restart, and the Version 1 counter
+        # silently starts including trades it is meant to hold out.
+        "profile": getattr(position, "profile", None),
+        "version": getattr(position, "version", None),
+        # Explorer attribution, captured at open.
+        #
+        # session and would_have_blocked are the entire reason the
+        # explorer profile exists. Losing them on restart turns a
+        # labelled experiment into an unattributed trade.
+        "session": getattr(position, "session", None),
+        "open_at_entry": getattr(position, "open_at_entry", None),
+        "would_have_blocked": list(
+            getattr(position, "would_have_blocked", None) or []
+        ),
+        # Carried so a number that named both a live position and a
+        # closed record survives the repair that fixes it.
+        "ticket_alias": list(
+            getattr(position, "ticket_alias", None) or []
+        ),
     }
 
 
@@ -261,6 +307,14 @@ def load(broker, root=None):
         # is kept in ticket_alias, so nothing about the position is
         # lost and the collision stays visible rather than being
         # quietly papered over.
+        #
+        # BOTH ARE NO-OPS FOR A POST-FIX POSITION, and that is the point
+        # of saving position_uid in position_to_dict(). _ensure_uid
+        # returns the existing uid untouched, and _reissue_ticket returns
+        # the stored number untouched unless it genuinely collides with a
+        # closed record. So a position written by this version of the
+        # code comes back with the identity and the number it had, and
+        # only a pre-fix or genuinely colliding row is repaired.
         from paper.broker import _ensure_uid, _reissue_ticket
 
         _ensure_uid(position)
@@ -342,7 +396,7 @@ def _rebuild(broker, row):
         except (TypeError, ValueError):
             return None
 
-    return PaperPosition(
+    position = PaperPosition(
         ticket=ticket,
         canonical=row.get("canonical"),
         direction=direction,
@@ -359,7 +413,32 @@ def _rebuild(broker, row):
         # existed, which is correct: every position in those files was
         # opened by the autopilot.
         origin=row.get("origin") or "bot",
+        # The identity, restored rather than re-minted.
+        #
+        # A snapshot written before the ticket fix has no position_uid,
+        # and load() mints one for it below. A snapshot written AFTER the
+        # fix has one, and it must come back exactly as it went out: a
+        # different uid would mean the identity a close refers to no
+        # longer names the position it was minted for.
+        position_uid=row.get("position_uid") or None,
+        # Attribution, restored. Defaulting profile to STANDARD for a
+        # row that never had the key is right - a pre-fix snapshot is
+        # pre-explor by definition - but a row that says EXPLORER must
+        # not be overwritten with STANDARD.
+        profile=row.get("profile") or None,
+        version=row.get("version") or None,
+        session=row.get("session") or None,
+        open_at_entry=optional("open_at_entry"),
+        would_have_blocked=list(row.get("would_have_blocked") or []),
     )
+
+    # Not a constructor argument, and it must not become one silently: an
+    # alias exists only when a number had to be changed, so carrying it
+    # across a restart is what keeps the original number visible
+    # instead of quietly disappearing.
+    position.ticket_alias = list(row.get("ticket_alias") or [])
+
+    return position
 
 
 # ============================================================
@@ -417,7 +496,18 @@ def remark_after_restart(broker, quotes):
                 "ticket": position.ticket,
                 "canonical": position.canonical,
                 "action": "stopped",
-                "exit_price": record.get("close_price"),
+                # `current`, not `close_price`.
+                #
+                # _close() returns position.to_dict(), and to_dict() has
+                # never emitted a `close_price` key - the exit price
+                # travels as `current`, set to the exit price just before
+                # the record is built. Reading "close_price" here always
+                # returned None, so every one of these restore-time
+                # outcomes recorded no exit price at all. The field is
+                # not a close_price, it is the price the position last
+                # traded at - which for a position being closed at its
+                # stop IS the stop.
+                "exit_price": record.get("current"),
                 "profit": record.get("profit"),
                 "detail": (
                     "The stop was reached while the server was not "
