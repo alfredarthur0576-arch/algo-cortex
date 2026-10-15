@@ -1,7 +1,202 @@
 # HANDOFF — ALgO-CORTEX paper trading
 
-Written 2026-10-14 ~02:00 UTC, before the 08:00–12:00 UTC observation window.
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
+
+**Current state 2026-10-15 01:07 UTC: ENTRIES PAUSED, AND THEY STAY PAUSED.**
+Two Step 4 checks fail. The bot is not re-armed and the engine was not restarted.
+Read section 0c first; everything below it is the 2026-10-14 handoff, kept as history.
+
+---
+
+## 0c. 2026-10-15 — ticket/uid work, and why entries are still paused
+
+### DONE
+
+**The 2 failing tests in `tests/test_ticket_close_safety.py` are fixed — the code
+was right, the fixture was wrong.** 20 passed, 0 failed.
+
+The open book is keyed by `position_uid`. The `Fresh.open_one` helper still wrote
+`bk.positions[ticket] = position`, which is how the collision was forced back when
+the book was keyed *by* ticket. Against a uid-keyed dict that line injects a stray
+`int` key, and because the second position overwrote the first, it stored one
+position **twice** — so `open_positions()` counted the duplicate as a third
+position. Forcing the collision only requires duplicating the ticket number. No
+assertion was weakened; the diff removes one fixture line.
+
+Diagnosis method: both scenarios were run side by side, and both positions used
+the **same** `PaperBroker` singleton and the **same** temp persistence path
+(`<temp>/acct/paper_account.json`), so neither broker identity nor persistence was
+the difference. The only difference was the fixture's dict write.
+
+**Backup folders.** `backup_preB_20261015_015225/` is untracked (`git rm --cached`,
+files kept on disk) and `backup_*/` is in `.gitignore`. **7 backup files in 4 other
+`backup_*` directories are still tracked** — `.gitignore` does not untrack anything
+already in the index. Left alone deliberately; say the word and they come out too.
+
+### WHERE THE OLD OPEN 1000002 WENT (report only, nothing edited)
+
+**It was never closed. It was deliberately stranded, and the audit trail survives.**
+
+- **16:05:34 UTC** — opened by the **external** book (`tools/paper_session.py`, a
+  second process), logged in `logs/paper_session_events.jsonl` pass 126.
+- **16:21:44 UTC** — `tools/abandon_external_session.py` wrote a
+  `SESSION_ABANDONED_OPEN` line to `storage/restart_adjustments.jsonl`
+  (`book: external`, `closed: false`, `mark_profit: -0.39`) and then force-killed
+  the external session, watcher and shim. Its own docstring: *"Stopping the process
+  strands it — there is no exit, so no outcome row will ever be written for it."*
+
+Verified absent from every close path: not in the 21 closed records, not in
+`orders_2026-10-12.jsonl` (no close event after 16:05:34), no `outcomes` row with
+entry 4165.591 or SL 4168.97, no `trades` row for it, and all four journal passes
+naming it show `closed_this_pass=0`.
+
+**The number 1000002 named at least three different trades** — the collision itself:
+SELL 0.15 @ 4178.916 closed TARGET **+62.71**; BUY 0.13 @ 4173.575 closed
+**+7.07**; and the stranded SELL 0.14. Plus 10 unrelated `trades`/`outcomes` rows
+(USDCHF/GBPUSD/BTCUSD) sharing 1000002.
+
+The −0.39 is a **mark, not a realised close**, so it is correctly out of P&L. And
+because 1000002 is ambiguous, this trade **cannot be recovered by ticket number** —
+it exists only as an audit record, surfaced by `tools/session_report.py::adjustments()`.
+
+### BLOCKERS — why entries stay paused
+
+**1. `tests/test_explorer_wall.py` — 58 passed, 2 FAILED** (handoff recorded 59/0).
+
+```
+FAIL  safety: LEARNING_ADJUSTMENT is classified STRATEGY   -> classified SAFETY
+FAIL  scope: exactly six relaxed gates                      -> 7
+```
+
+`RELAXED_GATES` has **7** members, not 6, and **three** of them are SAFETY-classified:
+
+```
+SESSION_TIME, CONFIDENCE_BAR, LEARNING_ADJUSTMENT
+```
+
+`LEARNING_ADJUSTMENT` was added to the relaxed set by commit `deac85c` and was
+**never added to `GATE_CLASSES`**, so `classify()` falls through to
+`DEFAULT_CLASS = SAFETY`. This handoff's own guard exists to catch precisely this —
+*"A test fails if a third safety gate ever enters the relaxed set"* — and it is
+firing. The test is doing its job; **the code drifted, not the test.**
+
+In practice it cannot block today: `MIN_SIGNAL_SCORE` is `None`, so `SCORE_GATE`
+never fires and the adjustment only lowers a score nothing gates on. That is a
+reason it is *safe*, not a reason the guard should be loosened. **The two candidate
+fixes are a judgement call and neither has been made:**
+- **(a)** add `"LEARNING_ADJUSTMENT": STRATEGY` to `GATE_CLASSES` — it is a scoring
+  adjustment, genuinely strategy, and it is what the test was written to expect; or
+- **(b)** keep it SAFETY and drop it from `RELAXED_GATES`, restoring the set to six.
+
+(a) is the honest one: the gate was only ever STRATEGY-in-spirit and is misfiled by
+omission. `gate_policy.py` was deliberately left alone earlier, so this was not
+touched without a decision.
+
+**2. Ticket collisions still exist in the live ledger.** Tickets **1000102** and
+**1000103** each name two genuinely different trades:
+
+| ticket | dir | lots | entry | exit | profit | R | reason | uid |
+|---|---|---|---|---|---|---|---|---|
+| 1000102 | SELL | 0.07 | 4188.426 | 4186.494 | +13.52 | 0.22 | CLOSE ALL | — |
+| 1000102 | SELL | 0.03 | 4185.365 | 4184.981 | +1.15 | 0.11 | MANUAL | — |
+| 1000102 | BUY | 0.07 | 4145.093 | 4139.053 | −42.73 | −1.01 | STOP | `f91d0730` |
+| 1000103 | SELL | 0.07 | 4188.303 | 4186.494 | +12.66 | 0.20 | CLOSE ALL | — |
+| 1000103 | BUY | 0.07 | 4145.006 | 4139.053 | −42.13 | −1.01 | STOP | `8cfef65d` |
+
+The uid work stops *new* collisions. It does not repair history, and `close by
+ticket` is refused as ambiguous rather than guessing — so these are inert, but they
+are still there.
+
+**3. 19 of 21 closed records carry no `position_uid`.** The backfill runs on restore
+of **open** positions; already-closed records are untouched. Only the two newest
+(`f91d0730`, `8cfef65d`) have one.
+
+### THE SUSPECT RECORDS — 1000100 / 1000101 (+247 / +246) EXPLAINED
+
+Both exited at the **same** price **4106.607**, ~35 points below their entries,
+while every sibling trade exited ~2 points away. Gold was ~4145. A close resolved
+to the wrong position wrote a price no sibling saw.
+
+| ticket | dir | lots | entry | exit | profit | R | exit_cost |
+|---|---|---|---|---|---|---|---|
+| 1000100 | SELL | 0.07 | 4141.932 | **4106.607** | +247.27 | **5.97** | 0.0 |
+| 1000101 | SELL | 0.07 | 4141.820 | **4106.607** | +246.49 | **5.84** | 0.0 |
+
+R of 5.97 on a trade whose target was 1.5R. These are corruption, not results.
+**They are LEGACY — excluded from every figure, never to be reported as wins.**
+The two newest closes, on the fixed path, are coherent: −1.01R stop-outs with
+`exit_cost 0.46` filled.
+
+**All 19 records with no `position_uid` are LEGACY for the same reason.**
+
+### A FIELD-NAME TRAP — three of them, all verified
+
+The exit price is stored under a different name at each layer. Getting this wrong
+produces a false "close_price is missing" alarm:
+
+| where | field | set at |
+|---|---|---|
+| `PaperPosition` object | `close_price` | `broker.py:1136` |
+| persisted closed record | **`current`** | `to_dict()`, `broker.py:461` |
+| `closed` list in memory | `close_price` is **absent** from `to_dict()` | — |
+
+`current is None` on **0 of 21** records, so the exit price *is* persisted. What is
+`None` is `exit_price`, which only appears in the server-down restore path.
+
+### ONE REAL DEFECT FOUND, NOT FIXED
+
+`paper/persistence.py:420` does `record.get("close_price")` on the dict returned by
+`broker._close()`. That dict is built from `to_dict()`, which **never emits a
+`close_price` key** — so that outcome always records `exit_price: None`. Narrow
+(server-down restore only, not the live ledger) but wrong, and the key it wants is
+`current`. Not touched, as instructed.
+
+### NOT DONE
+
+- **Step 5 did not run.** It needs a trade to open, and entries are paused.
+- **No restart was performed.** The engine is the one already running (`python -u
+  run.py`, pid 2808, listening on 127.0.0.1:8000) and was left alone.
+- **`data/paper_account.json` and `db/algo_cortex.db` were copied to
+  `backup_prework_20261015_020216/` before any work.** The account file MD5 is
+  unchanged across every test run this session:
+  `0C07C3A582BED6D358B08AC42E1BCE58`.
+
+### VERIFIED FROM THE ENGINE API (read-only, no POST)
+
+`GET /api/control/paper-trading/status` at 2026-10-15 01:07 UTC:
+
+```
+enabled=false  state=OFF  label="INTERNAL AUTOPILOT: OFF"
+open_positions=0  balance=10716.72  equity=10716.72  passes=309
+experiment_halt=null  experiment_profile={active:false, changed:{}}
+confidence_bar=55.0  entry_location_atr=0.35  quality_floor=4   (shipped values)
+explorer.active=true   explorer.halt=null
+explorer.relaxed_gates = 7  (the 6 + LEARNING_ADJUSTMENT)
+position_caps   : same_direction_max_open=4  max_open_positions=8  open_risk_cap_percent=2.0
+effective       : risk_per_trade_percent=0.5  max_daily_loss_percent=3.0
+                  min_reward_risk=1.5  mt5_enabled=false  allow_live_account=false
+can_reach_broker = False   (MT5_ENABLED and ALLOW_LIVE_ACCOUNT, guard.py:305)
+sample          : counted=4/50, counted_all_versions=13, earlier_version legacy-untagged=9
+```
+
+All the **risk** numbers are exactly right. What fails is the ticket/uid integrity
+and the explorer guard above.
+
+### TO RE-ARM, IN ORDER
+
+1. Decide the `LEARNING_ADJUSTMENT` classification — (a) or (b). Then
+   `python tests/test_explorer_wall.py` must be **61 passed, 0 failed**.
+2. Re-run all three: `test_ticket_close_safety`, `test_parity`, `test_explorer_wall`.
+3. Restart **once**.
+4. Re-read the API: unique tickets, no new collisions, explorer active, caps
+   4/8/2.0%, risk 0.5%, daily loss 3.0%, `can_reach_broker` False.
+5. Only then `POST /api/control/paper-trading {"enabled": true}`.
+
+---
+
+# 2026-10-14 HANDOFF (superseded by section 0c, kept as history)
+
+Written 2026-10-14 ~02:00 UTC, before the 08:00–12:00 UTC observation window.
 
 ---
 
