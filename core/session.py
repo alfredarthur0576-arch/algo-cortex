@@ -580,7 +580,41 @@ def run_all_filters(canonical, spread_points=None, when=None,
     # answers London 08:00-17:00 and New York 13:00-22:00 UTC.
     session_gate_result = session_gate.check(when=when)
 
-    checks.append(session_gate_result["check"])
+    # ---- EXPLORER: the session-HOURS question is not a safety check ---
+    #
+    # This sub-check is the SECOND place the London/New York
+    # restriction appeared. SESSION_TIME (gate 12) is the first, and it
+    # was relaxed - but it also lived HERE, inside SESSION_FILTER, and
+    # kept blocking. Relaxing only the gate left the restriction fully
+    # in force.
+    #
+    # Only the HOURS question is relaxed. Market open, time to close,
+    # spread, cooldown and the economic calendar are safety checks and
+    # all still block: the market being shut, or the spread unknown, is
+    # a reason not to trade at any hour.
+    #
+    # The check still RUNS and is still appended, marked, so a reader
+    # can see the explorer took a trade the standard profile would have
+    # refused. It is recorded, not ignored.
+    try:
+        import explorer as _explorer
+
+        if _explorer.active() and _explorer.relaxed("SESSION_TIME"):
+            _hours = dict(session_gate_result["check"])
+            _hours["pass"] = True
+            _hours["explorer_relaxed"] = True
+            _hours["detail"] = (
+                "EXPLORER: outside London/New York hours. Computed and "
+                "recorded; not blocking. The standard profile would "
+                "have refused this pass here."
+            )
+            checks.append(_hours)
+        else:
+            checks.append(session_gate_result["check"])
+    except Exception:
+        # Never let the relaxation path turn a safety check into an
+        # exception. If the explorer cannot be imported, the check runs.
+        checks.append(session_gate_result["check"])
 
     # Every check dict must carry `pass`. It did not, because
     # `session_gate.check()` returns a verdict whose `check` block is
