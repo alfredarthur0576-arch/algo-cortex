@@ -138,19 +138,17 @@ def self_open(bk):
 @test
 def test_two_positions_sharing_a_ticket_do_not_silently_overwrite():
     """
-    The collision is FORCED here, and it exposed the deeper defect.
+    The collision is FORCED here, because that is the only way to prove
+    uid selection works. With distinct tickets this test would pass even
+    if uid selection were broken.
 
-    `self.positions` is a dict KEYED BY TICKET. Two positions cannot
-    both occupy one key, so a reused ticket does not create a
-    duplicate - it SILENTLY ORPHANS the earlier position, removing it
-    from the open book while it is still open, with its stop and target
-    still nominally active and its risk never counted.
-
-    That is worse than the duplicate I set out to fix, and this test is
-    named for what it actually proves. The uid work gives every position
-    an identity, but the store it lives in still cannot hold two
-    positions with one number, so uid selection cannot save it until the
-    book is keyed by uid.
+    It also caught a worse defect than the one it was written for.
+    `self.positions` used to be a dict KEYED BY TICKET, and two
+    positions cannot occupy one key - so a reused ticket did not create
+    a duplicate, it SILENTLY ORPHANED the earlier position: removed
+    from the open book while still open, its stop nominally live and its
+    risk never counted. The book is now keyed by position_uid, which
+    makes that unrepresentable.
     """
     with Fresh() as bk:
         a = Fresh.open_one(bk, ticket=777777)
@@ -162,19 +160,35 @@ def test_two_positions_sharing_a_ticket_do_not_silently_overwrite():
               a.position_uid != b.position_uid)
 
         in_book = bk.open_positions()
-        check("DEFECT: the open book holds only ONE of the two",
-              len(in_book) == 1,
-              "%d in book, 2 opened" % len(in_book))
-        check("DEFECT: and the earlier position is unreachable by uid too",
-              a.position_uid not in bk._by_uid(),
-              "uid %s is orphaned" % a.position_uid[:8])
-        check("DEFECT: the later one survived under that ticket",
-              bk.open_positions()[0].position_uid == b.position_uid)
+        check("FIXED: the open book holds BOTH positions",
+              len(in_book) == 2,
+              "%d in book, 2 opened - one was silently orphaned before"
+              % len(in_book))
+        check("FIXED: and both are reachable by uid",
+              set(bk._by_uid()) == {a.position_uid, b.position_uid},
+              str(sorted(bk._by_uid())))
 
-        # Closing by uid still works for the one that IS in the book.
-        bk.close_position(777777, 2050.0, "TEST", position_uid=b.position_uid)
-        check("uid: the reachable position still closes by uid",
+        # A bare ticket is now genuinely ambiguous and must be refused
+        # rather than resolved to whichever happened to be found first.
+        refused = bk.close_position(777777, 2050.0, "TEST")
+        check("FIXED: a bare ticket is refused as ambiguous",
+              isinstance(refused, dict) and refused.get("ok") is False,
+              str(refused)[:70])
+        check("FIXED: and it says to close by uid",
+              "position_uid" in str((refused or {}).get("error")),
+              str((refused or {}).get("error"))[:70])
+
+        bk.close_position(777777, 2050.0, "TEST", position_uid=a.position_uid)
+        remaining = [p.position_uid for p in bk.open_positions()]
+        check("FIXED: closing by uid closed only the RIGHT one",
+              remaining == [b.position_uid],
+              str([u[:8] for u in remaining]))
+
+        bk.close_position(777777, 2060.0, "TEST", position_uid=b.position_uid)
+        check("FIXED: the second closes independently too",
               len(bk.open_positions()) == 0)
+        check("FIXED: two separate closes recorded",
+              len(bk.closed) == 2, str(len(bk.closed)))
 
 
 # ============================================================

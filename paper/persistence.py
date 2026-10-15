@@ -248,7 +248,25 @@ def load(broker, root=None):
 
             continue
 
-        broker.positions[position.ticket] = position
+        # ---- UID BACKFILL ---------------------------------------
+        #
+        # A position saved before position_uid existed comes back
+        # without one, so it has no identity: uid-based closing cannot
+        # find it, and the open book - now keyed by uid - could not
+        # hold it at all.
+        #
+        # A uid is minted here, and a FRESH ticket is issued, because
+        # the stored number may already name a closed record - which is
+        # the collision this whole change exists to end. The original
+        # is kept in ticket_alias, so nothing about the position is
+        # lost and the collision stays visible rather than being
+        # quietly papered over.
+        from paper.broker import _ensure_uid, _reissue_ticket
+
+        _ensure_uid(position)
+        _reissue_ticket(broker, position)
+
+        broker.positions[position.position_uid] = position
         restored += 1
 
     if restored:

@@ -36,6 +36,52 @@ import config
 # PROFILE TAGGING
 # ============================================================
 
+def _ensure_uid(position):
+    """
+    Give a position a permanent identity if it lacks one.
+
+    A position restored from a snapshot written before position_uid
+    existed has no uid. It then cannot be closed by uid, and an open book
+    keyed by uid cannot hold it - so it would simply disappear, which is
+    worse than the duplicate it replaces.
+
+    Muted once and never changed. Returns the uid.
+    """
+    if not getattr(position, "position_uid", None):
+        position.position_uid = uuid.uuid4().hex
+
+    return position.position_uid
+
+
+def _reissue_ticket(broker, position):
+    """
+    Give a restored position a ticket number nothing else is using.
+
+    The stored number is kept in `ticket_alias`. It is not overwritten
+    silently: a number that named both a live position and a closed
+    record is evidence, and the evidence has to survive the repair.
+    """
+    stored = getattr(position, "ticket", None)
+
+    highest = broker._highest_ticket_in_use()
+    collides = any(str(r.get("ticket")) == str(stored)
+                   for r in (broker.closed or []))
+
+    if stored is not None and not collides:
+        return stored
+
+    alias = list(getattr(position, "ticket_alias", None) or [])
+    if stored is not None:
+        alias.append(stored)
+
+    position.ticket_alias = alias
+    fresh = max(highest, broker._high_water) + 1
+    broker._high_water = fresh
+    position.ticket = fresh
+
+    return fresh
+
+
 STANDARD = "STANDARD"
 EXPERIMENT = "EXPERIMENT"
 EXPLORER = "EXPLORER"
@@ -507,6 +553,19 @@ class PaperBroker:
         )
         self.balance = self.starting_balance
         self.positions = {}
+
+        # KEYED BY position_uid, NOT BY TICKET.
+    #
+    # It used to be keyed by ticket, and that is why a lagging counter
+    # was not merely a duplicate but a SILENT LOSS: two positions
+    # cannot occupy one dict key, so a reused ticket overwrote the
+    # earlier position - which then vanished from the open book while
+    # still open, its stop nominally live and its risk uncounted.
+    #
+    # Keying by the uid makes that unrepresentable. Two positions may
+    # carry the same ticket number and both stay open, both closable,
+    # each by its own identity.
+        self._uid_backfilled = 0
         self.closed = []
         self._tickets = itertools.count(1000001)
         self._high_water = 1000001
@@ -648,9 +707,9 @@ class PaperBroker:
         """The largest ticket number anywhere in this broker's ledger."""
         highest = 0
 
-        for ticket, position in (self.positions or {}).items():
+        for position in (self.positions or {}).values():
             try:
-                highest = max(highest, int(ticket))
+                highest = max(highest, int(getattr(position, "ticket", 0)))
             except (TypeError, ValueError):
                 pass
 
@@ -673,6 +732,9 @@ class PaperBroker:
             p.position_uid: p
             for p in (self.positions or {}).values()
             if not p.closed and getattr(p, "position_uid", None)
+        } or {
+            p.position_uid: p for p in self.open_positions()
+            if getattr(p, "position_uid", None)
         }
 
     def _changed(self):
@@ -918,7 +980,8 @@ class PaperBroker:
 
         position.current = position.entry
 
-        self.positions[ticket] = position
+        # Keyed by uid, so a reused ticket can never orphan this position.
+        self.positions[position.position_uid] = position
 
         if applied["capped"]:
             position.capped = True
@@ -1139,7 +1202,26 @@ class PaperBroker:
         if position_uid:
             position = self._by_uid().get(position_uid)
         else:
-            position = self.positions.get(ticket)
+            # A ticket is a LABEL now, not an identity. Resolve it to a
+            # position only when exactly one OPEN position carries it.
+            # Zero means the number is dead or ambiguous; more than one
+            # means the collision we just made representable, and a
+            # bare ticket is not enough to say which one was meant.
+            matches = [p for p in self.open_positions()
+                       if str(p.ticket) == str(ticket)]
+
+            if len(matches) > 1:
+                return {
+                    "ok": False,
+                    "error": (
+                        "REFUSED: %d OPEN positions carry ticket %s, so the "
+                        "number does not identify one. Close by "
+                        "position_uid. Nothing was closed."
+                        % (len(matches), ticket)
+                    ),
+                }
+
+            position = matches[0] if matches else None
 
             if position is None:
                 # Not open under that number. A closed record with the
