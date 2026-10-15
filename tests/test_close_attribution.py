@@ -59,6 +59,8 @@ directory. Nothing real is read or written. No broker, no network.
 
 Run with:  python tests/test_close_attribution.py
 """
+import ast
+import inspect
 import os
 import sys
 
@@ -449,6 +451,121 @@ def test_no_close_path_hardcodes_manual_anymore():
 # ============================================================
 # 5. OPEN_RISK_CAP IS DECLARED, NOT ACCIDENTALLY SAFETY
 # ============================================================
+
+# ============================================================
+# 6. A GOVERNOR REFUSAL MUST NOT CRASH THE PASS
+# ============================================================
+
+@test
+def test_the_refusal_guard_precedes_the_dereference():
+    """
+    The defect, stated as an order.
+
+    `signals.open_position` stamps `position.attribution` on the object
+    `broker.open_position` returned. That object is **None whenever the
+    risk governor refuses** - which is documented, is the normal way the
+    daily loss ceiling and the consecutive-loss halt say no, and is not
+    an error.
+
+    The `if position is None` guard existed, but sat BELOW the stamping,
+    so it was dead code. The first time the governor halted, every scan
+    pass died with:
+
+        AttributeError: 'NoneType' object has no attribute 'attribution'
+
+    and the autopilot went to state ERROR and stayed there. A safety
+    control working exactly as designed took the engine down with it.
+
+    Checked by PARSING, not by reading: the guard's line number has to
+    come before the assignment's. A comment, a docstring, or a
+    reordering cannot satisfy this.
+    """
+    import ast
+
+    from core import signals as sig
+
+    tree = ast.parse(inspect.getsource(sig))
+    fn = next(n for n in ast.walk(tree)
+              if isinstance(n, ast.FunctionDef) and n.name == "open_position")
+
+    guard_line = None
+    deref_line = None
+
+    for node in ast.walk(fn):
+        if isinstance(node, ast.If):
+            test = node.test
+            if (isinstance(test, ast.Compare)
+                    and isinstance(test.left, ast.Name)
+                    and test.left.id == "position"
+                    and isinstance(test.comparators[0], ast.Constant)
+                    and test.comparators[0].value is None):
+                if guard_line is None or node.lineno < guard_line:
+                    guard_line = node.lineno
+
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if (isinstance(target, ast.Attribute)
+                        and target.attr == "attribution"
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id == "position"):
+                    deref_line = node.lineno
+
+    check("guard: the None check exists", guard_line is not None)
+    check("guard: the attribution stamp exists", deref_line is not None)
+    check("guard: the guard comes FIRST, so it is not dead code",
+          guard_line is not None and deref_line is not None
+          and guard_line < deref_line,
+          "guard at line %s, dereference at line %s"
+          % (guard_line, deref_line))
+
+
+@test
+def test_a_governor_refusal_returns_none_and_says_why():
+    """
+    The precondition that made the crash possible, asserted directly.
+
+    `PaperBroker.open_position` returns **None** when the risk governor
+    refuses, and puts the reason on `last_refusal`. That is documented on
+    the method and it is the normal way the daily loss ceiling and the
+    consecutive-loss halt say no - not an error, not an exception.
+
+    So the caller must treat None as a refusal. It did not, and the
+    AttributeError followed. The end-to-end path is guarded by the
+    ordering test above, which is exact; this pins the contract that
+    makes the ordering matter, and that the reason survives for the
+    dashboard.
+
+    Reaching `signals.open_position` itself would need a full `analysis`
+    dict that clears every gate up to the risk one, which is a large
+    fixture for a fact the ordering check already guarantees. So the
+    contract is tested here and the ordering there, and neither pretends
+    to be the other.
+    """
+    bk = _fresh()
+    bk.governed = True
+
+    bk._risk_gate = lambda: {
+        "reason": "Forced refusal for the test.",
+        "checks": [{"name": "Daily loss limit", "pass": False,
+                    "detail": "forced"}],
+    }
+
+    result = bk.open_position("XAUUSD", "BUY", 0.07, 4148.0,
+                              4140.0, 4160.0)
+
+    check("refusal contract: the broker returns None, not an exception",
+          result is None, str(result)[:80])
+    check("refusal contract: and nothing was opened",
+          bk.open_positions() == [],
+          str([p.ticket for p in bk.open_positions()]))
+    check("refusal contract: the reason is on last_refusal for the UI",
+          "Forced refusal" in str((bk.last_refusal or {}).get("reason")),
+          str((bk.last_refusal or {}).get("reason"))[:80])
+    check("refusal contract: named as the risk governor, not a mystery",
+          (bk.last_refusal or {}).get("checks") is not None)
+
+    B.reset_broker(balance=None)
+
 
 @test
 def test_open_risk_cap_is_declared_safety():

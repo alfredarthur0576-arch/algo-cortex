@@ -618,22 +618,6 @@ def open_position(analysis, decision_threshold=None, allow_ai_veto=True):
         would_have_blocked=signal.get("would_have_blocked") or [],
     )
 
-    # ---- STRUCTURAL: stamp the rest of the signal onto the position ----
-    #
-    # Same lesson as above, one level down. `session` and
-    # `would_have_blocked` are named explicitly because the broker has
-    # dedicated parameters for them; anything else the verdict carried
-    # is attached here, so a new verdict field reaches the position
-    # record without a second hand-written list to forget.
-    #
-    # Read-only. Nothing in this loop can refuse, size or close
-    # anything - it is attribution, and attribution must not be able to
-    # change a trade.
-    position.attribution = {
-        k: v for k, v in signal.items()
-        if k not in _EXECUTION_FIELDS
-    }
-
     # The risk governor refused.
     #
     # The broker is the last point before a position exists, so it is
@@ -646,6 +630,19 @@ def open_position(analysis, decision_threshold=None, allow_ai_veto=True):
     # Reported as its own decision so the dashboard and the journal say
     # which rule stopped the trade, instead of the pass recording a
     # signal that vanished.
+    #
+    # THIS CHECK HAS TO COME FIRST. It used to sit BELOW the attribution
+    # stamping, which made it dead code: `position` was dereferenced on
+    # the line above it, so the one path that returns None - the
+    # governor refusing - crashed with
+    #   AttributeError: 'NoneType' object has no attribute 'attribution'
+    # before the guard could run.
+    #
+    # Observed 2026-10-15, the first time the governor halted: entries
+    # were re-armed, the governor refused on four consecutive losses, and
+    # every scan pass died with that AttributeError. The autopilot went
+    # to state ERROR and stayed there. A safety control working correctly
+    # took the engine down with it.
     if position is None:
         refusal = getattr(broker, "last_refusal", None) or {}
 
@@ -680,6 +677,26 @@ def open_position(analysis, decision_threshold=None, allow_ai_veto=True):
             "blocked_by": "RISK_GOVERNOR",
             "risk_checks": refusal.get("checks") or [],
         }
+
+    # ---- STRUCTURAL: stamp the rest of the signal onto the position ----
+    #
+    # Same lesson as above, one level down. `session` and
+    # `would_have_blocked` are named explicitly because the broker has
+    # dedicated parameters for them; anything else the verdict carried
+    # is attached here, so a new verdict field reaches the position
+    # record without a second hand-written list to forget.
+    #
+    # Read-only. Nothing in this loop can refuse, size or close
+    # anything - it is attribution, and attribution must not be able to
+    # change a trade.
+    #
+    # AFTER the refusal guard, because `position` is None whenever the
+    # governor said no, and stamping a position that does not exist is
+    # how a working safety control took the engine down.
+    position.attribution = {
+        k: v for k, v in signal.items()
+        if k not in _EXECUTION_FIELDS
+    }
 
     db.mark_signal_taken(signal_id, decision="TAKEN")
 
