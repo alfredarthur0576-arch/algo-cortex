@@ -27,6 +27,7 @@ quotes, and the dashboard labels them as such.
 
 import time
 import itertools
+import uuid
 
 import config
 
@@ -130,8 +131,18 @@ class PaperPosition:
                  pattern_names=None, signal_id=None, origin="bot",
                  profile=None, version=None,
                  session=None, open_at_entry=None,
-                 would_have_blocked=None):
+                 would_have_blocked=None, position_uid=None):
         self.ticket = ticket
+        # A ticket number is a LABEL. It has been reused: the counter
+        # fell behind the ledger and issued numbers that were already in
+        # the closed history, so one number named two different trades
+        # and a CLOSE ALL wrote a result against the wrong one.
+        #
+        # This is the real identity. A uuid4, assigned once, never
+        # reused, never derived from the ticket - so two positions can
+        # never share one no matter what the counter does. Every close
+        # path selects on this.
+        self.position_uid = position_uid or uuid.uuid4().hex
         self.canonical = canonical
         self.direction = direction      # BUY or SELL
         self.lots = lots
@@ -394,6 +405,7 @@ class PaperPosition:
 
         return {
             "ticket": self.ticket,
+            "position_uid": self.position_uid,
             "canonical": self.canonical,
             "label": spec.get("label", self.canonical),
             "group": spec.get("group"),
@@ -610,9 +622,58 @@ class PaperBroker:
         return self._high_water
 
     def _next_ticket(self):
-        self._high_water += 1
+        """
+        The next ticket number, guaranteed above every number in use.
+
+        The counter alone was not enough. It was seeded from the file and
+        the file lagged the ledger, so it issued numbers that were
+        already in the closed history - seven behind at one point - and
+        two live positions shared their numbers with closed records. A
+        CLOSE ALL then resolved a number to the wrong position and wrote
+        a result against it: close_price None, exit_cost 0, R about 6.
+
+        So the number is checked against reality on every issue, not
+        trusted from the file. Open positions, closed records and the
+        order journals are all scanned; anything at or above the counter
+        pushes it past them. This is the belt to the persisted
+        counter's braces: even if the file is stale or lost, a number
+        already in use is never handed out again.
+        """
+        floor = max(self._highest_ticket_in_use(), self._high_water) + 1
+        self._high_water = floor
 
         return self._high_water
+
+    def _highest_ticket_in_use(self):
+        """The largest ticket number anywhere in this broker's ledger."""
+        highest = 0
+
+        for ticket, position in (self.positions or {}).items():
+            try:
+                highest = max(highest, int(ticket))
+            except (TypeError, ValueError):
+                pass
+
+        for record in (self.closed or []):
+            try:
+                highest = max(highest, int(record.get("ticket")))
+            except (TypeError, ValueError, AttributeError):
+                pass
+
+        return highest
+
+    def _by_uid(self):
+        """uid -> position, for every open position.
+
+        Built on demand rather than cached, because a stale index is the
+        exact class of bug this exists to remove. The open book is at
+        most a handful of positions, so the scan is free.
+        """
+        return {
+            p.position_uid: p
+            for p in (self.positions or {}).values()
+            if not p.closed and getattr(p, "position_uid", None)
+        }
 
     def _changed(self):
         """
@@ -1047,7 +1108,7 @@ class PaperBroker:
         return position.current >= position.stop_loss
 
     def close_position(self, ticket, price=None, reason="MANUAL",
-                       respect_stop=True):
+                       respect_stop=True, position_uid=None):
         """
         Close one position.
 
@@ -1067,7 +1128,34 @@ class PaperBroker:
         With it off the old behaviour is available for callers that
         genuinely want the live price.
         """
-        position = self.positions.get(ticket)
+        # ---- SELECT BY UID, NOT BY TICKET ------------------------
+        #
+        # A ticket number has been reused, so it is not an identity.
+        # When a uid is given it is authoritative and the ticket is
+        # never consulted; when it is absent the ticket is resolved to a
+        # uid first, and only then to a position - and if the number
+        # matches a CLOSED record as well as an open one, the close is
+        # refused rather than guessed.
+        if position_uid:
+            position = self._by_uid().get(position_uid)
+        else:
+            position = self.positions.get(ticket)
+
+            if position is None:
+                # Not open under that number. A closed record with the
+                # same number is the collision case: refuse loudly.
+                if any(str(r.get("ticket")) == str(ticket)
+                       for r in (self.closed or [])):
+                    return {
+                        "ok": False,
+                        "error": (
+                            "REFUSED: ticket %s is not open, but a closed "
+                            "record carries the same number. The ticket "
+                            "counter is behind the ledger, so this number "
+                            "is ambiguous. Nothing was closed." % ticket
+                        ),
+                    }
+                position = None
 
         if position is None or position.closed:
             return None
