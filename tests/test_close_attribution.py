@@ -1,0 +1,508 @@
+"""
+WHO CLOSED THAT TRADE, AND THE LAST UNCLASSIFIED GATE.
+=====================================================
+
+TWO THINGS THIS PINS
+--------------------
+
+**1. OPEN_RISK_CAP was unclassified.**
+
+`core/gate_policy.py` had no entry for it, so `classify()` fell through to
+`DEFAULT_CLASS = SAFETY`. The behaviour was right and the omission was
+invisible - which is what the fail-closed default is for, and also what
+it cannot report. `tests/test_rule_name_agreement.py` cross-checks every
+name `decision.py` refuses with against the table, and was FAILING on
+exactly this one: a money gate that was SAFETY by accident rather than by
+decision.
+
+**2. A close did not say who made it.**
+
+`signals.close_position` hardcoded `reason="MANUAL"` for every close that
+was not a stop or a target. Two callers above it - `core/manual.py` and
+`execution/paper_backend.py` - each accepted a `reason` parameter and then
+DISCARDED it, calling `close_position(ticket)` with nothing. So the word
+was constant, and a constant carries no information.
+
+On 2026-10-15 two positions were flattened. The record said `MANUAL`. The
+operator confirmed they had closed them by hand - but nothing in the
+ledger would have distinguished that from an unattended routine doing it
+without supervision, and there is no order journal for paper closes, so
+the ledger was the only account.
+
+So now:
+
+  * `signals.close_position` REQUIRES a reason and raises without one.
+    A default would be worse than the hardcode, because a default looks
+    deliberate.
+  * `closed_by` records WHO, separately from `close_reason`, which records
+    WHAT happened.
+  * both callers pass their reason through instead of dropping it
+  * a breached stop still fills as STOP by the BOT, whatever was asked
+
+THE TEST THAT CAN FAIL
+----------------------
+
+Each case asserts the opposite of the one before it:
+
+  * a close with no reason RAISES rather than inventing one
+  * a human click records HUMAN CLOSE and closed_by=operator
+  * the order path records ORDER CLOSE and closed_by=order_path
+  * a stop reached by price records STOP and closed_by=bot
+  * a target reached by price records TARGET and closed_by=bot
+  * a breached stop overrides the caller's reason
+  * a reason that is passed through is the one that lands
+  * OPEN_RISK_CAP is declared SAFETY, KEPT, never relaxed, and the
+    policy table has nothing unclassified
+
+ISOLATION. config.DATA_DIR and ALGOCORTEX_AUDIT_DIR point at a temp
+directory. Nothing real is read or written. No broker, no network.
+
+Run with:  python tests/test_close_attribution.py
+"""
+import os
+import sys
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(_ROOT, "tests"))
+import _isolation
+
+_TEMP = _isolation.isolate()
+sys.path.insert(0, _ROOT)
+
+import config
+import explorer
+from core import gate_policy
+from paper import broker as B
+
+_tests = []
+_results = {"pass": 0, "fail": 0}
+
+
+def check(name, condition, detail=""):
+    if condition:
+        _results["pass"] += 1
+        print("  PASS  %s" % name)
+    else:
+        _results["fail"] += 1
+        print("  FAIL  %s" % name)
+        if detail:
+            print("        %s" % detail)
+
+
+def test(fn):
+    _tests.append((fn.__name__, fn))
+    return fn
+
+
+def _fresh():
+    """
+    A throwaway broker with the LIVE risk governor switched off.
+
+    `reset_broker()` hands back the module SINGLETON, and the singleton
+    is `governed=True`. A governed broker reads and writes the real risk
+    ledger in `logs/governor.json`, so a test that opens a position
+    through it inherits whatever the live bot recorded that day.
+
+    That is not hypothetical. On 2026-10-15 the governor halted on four
+    consecutive losses, and every `open_position` in this file silently
+    returned None - a refusal, not a failure - so four tests errored on
+    `NoneType.ticket` for reasons that had nothing to do with what they
+    were checking.
+
+    `governed=False` is the supported way out, and the reason
+    PaperBroker's own comment gives: ad-hoc brokers are ungoverned so
+    they do not inherit the live ledger. This test is about who closed a
+    trade, not about the risk ceiling, so the ceiling has no business in
+    it.
+    """
+    d = os.path.join(_TEMP, "attrib")
+    os.makedirs(d, exist_ok=True)
+    config.DATA_DIR = d
+    B.reset_broker(balance=10000.0)
+    broker = B.get_broker()
+    broker.governed = False
+    return broker
+
+
+def _gold(bk, entry=4148.0, stop=4140.0, target=4160.0):
+    return bk.open_position("XAUUSD", "BUY", 0.07, entry, stop, target)
+
+
+# ============================================================
+# 1. NO REASON IS NO CLOSE
+# ============================================================
+
+@test
+def test_closing_without_a_reason_raises():
+    """
+    The whole point. A close that cannot say who made it is not a
+    record, so the call fails loudly instead of inventing a word.
+    """
+    from core import signals as signal_engine
+
+    bk = _fresh()
+    position = _gold(bk)
+
+    raised = False
+    try:
+        signal_engine.close_position(position.ticket)
+    except ValueError as exc:
+        raised = True
+        check("no reason: the error names the requirement",
+              "requires a reason" in str(exc), str(exc)[:90])
+        check("no reason: and it lists the accepted values",
+              "STOP" in str(exc) and "HUMAN CLOSE" in str(exc),
+              str(exc)[:90])
+    except Exception as exc:                     # noqa: BLE001
+        check("no reason: raised ValueError, not %s" % type(exc).__name__,
+              False, str(exc)[:90])
+
+    check("no reason: it raised", raised,
+          "a close happened without ever saying who made it")
+    check("no reason: and the position is still open",
+          len(bk.open_positions()) == 1, str(len(bk.open_positions())))
+    check("no reason: and nothing was recorded as closed",
+          len(bk.closed) == 0, str(len(bk.closed)))
+
+    B.reset_broker(balance=None)
+
+
+@test
+def test_a_blank_reason_is_also_refused():
+    from core import signals as signal_engine
+
+    bk = _fresh()
+    position = _gold(bk)
+
+    for blank in ("", "   "):
+        raised = False
+        try:
+            signal_engine.close_position(position.ticket, reason=blank)
+        except ValueError:
+            raised = True
+        check("blank reason %r is refused" % blank, raised)
+
+    B.reset_broker(balance=None)
+
+
+# ============================================================
+# 2. THE BOT'S OWN EXITS
+# ============================================================
+
+@test
+def test_a_stop_reached_by_price_records_stop_by_bot():
+    bk = _fresh()
+    position = _gold(bk, entry=4148.0, stop=4140.0, target=4160.0)
+
+    bk.update("XAUUSD", 4139.0)          # through the stop
+    record = bk.closed[-1] if bk.closed else None
+
+    check("stop: the position closed", record is not None)
+    if record:
+        check("stop: close_reason is STOP",
+              record.get("close_reason") == "STOP",
+              str(record.get("close_reason")))
+        check("stop: closed_by is the bot, not a person",
+              record.get("closed_by") == B.BOT,
+              str(record.get("closed_by")))
+        check("stop: it filled at the stop, not the market",
+              abs(float(record.get("current")) - 4140.0) < 1e-6,
+              str(record.get("current")))
+
+    B.reset_broker(balance=None)
+
+
+@test
+def test_a_target_reached_by_price_records_target_by_bot():
+    bk = _fresh()
+    _gold(bk, entry=4148.0, stop=4140.0, target=4160.0)
+
+    bk.update("XAUUSD", 4161.0)          # through the target
+    record = bk.closed[-1] if bk.closed else None
+
+    check("target: the position closed", record is not None)
+    if record:
+        check("target: close_reason is TARGET",
+              record.get("close_reason") == "TARGET",
+              str(record.get("close_reason")))
+        check("target: closed_by is the bot",
+              record.get("closed_by") == B.BOT,
+              str(record.get("closed_by")))
+
+    B.reset_broker(balance=None)
+
+
+# ============================================================
+# 3. A HUMAN, AND AN AUTOMATED ROUTINE - AND THEY DIFFER
+# ============================================================
+
+@test
+def test_a_human_click_is_recorded_as_a_person():
+    from core import manual as manual_engine
+
+    bk = _fresh()
+    position = _gold(bk)
+
+    manual_engine.close_position(position.ticket)
+    record = bk.closed[-1] if bk.closed else None
+
+    check("human: the position closed", record is not None)
+    if record:
+        check("human: close_reason says a person",
+              record.get("close_reason") == "HUMAN CLOSE",
+              str(record.get("close_reason")))
+        check("human: closed_by is the operator",
+              record.get("closed_by") == B.OPERATOR,
+              str(record.get("closed_by")))
+
+    B.reset_broker(balance=None)
+
+
+@test
+def test_the_order_path_is_recorded_as_automated():
+    from execution import paper_backend
+
+    bk = _fresh()
+    position = _gold(bk)
+
+    backend = paper_backend.PaperBackend()
+    backend.close(int(position.ticket))
+    record = bk.closed[-1] if bk.closed else None
+
+    check("order path: the position closed", record is not None)
+    if record:
+        check("order path: close_reason says an order closed it",
+              record.get("close_reason") == "ORDER CLOSE",
+              str(record.get("close_reason")))
+        check("order path: closed_by is NOT the operator",
+              record.get("closed_by") == B.ORDER_PATH,
+              str(record.get("closed_by")))
+        check("order path: so a routine is distinguishable from a person",
+              record.get("closed_by") != B.OPERATOR)
+
+    B.reset_broker(balance=None)
+
+
+@test
+def test_the_two_are_different_records():
+    """
+    The original defect, stated as a test. One human close and one
+    routine close must not produce the same pair of fields, or the
+    ledger says nothing about who acted.
+    """
+    from core import manual as manual_engine
+    from execution import paper_backend
+
+    bk = _fresh()
+    a = _gold(bk)
+    b = _gold(bk, entry=4148.5)
+
+    manual_engine.close_position(a.ticket)
+    paper_backend.PaperBackend().close(int(b.ticket))
+
+    records = bk.closed
+    check("pair: two records", len(records) == 2, str(len(records)))
+    if len(records) == 2:
+        check("pair: different close_reasons",
+              records[0].get("close_reason") != records[1].get("close_reason"),
+              "%s vs %s" % (records[0].get("close_reason"),
+                            records[1].get("close_reason")))
+        check("pair: different initiators",
+              records[0].get("closed_by") != records[1].get("closed_by"),
+              "%s vs %s" % (records[0].get("closed_by"),
+                            records[1].get("closed_by")))
+
+    B.reset_broker(balance=None)
+
+
+# ============================================================
+# 4. THE REASON IS PASSED THROUGH, NOT DISCARDED
+# ============================================================
+
+@test
+def test_a_custom_reason_survives_to_the_record():
+    """
+    `core/manual.py` and `execution/paper_backend.py` both accepted a
+    `reason` and threw it away. A caller could say "this was a risk-off
+    flatten" and the record would not have shown it.
+    """
+    from core import signals as signal_engine
+
+    bk = _fresh()
+    position = _gold(bk)
+
+    signal_engine.close_position(
+        position.ticket, reason="RISK OFF FLATTEN", closed_by=B.OPERATOR)
+    record = bk.closed[-1] if bk.closed else None
+
+    check("passthrough: the reason is the one that was given",
+          record and record.get("close_reason") == "RISK OFF FLATTEN",
+          str(record and record.get("close_reason")))
+
+    B.reset_broker(balance=None)
+
+
+@test
+def test_a_breached_stop_overrides_the_callers_reason():
+    """
+    The protective order wins. The caller asked for a market close but
+    the stop was already through, so the position fills at the stop and
+    the record must say the BOT closed it - otherwise a human's exit is
+    recorded as though they chose the level.
+    """
+    from core import signals as signal_engine
+
+    bk = _fresh()
+    position = _gold(bk, entry=4148.0, stop=4140.0, target=4160.0)
+    bk.mark_to_market({"XAUUSD": 4135.0})   # through the stop, not closed
+
+    signal_engine.close_position(
+        position.ticket, reason="HUMAN CLOSE", closed_by=B.OPERATOR)
+    record = bk.closed[-1] if bk.closed else None
+
+    check("breached stop: it filled as STOP, not as the request",
+          record and record.get("close_reason") == "STOP",
+          str(record and record.get("close_reason")))
+    check("breached stop: and the bot is recorded as the closer",
+          record and record.get("closed_by") == B.BOT,
+          str(record and record.get("closed_by")))
+
+    B.reset_broker(balance=None)
+
+
+@test
+def test_the_result_echoes_both_fields():
+    from core import signals as signal_engine
+
+    bk = _fresh()
+    position = _gold(bk)
+
+    out = signal_engine.close_position(
+        position.ticket, reason="HUMAN CLOSE", closed_by=B.OPERATOR)
+
+    check("echo: the caller is told what was recorded",
+          out.get("close_reason") == "HUMAN CLOSE"
+          and out.get("closed_by") == B.OPERATOR,
+          "%s / %s" % (out.get("close_reason"), out.get("closed_by")))
+
+    B.reset_broker(balance=None)
+
+
+@test
+def test_no_close_path_hardcodes_manual_anymore():
+    """
+    The literal that caused it. Checked across the three files that
+    close a paper position, so the word cannot creep back in.
+    """
+    import inspect
+
+    from core import manual as manual_engine
+    from core import signals as signal_engine
+    from execution import paper_backend
+
+    # Parsed, not grepped.
+    #
+    # `inspect.getsource` returns the whole module, and this function's
+    # docstring quotes the old call verbatim in order to explain what
+    # changed - so a substring check matches its own explanation. The AST
+    # sees only real code, so a docstring cannot make this pass or fail.
+    import ast
+
+    tree = ast.parse(inspect.getsource(signal_engine))
+
+    def _hardcoded_manual(node):
+        for call in ast.walk(node):
+            if not isinstance(call, ast.Call):
+                continue
+            for kw in call.keywords:
+                if (kw.arg == "reason"
+                        and isinstance(kw.value, ast.Constant)
+                        and kw.value.value == "MANUAL"):
+                    return True
+        return False
+
+    check("source: signals.close_position does not hardcode it",
+          not _hardcoded_manual(
+              next(n for n in tree.body
+                   if isinstance(n, ast.FunctionDef)
+                   and n.name == "close_position")),
+          "the constant is back")
+
+    check("source: and no function in the module passes reason=MANUAL",
+          not any(_hardcoded_manual(n) for n in tree.body
+                  if isinstance(n, ast.FunctionDef)),
+          "some other close path hardcodes it")
+
+    check("source: manual.close_position passes its reason through",
+          "reason=reason" in inspect.getsource(manual_engine.close_position)
+          and "closed_by=OPERATOR" in inspect.getsource(
+              manual_engine.close_position),
+          "the reason is being discarded again")
+
+    backend_src = inspect.getsource(paper_backend.PaperBackend.close)
+    check("source: paper_backend.close passes its reason through",
+          "reason=reason" in backend_src
+          and "closed_by=ORDER_PATH" in backend_src,
+          "the order path is discarding its reason again")
+
+
+# ============================================================
+# 5. OPEN_RISK_CAP IS DECLARED, NOT ACCIDENTALLY SAFETY
+# ============================================================
+
+@test
+def test_open_risk_cap_is_declared_safety():
+    check("declared: it is in the table",
+          "OPEN_RISK_CAP" in gate_policy.GATE_CLASSES)
+    check("declared: as SAFETY",
+          gate_policy.classify("OPEN_RISK_CAP") == gate_policy.SAFETY,
+          str(gate_policy.classify("OPEN_RISK_CAP")))
+    check("declared: the whole table is classified",
+          gate_policy.unclassified() == [], str(gate_policy.unclassified()))
+
+
+@test
+def test_open_risk_cap_is_kept_and_never_relaxed():
+    check("kept: it is in KEPT_GATES",
+          "OPEN_RISK_CAP" in explorer.KEPT_GATES)
+    check("kept: it is NOT relaxed",
+          "OPEN_RISK_CAP" not in explorer.RELAXED_GATES)
+    check("kept: kept() is True", explorer.kept("OPEN_RISK_CAP"))
+    check("kept: relaxed() is False", not explorer.relaxed("OPEN_RISK_CAP"))
+
+
+@test
+def test_the_safety_relaxations_are_still_only_the_two_named_ones():
+    """
+    Declaring one more SAFETY gate must not quietly widen what the
+    explorer may relax. The two named overrides are the whole exception.
+    """
+    relaxed_safety = [g for g in explorer.RELAXED_GATES
+                      if gate_policy.is_safety(g)]
+    check("relaxed: only the named overrides are SAFETY-classified",
+          set(relaxed_safety) <= set(explorer.SAFETY_OVERRIDES),
+          str(relaxed_safety))
+    check("relaxed: GROUP_CAP and OPEN_RISK_CAP are not among them",
+          "GROUP_CAP" not in relaxed_safety
+          and "OPEN_RISK_CAP" not in relaxed_safety,
+          str(relaxed_safety))
+
+
+def main():
+    print("=" * 74)
+    print("CLOSE ATTRIBUTION + OPEN_RISK_CAP - %d tests" % len(_tests))
+    print("=" * 74)
+    for name, fn in _tests:
+        try:
+            fn()
+        except Exception as exc:
+            _results["fail"] += 1
+            print("  ERROR %s: %s: %s" % (name, type(exc).__name__, exc))
+    print()
+    print("RESULT: %d passed, %d failed"
+          % (_results["pass"], _results["fail"]))
+    return 1 if _results["fail"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

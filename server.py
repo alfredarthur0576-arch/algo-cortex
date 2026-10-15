@@ -64,7 +64,7 @@ from ai import analyst
 from analysis import analyse_instrument
 from patterns import catalogue
 from paper.autopilot import get_autopilot, restore as restore_paper
-from paper.broker import get_broker
+from paper.broker import OPERATOR, get_broker
 from providers import resolver
 from risk.governor import get_governor
 from scanner import get_scanner
@@ -1215,11 +1215,19 @@ class Handler(BaseHTTPRequestHandler):
                 # A caller can ask for the raw market price with
                 # {"respect_stop": false}. The default fills at the
                 # stop when it is already breached.
+                #
+                # This endpoint is a person clicking Close, so it says
+                # so. It used to pass neither a reason nor an initiator
+                # and the engine hardcoded "MANUAL" - which is why a
+                # dashboard close and an unattended routine were
+                # indistinguishable in the ledger.
                 self._json(signal_engine.close_position(
                     int(ticket),
                     respect_stop=bool(
                         body.get("respect_stop", True)
                     ),
+                    reason=body.get("reason") or "HUMAN CLOSE",
+                    closed_by=OPERATOR,
                 ))
                 return
 

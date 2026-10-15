@@ -36,6 +36,7 @@ import os
 import shutil
 import sys
 import tempfile
+from pathlib import Path
 
 _ROOT = None
 _TEMP = None
@@ -69,7 +70,60 @@ def isolate():
     except Exception:
         pass
 
+    _isolate_governor(_TEMP)
+
     return _TEMP
+
+
+def _isolate_governor(temp_dir):
+    """
+    Repoint the LIVE risk governor at a throwaway state file.
+
+    A THIRD path this project owns, and the one that bites hardest.
+
+    `risk/governor.py` builds a module-level `Governor` at IMPORT time
+    and its constructor captures `config.LOG_DIR / "governor.json"`.
+    Redirecting config.LOG_DIR afterwards therefore changes nothing -
+    the path was already bound.
+
+    It matters because `paper/broker.py` hands out a `governed=True`
+    SINGLETON, and `reset_broker()` - the entry point most tests use -
+    resets that singleton rather than making a fresh one. A governed
+    broker reads the real risk ledger, so every test that opens a
+    position through it inherits whatever the live bot recorded that day.
+
+    Observed 2026-10-15: the governor halted on four consecutive losses,
+    and `open_position` began returning None - a refusal, not an error.
+    Four suites that had passed minutes earlier failed with
+    `NoneType has no attribute 'ticket'`, for reasons that had nothing
+    to do with what they were testing. `PaperBroker`'s own comment
+    predicts exactly this: "a backtest or a unit test could open all
+    its positions today and none tomorrow purely because the ledger
+    changed." The flag `governed=False` exists for that reason, but the
+    singleton is governed and most tests reach it.
+
+    So the state file moves into the temp directory. Tests start from a
+    clean ledger, the live one is never written, and a suite's result
+    stops depending on what the bot did that day.
+
+    Safe to skip on failure: a test that does not import the governor
+    must not break because this could not be redirected.
+    """
+    try:
+        from risk import governor as governor_module
+
+        governor = governor_module.get_governor()
+    except Exception:
+        return
+
+    try:
+        governor.state_path = Path(temp_dir) / "governor.json"
+        # Drop anything already cached, so the first read comes from the
+        # new path rather than from state loaded before the redirect.
+        governor.state = {}
+    except Exception:
+        pass
+
 
 
 def _cleanup():

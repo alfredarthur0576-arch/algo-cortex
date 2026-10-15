@@ -117,7 +117,14 @@ KEPT_GATES = (
     "SPREAD",                  # unknown or zero spread
     "PLAN_OR_SIZING",          # no plan, or sizing failed
     "MIN_REWARD_RISK",         # below 1.5
-    "OPEN_RISK_CAP",           # combined stop risk over 2.0%
+    # Combined stop-loss risk across all open positions, against 2.0% of
+    # balance. KEPT, and SAFETY by declaration in core/gate_policy.py.
+    #
+    # It was already KEPT here but UNCLASSIFIED in the policy table, so
+    # it was SAFETY only because an unknown name fails closed. That
+    # worked by accident rather than by decision, and the cross-check in
+    # tests/test_rule_name_agreement.py was failing on it. Now declared.
+    "OPEN_RISK_CAP",
     "SAME_DIRECTION_MAX_OPEN",  # cap 4
     "MAX_OPEN_POSITIONS",      # cap 8
     # Cap 2 per instrument group. KEPT, and SAFETY.

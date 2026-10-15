@@ -86,6 +86,35 @@ STANDARD = "STANDARD"
 EXPERIMENT = "EXPERIMENT"
 EXPLORER = "EXPLORER"
 
+# ============================================================
+# WHO CLOSED A POSITION
+# ============================================================
+#
+# `close_reason` answers WHAT happened to the trade: it filled at the
+# stop, at the target, or was flattened. These answer WHO did it, and
+# the two are deliberately separate fields.
+#
+# The reason they are separate is a live lesson. On 2026-10-15 two
+# positions were flattened and the record said `MANUAL`. They had been
+# closed by a person clicking Close - but `signals.close_position`
+# hardcoded `reason="MANUAL"` for EVERY close that was not a stop or a
+# target, so the same word would have been written if an unattended
+# routine had done it. There is no order journal for paper closes, so
+# the ledger was the only account of what happened, and it could not
+# answer the question.
+#
+# A word that is always the same carries no information. These are the
+# values a caller may pass.
+BOT = "bot"                 # the bot's own stop or target filled
+OPERATOR = "operator"       # a person, from the dashboard
+ORDER_PATH = "order_path"   # the execution layer closed it
+RESTORE = "restore"         # closed at its stop while the server was down
+UNKNOWN_CLOSER = "unknown"  # refused to guess
+
+CLOSE_REASONS = (
+    "STOP", "TARGET", "HUMAN CLOSE", "ORDER CLOSE", "CLOSE ALL",
+)
+
 
 def explorer_active():
     """Is the explorer profile in force right now?"""
@@ -177,8 +206,20 @@ class PaperPosition:
                  pattern_names=None, signal_id=None, origin="bot",
                  profile=None, version=None,
                  session=None, open_at_entry=None,
-                 would_have_blocked=None, position_uid=None):
+                 would_have_blocked=None, position_uid=None,
+                 closed_by=None):
         self.ticket = ticket
+        # WHO closed this position, as distinct from WHAT happened to it.
+        #
+        # `close_reason` says the trade filled at its stop, at its
+        # target, or was flattened. `closed_by` says who initiated it:
+        # a person clicking Close, the order path, or the bot's own
+        # protective order. Those are different facts, and conflating
+        # them makes a record unreadable - for years every close that
+        # was not a stop or a target said MANUAL, whether a human
+        # clicked it or a routine did, and nothing in the ledger could
+        # tell the two apart.
+        self.closed_by = closed_by
         # A ticket number is a LABEL. It has been reused: the counter
         # fell behind the ledger and issued numbers that were already in
         # the closed history, so one number named two different trades
@@ -463,6 +504,13 @@ class PaperPosition:
             "take_profit": self.take_profit,
             "profit": profit,
             "realised": self.closed,
+            # WHO closed it, beside WHAT happened to it.
+            #
+            # Carried here because _close() builds the closed record out
+            # of this dict. A field that lived only on the object would
+            # exist for the open position and be gone by the time anyone
+            # reads the history - which is exactly when it is wanted.
+            "closed_by": self.closed_by,
             "profit_pips": round(self.pips(), 1),
             "r_multiple": self.r_multiple(),
             "mfe": round(self.max_favourable, 1),
@@ -1035,13 +1083,17 @@ class PaperBroker:
             )
 
             if hit_stop:
+                # The bot's own protective order. `closed_by` says so,
+                # because a stop the market reached and a stop a human
+                # closed by hand are the same price and a very different
+                # decision.
                 self._close(position, position.stop_loss, "STOP",
-                            slip=False)
+                            slip=False, closed_by=BOT)
                 continue
 
             if hit_target:
                 self._close(position, position.take_profit, "TARGET",
-                            slip=False)
+                            slip=False, closed_by=BOT)
 
     def update_all(self, prices):
         for canonical, price in (prices or {}).items():
@@ -1064,7 +1116,8 @@ class PaperBroker:
     # CLOSING
     # -------------------------------------------------------
 
-    def _close(self, position, price, reason, slip=True):
+    def _close(self, position, price, reason, slip=True,
+               closed_by=UNKNOWN_CLOSER):
         spec = config.INSTRUMENTS.get(canonical_key := position.canonical, {})
         digits = int(spec.get("digits", 2))
         pip_value = float(spec.get("pip_value") or 0)
@@ -1137,6 +1190,10 @@ class PaperBroker:
         position.closed = True
         position.closed_at = time.time()
         position.close_reason = reason
+        # WHO, beside WHAT. Never defaulted to a word that always fits:
+        # a constant carries no information, which is the whole defect
+        # this pair of fields exists to end.
+        position.closed_by = closed_by
         position.profit = round(profit, 2)
         # Beside the net figure, so a reader sees the gap rather than
         # having to reconstruct it.
@@ -1171,7 +1228,8 @@ class PaperBroker:
         return position.current >= position.stop_loss
 
     def close_position(self, ticket, price=None, reason="MANUAL",
-                       respect_stop=True, position_uid=None):
+                       respect_stop=True, position_uid=None,
+                       closed_by=UNKNOWN_CLOSER):
         """
         Close one position.
 
@@ -1246,23 +1304,33 @@ class PaperBroker:
             price = position.current
 
         if respect_stop and self.breached_stop(position):
+            # A stop that is already breached wins over the requested
+            # reason, and `closed_by` follows it to BOT: the protective
+            # order is what filled, not the caller.
             return self._close(
                 position, position.stop_loss, "STOP",
-                slip=False,
+                slip=False, closed_by=BOT,
             )
 
-        return self._close(position, price, reason, slip=True)
+        return self._close(position, price, reason, slip=True,
+                           closed_by=closed_by)
 
     def close_all(self, price_map=None, reason="CLOSE ALL",
-                  respect_stop=True):
+                  respect_stop=True, closed_by=OPERATOR):
         results = []
 
         for position in list(self.open_positions()):
             price = (price_map or {}).get(position.canonical)
 
+            # Selected by UID, not by ticket. close_all is the one
+            # remaining path that resolved a close by number, and a
+            # number that once named two trades is exactly how a close
+            # ended up written against the wrong position.
             record = self.close_position(
                 position.ticket, price, reason,
                 respect_stop=respect_stop,
+                position_uid=position.position_uid,
+                closed_by=closed_by,
             )
 
             if record:

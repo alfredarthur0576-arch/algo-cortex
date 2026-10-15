@@ -734,9 +734,31 @@ def get_governor():
 # CLOSING
 # ============================================================
 
-def close_position(ticket, respect_stop=True):
+def close_position(ticket, respect_stop=True, reason=None, closed_by=None):
     """
-    Close one paper position.
+    Close one paper position, and say who closed it.
+
+    `reason` and `closed_by` are REQUIRED. There is deliberately no
+    default.
+
+    This function used to hardcode `reason="MANUAL"` for every close
+    that was not a stop or a target, so a person clicking Close and an
+    unattended routine flattening the book wrote the same word into the
+    same field. On 2026-10-15 two positions were closed and the ledger
+    said MANUAL; the operator confirmed they had closed them by hand,
+    but nothing in the record would have distinguished that from a
+    routine doing it unattended. There is no order journal for paper
+    closes, so the ledger is the only account of what happened.
+
+    A default would be worse than the hardcode, because it would look
+    deliberate. Passing no reason is a programming error and raises
+    rather than inventing one.
+
+      reason      WHAT happened: STOP, TARGET, "HUMAN CLOSE", ...
+      closed_by   WHO did it: broker.OPERATOR, broker.ORDER_PATH, ...
+
+    A breached stop still fills as STOP with closed_by=BOT, whatever
+    the caller asked for: the protective order is what filled.
 
     The kill switch blocks closing as well as opening. If it was
     engaged because something looks wrong, automatically
@@ -748,6 +770,18 @@ def close_position(ticket, respect_stop=True):
     guarantee. See PaperBroker.close_position for what that cost in
     real money.
     """
+    from paper.broker import (CLOSE_REASONS, OPERATOR, ORDER_PATH,
+                              UNKNOWN_CLOSER)
+
+    if reason is None or not str(reason).strip():
+        raise ValueError(
+            "close_position requires a reason: a close that does not say "
+            "who made it is not a record. Expected one of %s, or pass a "
+            "reason naming the initiator." % (CLOSE_REASONS,)
+        )
+
+    if closed_by is None:
+        closed_by = UNKNOWN_CLOSER
     # Deliberately NOT gated on TRADING_ENABLED.
     #
     # Arming governs opening risk. Closing is the opposite action and
@@ -757,7 +791,8 @@ def close_position(ticket, respect_stop=True):
 
     broker = get_broker()
     record = broker.close_position(
-        ticket, reason="MANUAL", respect_stop=respect_stop,
+        ticket, reason=reason, respect_stop=respect_stop,
+        closed_by=closed_by,
     )
 
     if record is None:
@@ -769,13 +804,19 @@ def close_position(ticket, respect_stop=True):
     _record_outcome(record)
     session_filters.register_close(record["canonical"])
 
-    reason = (
+    message = (
         "Closed at the stop: the market was already through it."
         if record.get("close_reason") == "STOP"
         else "Closed."
     )
 
-    return {"ok": True, "reason": reason, "position": record}
+    return {
+        "ok": True,
+        "reason": message,
+        "close_reason": record.get("close_reason"),
+        "closed_by": record.get("closed_by"),
+        "position": record,
+    }
 
 
 def close_all(respect_stop=True):

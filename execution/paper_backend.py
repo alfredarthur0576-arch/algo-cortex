@@ -20,6 +20,7 @@ import time
 
 from execution.contract import OrderRequest, OrderResult, ExecutionError
 from execution import audit
+from paper.broker import ORDER_PATH
 
 
 # Fingerprint -> when it was last submitted. Module level so it
@@ -225,13 +226,21 @@ class PaperBackend:
 
     # ---- closing -----------------------------------------------
 
-    def close(self, ticket: int, reason: str = "MANUAL") -> OrderResult:
+    def close(self, ticket: int, reason: str = "ORDER CLOSE") -> OrderResult:
         audit.record("close_attempt", extra={"ticket": ticket,
                                              "backend": self.name})
 
         from core import signals as signal_engine
 
-        closed = signal_engine.close_position(int(ticket))
+        # The reason is PASSED THROUGH, and closed_by says this is the
+        # execution layer rather than a person. This method has always
+        # accepted a `reason` and discarded it, and the engine below
+        # hardcoded "MANUAL" in any case - so every close through the
+        # order path was recorded as though a human had clicked it. That
+        # is the specific confusion this pair of fields exists to remove.
+        closed = signal_engine.close_position(
+            int(ticket), reason=reason, closed_by=ORDER_PATH,
+        )
 
         ok = bool(closed.get("ok"))
 

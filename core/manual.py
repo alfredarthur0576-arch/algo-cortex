@@ -36,7 +36,7 @@ import time
 import config
 
 from core import guard
-from paper.broker import get_broker
+from paper.broker import OPERATOR, get_broker
 
 
 # ============================================================
@@ -411,7 +411,7 @@ def place_order(canonical, direction, lots=None, stop_loss=None,
     return result
 
 
-def close_position(ticket, reason="MANUAL CLOSE"):
+def close_position(ticket, reason="HUMAN CLOSE"):
     """
     Close one manually-placed position.
 
@@ -420,6 +420,9 @@ def close_position(ticket, reason="MANUAL CLOSE"):
     still informs the learning weights. Otherwise the learning layer
     would only ever learn from trades it placed itself, which is a
     quieter version of the same bias.
+
+    `reason` says WHAT was done; `closed_by` says WHO, and this path is
+    a person at the dashboard.
     """
     # Deliberately NOT gated on TRADING_ENABLED. Arming governs opening
     # risk, not reducing it. Gating closes here meant the kill switch
@@ -431,7 +434,18 @@ def close_position(ticket, reason="MANUAL CLOSE"):
     # Delegated rather than duplicated, so a manual close records its
     # outcome, notifies the risk governor and invalidates the
     # learning weights exactly as an automatic close does.
-    return signal_engine.close_position(ticket)
+    #
+    # The reason is PASSED THROUGH. This function has always accepted a
+    # `reason` and then dropped it on the floor, calling
+    # close_position(ticket) with nothing - and close_position used to
+    # hardcode "MANUAL" in any case. A caller could say "this was a
+    # risk-off flatten" and the record would not have shown it.
+    #
+    # closed_by is OPERATOR because this is the path a person drives
+    # from the dashboard. That is the fact the record was missing.
+    return signal_engine.close_position(
+        ticket, reason=reason, closed_by=OPERATOR,
+    )
 
 
 # ============================================================

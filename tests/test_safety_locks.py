@@ -199,7 +199,11 @@ def test_close_not_gated_on_arm():
         from core import signals as signal_engine
         from core import manual as manual_engine
 
-        result = signal_engine.close_position(999999999)
+        # A reason is now REQUIRED - close_position refuses to invent
+        # one - so the test has to say who is closing, which is what
+        # every real caller does.
+        result = signal_engine.close_position(
+            999999999, reason="HUMAN CLOSE", closed_by="operator")
         check("signals.close_position is not blocked by the arm gate",
               isinstance(result, dict), str(result)[:90])
         if isinstance(result, dict):

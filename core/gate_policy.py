@@ -144,6 +144,27 @@ GATE_CLASSES = {
     # scanner.py, so this entry gives a name to something that was
     # already refusing. See config.MAX_POSITIONS_PER_GROUP.
     "GROUP_CAP": SAFETY,
+    # Combined stop-loss risk across every open position, plus the one
+    # proposed, against 2.0% of balance. Declared rather than left to the
+    # fail-closed default.
+    #
+    # It was UNCLASSIFIED: absent from this table, so `classify()` fell
+    # through to DEFAULT_CLASS = SAFETY. The behaviour was right and the
+    # omission was invisible - which is exactly what the fail-closed
+    # default is designed to cover, and exactly what it cannot report.
+    # `tests/test_rule_name_agreement.py` cross-checks every name
+    # decision.py refuses with against this table, and was failing on
+    # this one: a gate nobody had classified, behaving correctly only by
+    # accident. Declaring it makes the table complete and the behaviour
+    # intentional.
+    #
+    # SAFETY on its merits: it is a ceiling on total money at risk, and
+    # refusing is deliberate rather than a shrink. A position is refused
+    # outright rather than resized, because silently reducing a stop to
+    # fit a cap would create a size nobody approved - and a position
+    # with NO stop counts at the full per-trade size, so removing a stop
+    # can never make the cap easier to pass.
+    "OPEN_RISK_CAP": SAFETY,
     # ---- STRATEGY -----------------------------------------------
     "NO_BIAS": STRATEGY,
     "SCORE_GATE": STRATEGY,
