@@ -51,10 +51,22 @@ DUPLICATE_EVENT = "DUPLICATE_EVENT"      # the same ticket twice
 STALE_SNAPSHOT = "STALE_SNAPSHOT"        # snapshot older than the log
 UNREADABLE = "UNREADABLE"                # a record exists but will not parse
 MISSING_RECORD = "MISSING_RECORD"        # the record is not there at all
+TICKET_COLLISION = "TICKET_COLLISION"    # one number, two LIVE trades
+LEGACY_TICKET_COLLISION = "LEGACY_TICKET_COLLISION"  # ...but both pre-fix
 
 ALL_FINDINGS = (
     ORPHANED_ENTRY, MISSING_EXIT, DUPLICATE_EVENT, STALE_SNAPSHOT,
-    UNREADABLE, MISSING_RECORD,
+    UNREADABLE, MISSING_RECORD, TICKET_COLLISION, LEGACY_TICKET_COLLISION,
+)
+
+# Findings that make the account UNTRUSTWORTHY and block new entries.
+#
+# LEGACY_TICKET_COLLISION is deliberately NOT in here. See
+# _ticket_collisions() for why: a collision that is entirely in records
+# written before the ticket fix is a fact about the past, and blocking on
+# it forever is how a hard block gets ignored.
+BLOCKING_FINDINGS = (
+    DUPLICATE_EVENT, UNREADABLE, MISSING_EXIT, TICKET_COLLISION,
 )
 
 # A session that has not written an event for this long is HISTORY.
@@ -139,6 +151,114 @@ def _tickets(events):
             exits.add(ticket)
 
     return entries, exits, duplicates, unreadable
+
+
+def _open_rows(state):
+    """The open book, whichever key this writer used for it.
+
+    Both real writers - `data/paper_account.json` and
+    `data/paper_sessions/active.json` - spell it `open`. This module used
+    to read `open_positions` only, so on the real account it always saw an
+    empty book.
+
+    That was invisible while the book was genuinely empty, and the tests
+    missed it because the fixtures wrote the same wrong key the reader
+    wanted. So the audit had never once been pointed at a file the
+    project actually produces - and an audit that cannot see the open
+    book cannot check it for anything, which is exactly the check below.
+    """
+    if not isinstance(state, dict):
+        return []
+    return list(state.get("open") or state.get("open_positions") or [])
+
+
+def _ticket_collisions(open_rows, closed_rows):
+    """
+    The same ticket number on two different trades, split by age.
+
+    A ticket was reused because `next_ticket` was seeded from a file that
+    lagged the ledger. Seven numbers each named two trades, and
+    `close_position(ticket)` then resolved a CLOSE ALL to whichever it
+    found first - which is how records appeared with an exit price ~35
+    points from every sibling and an R of about 6 on a 1.5R target.
+
+    The fix made `position_uid` the real identity. That stops new
+    collisions but repairs no history, so this has to tell the two apart:
+
+      BLOCKS   two OPEN positions on one number, or two records the
+               ticket fix itself created (they carry a position_uid) on
+               one number. That is the fault live, today, and it is the
+               exact condition under which a close resolves to the wrong
+               position. New entries stop.
+
+      REPORTS  collisions confined to records written BEFORE the fix,
+               which carry no position_uid. There are real ones: tickets
+               1000102 and 1000103 each name two trades, and two more
+               carry the +247.27 / +246.49 exits that no sibling saw.
+
+               These are reported and counted, and they do NOT block.
+               They are history, they can never be closed again, and a
+               block that fires forever on a fact nobody can act on is a
+               block people learn to ignore. The bot would sit paused
+               against its own past with no action that could clear it.
+    """
+    open_tickets = [r.get("ticket") for r in open_rows if isinstance(r, dict)]
+    open_tickets = [t for t in open_tickets if t is not None]
+
+    open_collisions = sorted({t for t in open_tickets
+                              if open_tickets.count(t) > 1})
+
+    closed = [r for r in (closed_rows or []) if isinstance(r, dict)]
+
+    # The ticket fix gave every record it created a position_uid. A record
+    # without one was written before the fix existed.
+    post_fix = [r for r in closed if r.get("position_uid")]
+    pre_fix = [r for r in closed if not r.get("position_uid")]
+
+    def _collide(rows):
+        seen, out = {}, []
+        for r in rows:
+            t = r.get("ticket")
+            if t is None:
+                continue
+            if t in seen:
+                out.append(t)
+            else:
+                seen[t] = r
+        return sorted(set(out))
+
+    post_collisions = _collide(post_fix)
+
+    # An open position sharing a number with a post-fix closed record is
+    # the same fault one side still being live, so it blocks too.
+    post_closed_tickets = {r.get("ticket") for r in post_fix}
+    open_vs_closed = sorted(set(open_tickets) & post_closed_tickets)
+
+    legacy_collisions = _collide(pre_fix)
+
+    # A post-fix record whose number a pre-fix record already used. It
+    # cannot block - the legacy side is inert - but it must still be
+    # visible, or "which records collide" has a hole in it exactly where
+    # the two eras meet.
+    pre_fix_tickets = {r.get("ticket") for r in pre_fix}
+    post_on_legacy = sorted(
+        {r.get("ticket") for r in post_fix
+         if r.get("ticket") in pre_fix_tickets} - {None}
+    )
+
+    blocking = sorted(set(open_collisions) | set(post_collisions)
+                      | set(open_vs_closed))
+
+    return {
+        "blocking_tickets": blocking,
+        "open_collisions": open_collisions,
+        "post_fix_collisions": post_collisions,
+        "open_vs_closed": open_vs_closed,
+        "legacy_collisions": legacy_collisions,
+        "post_fix_on_legacy_ticket": post_on_legacy,
+        "post_fix_records": len(post_fix),
+        "pre_fix_records": len(pre_fix),
+    }
 
 
 def _classify_positions(entries, exits, events, account_tickets, now):
@@ -239,13 +359,31 @@ def audit(session_trades=None, session_snapshot=None, account=None,
     account_open = []
     account_tickets = set()
     if isinstance(account_state, dict):
-        account_open = list(account_state.get("open_positions") or [])
+        account_open = _open_rows(account_state)
         account_tickets = {
             p.get("ticket") for p in account_open if isinstance(p, dict)
         }
     elif account_problem == UNREADABLE:
         findings.append(UNREADABLE)
         detail["account_unreadable"] = True
+
+    # ---- TICKET COLLISIONS ---------------------------------------
+    #
+    # A number that names two trades is what made a close resolve to the
+    # wrong position. Split by age: anything the ticket fix created
+    # blocks, anything it inherited is reported and left alone.
+    collisions = _ticket_collisions(
+        account_open,
+        (account_state or {}).get("closed") if isinstance(account_state, dict)
+        else [],
+    )
+    detail["ticket_collisions"] = collisions
+
+    if collisions["blocking_tickets"]:
+        findings.append(TICKET_COLLISION)
+    if collisions["legacy_collisions"]:
+        # Recorded, counted, never a block. See _ticket_collisions().
+        findings.append(LEGACY_TICKET_COLLISION)
 
     positions, session_alive, last_event = _classify_positions(
         entries, exits, events, account_tickets, now)
@@ -301,7 +439,7 @@ def audit(session_trades=None, session_snapshot=None, account=None,
     # shared position.
     account_open = []
     if isinstance(account, dict):
-        account_open = list(account.get("open_positions") or [])
+        account_open = _open_rows(account)
         account_tickets = {
             p.get("ticket") for p in account_open if isinstance(p, dict)
         }
@@ -368,8 +506,18 @@ def audit(session_trades=None, session_snapshot=None, account=None,
                          for p in unresolved))
         )
 
+    if collisions["blocking_tickets"]:
+        current_verified = False
+        reasons.append(
+            "ticket %s names more than one %s position, so a close by "
+            "number could resolve to the wrong trade"
+            % (", ".join(str(t) for t in collisions["blocking_tickets"]),
+               "live" if (collisions["open_collisions"]
+                          or collisions["open_vs_closed"]) else "post-fix")
+        )
+
     for finding in findings:
-        if finding in (DUPLICATE_EVENT, UNREADABLE, MISSING_EXIT):
+        if finding in BLOCKING_FINDINGS:
             current_verified = False
             reasons.append(finding)
 
@@ -396,6 +544,18 @@ def audit(session_trades=None, session_snapshot=None, account=None,
             "daily-loss ceiling, the open-position count and the lot "
             "cap are all computed from state that could not be "
             "verified, so none of them can be trusted right now."
+        )
+
+    # Legacy collisions never block, so the summary is the ONLY place they
+    # are guaranteed to be seen. Silence would read as "nothing there".
+    if may_trade and collisions["legacy_collisions"]:
+        summary += (
+            " %d pre-fix ticket collision(s) are reported and excluded "
+            "from every figure, and do not block: %s. They were written "
+            "before position_uid existed, cannot be closed again, and no "
+            "action can clear them."
+            % (len(collisions["legacy_collisions"]),
+               ", ".join(str(t) for t in collisions["legacy_collisions"]))
         )
 
     return {
