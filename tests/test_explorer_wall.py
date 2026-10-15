@@ -146,10 +146,45 @@ def test_safety_gates_are_never_relaxed_except_the_two_named_overrides():
 
 
 @test
-def test_the_relaxed_set_is_exactly_six_strategy_gates():
-    check("scope: exactly six relaxed gates",
-          len(explorer.RELAXED_GATES) == 6,
+def test_the_relaxed_set_is_exactly_seven_named_gates():
+    """
+    The count was six, and became seven by a deliberate decision.
+
+    LEARNING_ADJUSTMENT was added to RELAXED_GATES in deac85c, with a
+    comment stating why it is listed at all: so that if a score floor is
+    ever reinstated, the explorer cannot be blocked by it by accident. It
+    could not block anything at the time, because MIN_SIGNAL_SCORE is
+    None, so SCORE_GATE never fires and the adjustment only lowers a
+    score that nothing gates on.
+
+    This assertion was not updated then, so it failed on the seventh
+    member. The EXPECTED VALUE was stale, not the product: the gate is
+    relaxed on purpose and is classified STRATEGY on its merits.
+
+    So the count moves to seven and stays an EXACT equality. The point of
+    the check is unchanged - an eighth relaxed gate, or the loss of any
+    one of these seven, must still fail here.
+    """
+    expected = {
+        "SESSION_TIME",
+        "QUALITY_CHECKLIST",
+        "REGIME_GATE",
+        "INTO_TREND",
+        "ENTRY_LOCATION",
+        "CONFIDENCE_BAR",
+        "LEARNING_ADJUSTMENT",
+    }
+
+    check("scope: exactly seven relaxed gates",
+          len(explorer.RELAXED_GATES) == 7,
           str(len(explorer.RELAXED_GATES)))
+
+    # Stricter than the count alone: a seventh gate arriving in place of
+    # a named one would pass a bare count but fails this.
+    check("scope: and the set is EXACTLY these seven, none substituted",
+          set(explorer.RELAXED_GATES) == expected,
+          "unexpected: %s" % sorted(set(explorer.RELAXED_GATES) ^ expected))
+
     check("scope: SESSION_TIME is among them",
           "SESSION_TIME" in explorer.RELAXED_GATES)
     check("scope: QUALITY_CHECKLIST is among them",
@@ -162,6 +197,8 @@ def test_the_relaxed_set_is_exactly_six_strategy_gates():
           "ENTRY_LOCATION" in explorer.RELAXED_GATES)
     check("scope: CONFIDENCE_BAR is among them",
           "CONFIDENCE_BAR" in explorer.RELAXED_GATES)
+    check("scope: LEARNING_ADJUSTMENT is among them",
+          "LEARNING_ADJUSTMENT" in explorer.RELAXED_GATES)
 
 
 @test

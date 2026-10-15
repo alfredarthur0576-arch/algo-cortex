@@ -141,6 +141,20 @@ GATE_CLASSES = {
     "REGIME_GATE": STRATEGY,
     "QUALITY_CHECKLIST": STRATEGY,
     "SAME_DIRECTION_MAX_OPEN": STRATEGY,
+    # Scales a score by what these patterns have historically done. It
+    # moves a preference and touches no capital control: no stop, no
+    # sizing, no price, no account. It is STRATEGY on its merits.
+    #
+    # It was misfiled by OMISSION, not by choice. It was added to the
+    # explorer's RELAXED_GATES before it was added here, so classify()
+    # fell through to DEFAULT_CLASS = SAFETY and a third safety-classified
+    # gate entered the relaxed set - which is the one thing the explorer
+    # guard in tests/test_explorer_wall.py exists to catch. The gate only
+    # adjusts a score that MIN_SIGNAL_SCORE=None means nothing gates on,
+    # so it cannot have blocked anything even while misfiled; the
+    # fail-closed default is there to catch an oversight, and this was
+    # one. Classifying it is the fix, not loosening the guard.
+    "LEARNING_ADJUSTMENT": STRATEGY,
 }
 
 # Fail closed on an unlisted gate. A gate added to decision.py without
