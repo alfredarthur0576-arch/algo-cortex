@@ -88,11 +88,21 @@ class Fresh:
         position = bk.open_position("XAUUSD", "BUY", 0.10, entry,
                                     1990.0, 2020.0)
         if ticket is not None:
-            # Reproduce the collision: re-key the open book so two live
-            # positions answer to one number, exactly as a lagging
-            # counter produced.
+            # Reproduce the collision: two live positions answer to one
+            # number, exactly as a lagging counter produced.
+            #
+            # Only the LABEL is forced. This helper used to also write
+            # `bk.positions[ticket] = position`, which was how the
+            # collision was forced while the book was still keyed BY
+            # ticket. The book is now keyed by position_uid, so that
+            # line no longer reproduced anything - it injected a stray
+            # int key into a uid-keyed dict, and because the second
+            # position overwrote the first, stored one position twice.
+            # open_positions() then counted the duplicate as a third
+            # position and the two "the book holds BOTH" assertions
+            # failed against correct code. The fault under test is a
+            # duplicated TICKET NUMBER, not a corrupted book.
             position.ticket = ticket
-            bk.positions[ticket] = position
         return position
 
 
