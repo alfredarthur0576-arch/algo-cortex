@@ -2,11 +2,11 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-24 ~10:20 local: ENTRIES ENABLED and the engine is
-healthy, but the MARKET IS CLOSED (Saturday), so nothing is being collected.**
-The 2026-10-15 governor halt cleared itself at the day boundary, exactly as
-designed — see "THE HALT CLEARED BY ROLLOVER, NOT BY ANYONE" below. Nothing was
-overridden. Section 0d is current; everything below it is earlier handoff.
+**Current state 2026-10-24 ~10:52 UTC: FRESH LEDGER at 10,727.75, 0 trades,
+0.00 realised, entries enabled, explorer active, market closed (Saturday).**
+The pre-reset ledger — 24 records, 4 believable, -116.12 — was archived to
+`backup_reset_20261024_110753/` and then cleared at the operator's instruction.
+See section 0e. Section 0e is current; everything below it is earlier handoff.
 
 > ## THE HEADLINE NUMBER IS NOW A LOSS. READ THIS BEFORE QUOTING ANYTHING.
 >
@@ -33,6 +33,94 @@ overridden. Section 0d is current; everything below it is earlier handoff.
 > quote. **No profit figure from this ledger is a result of the strategy yet.**
 
 ---
+
+## 0e. 2026-10-24 — the ledger was cleared on purpose, at 10,727.75
+
+The operator asked for the realised figure to be cleared and the account to
+open at **10,727.75**. Done, with the whole old ledger archived first.
+
+### WHAT WAS ARCHIVED
+
+`backup_reset_20261024_110753/` (gitignored, on disk only):
+
+```
+paper_account.json          24 closed, 0 open, balance 10685.19
+paper_account_after_reset.json   the coherent 10000 reset, kept for the audit
+algo_cortex.db              57 signals, all trades
+algo_cortex_after_reset.db
+governor.json               the 2026-10-15 state, streak 27, cumulative 1153.28
+legacy_records.json         the LEGACY/SUSPECT classification of all 23
+decisions-2026-10-24.jsonl  the day's decision journal
+```
+
+The archived `paper_account.json` SHA256 begins `D45FD86D7B9B2748`; the copy and
+the original hashed identically before the reset.
+
+**What the cleared ledger said, and what it does not say any more:**
+
+```
+BELIEVABLE   4 trades   0.00% win rate   -116.12   -0.6325R   PF 0.0
+AS REPORTED 23 trades  82.61% win rate   +622.87   +0.5926R   PF 6.364
+```
+
+Those are historical. **The live account has no trades and no result.** Do not
+quote either figure as current, and do not treat the fresh 10,727.75 as a
+starting point from which the old strategy "broke even" — the two ledgers are
+not continuous.
+
+### THE RESET WAS TWO STEPS, AND THE SECOND ONE IS THE LESSON
+
+`POST /api/control/reset {"confirm":"RESET"}` cleared the book, closed records
+and the DB. It produced a coherent account — but at **10000**, not 10727.75.
+
+`PaperBroker.reset()` sets `balance = starting_balance`, and `starting_balance`
+is restored by `paper/persistence.py` from the SNAPSHOT, not from config. So
+changing `config.PAPER_STARTING_BALANCE` alone never reaches a running account
+that has a snapshot on disk; the snapshot's own baseline wins.
+
+That matters beyond this reset: `total_profit` is `balance - starting_balance`.
+Resetting the balance without moving the baseline would have shown a phantom
+**+727.75 of profit on an account with zero trades** — a fabricated gain created
+by a housekeeping action, which is the exact class of error this project has
+spent the week removing.
+
+So the baseline was moved too, and **only after asserting the book was empty**:
+
+```python
+assert not open_rows   and not closed_rows        # refuses otherwise
+acct["balance"] = acct["starting_balance"] = 10727.75
+```
+
+Now: `balance 10727.75, starting_balance 10727.75, total_profit 0.0, equity
+10727.75, 0 trades, 0 signals, 0 trades in the DB`.
+
+`config.PAPER_STARTING_BALANCE` is **10727.75** and carries a comment saying it
+is a baseline, not a running total, and why it has to move with the account.
+
+### THE GOVERNOR FILE WAS REMOVED, NOT EDITED
+
+`logs/governor.json` was archived, then deleted. A missing state file is a
+supported, documented state: `_load()` returns the default — today, zero streak,
+not halted, no starting balance, cumulative 0. That is a genuinely fresh risk
+ledger, rather than a new account carrying `cumulative_realised_pnl = 1153.28`
+for trades that no longer exist. It was **not** hand-edited to look clean while
+keeping the old numbers.
+
+### A DEFECT THE RESET EXPOSED, NOT FIXED
+
+At 10:52:27 a **BTCUSD** trade was opened from the dashboard's Trade screen and
+closed 22 seconds later for -0.27. It is in the archived ledger as ticket
+1000110, uid `e1a4c176…`. The close is correct — `HUMAN CLOSE` / `closed_by
+operator`, which is the new attribution working. The OPEN is mislabelled:
+`origin` is `"bot"` for a trade a person placed from that screen.
+
+`Trade.jsx:390` builds `idempotency_key = canonical|side|lots`, which is how it
+is identifiable; the order goes through `execution/paper_backend`, which takes
+`origin` from the broker default. A person's order is recorded as the bot's.
+
+Left alone: no further code changes without a defect, and the record it affected
+has been archived. **Worth fixing before the next manual order**, because
+`origin` is what separates "the strategy did this" from "a human did this".
 
 ## 0d. 2026-10-24 — the engine is back, and the weekend is doing the blocking
 
@@ -698,18 +786,19 @@ in the record. Not fixed.
 
 ## WHAT A READER SHOULD DO NEXT
 
-1. **Wait for the market to open.** Entries are enabled and no risk control is
-   refusing any more; the only blocker is `SESSION_FILTER` on a Saturday. The
-   first trade the explorer opens should be reported with its entry, stop,
-   target, lots, ticket, `position_uid`, session and `would_have_blocked`, and
-   checked against the Positions tab and the header.
-2. **Decide whether `cumulative_realised_pnl` (1153.28) is worth repairing.** It
-   carries the drifted -138.05 from the test-pollution incident and no gate reads
-   it. Doing nothing is defensible; silently "fixing" it would rewrite a risk
-   record, so it is a decision, not a cleanup.
+1. **Wait for the market to open.** Entries are enabled on a fresh 10,727.75
+   ledger; the only blocker is `SESSION_FILTER` on a Saturday. The first trade
+   the explorer opens should be reported with its entry, stop, target, lots,
+   ticket, `position_uid`, session and `would_have_blocked`, and checked against
+   the Positions tab and the header.
+2. **Fix `origin` for orders placed from the Trade screen.** They are recorded as
+   `origin: "bot"` when a person sent them. `Trade.jsx:390` makes them
+   identifiable, so the fix is small, but it is a code change and should be
+   decided deliberately.
 3. **Decide what to do with external ticket 1000002.** Archived and counted
    nowhere, but still on screen with an empty uid, on a number that named three
-   different trades.
+   different trades. It survived the reset, because it lives in the external
+   event log rather than the paper account.
 4. **Fix the two pre-existing test defects named above** — the history-count
    assertion in `test_dashboard`, and `INITIAL_TRADING_UNIVERSE` against the
    three-instrument expectation in `test_daily_loss_governor`. Neither is a

@@ -824,7 +824,18 @@ ALLOW_CONTEST_ACCOUNT = False
 DRY_RUN = False
 
 # Starting balance for the simulated paper broker.
-PAPER_STARTING_BALANCE = 10000.0
+#
+# This is the BASELINE, not a running total. Two things read it: the broker
+# opens here, and `total_profit` is measured as balance - this number. So it
+# has to move with the account when the account is deliberately restarted at
+# a new balance, or every future figure carries a phantom gain or loss that
+# predates the ledger it is reported against.
+#
+# Reset to 10727.75 on 2026-10-24 at the operator's instruction, when the
+# paper history was cleared. The ledger it measures now begins here. The
+# archived pre-reset ledger is in backup_reset_20261024_110753/, whose
+# believable figure was 4 trades, 0W/4L, -116.12, -0.6325R.
+PAPER_STARTING_BALANCE = 10727.75
 PAPER_CURRENCY = "USD"
 
 # Simulated execution. Spreads come from the instrument spec; this

@@ -264,7 +264,18 @@ def test_exits():
 
     check("close reason is STOP", closed["close_reason"] == "STOP")
     check("the stop lost money", closed["profit"] < 0, str(closed["profit"]))
-    check("balance reflects the loss", broker.balance < 10000.0)
+    # Measured against the broker's OWN baseline, not a literal 10000.
+    #
+    # The literal encoded a config value, so the day PAPER_STARTING_BALANCE
+    # moved to a new baseline this started failing for a reason that had
+    # nothing to do with exits: the broker opened at 10727.75, lost a few
+    # dollars at the stop, and was still "above 10000". Comparing to
+    # starting_balance tests the claim actually being made - that the loss
+    # was applied - and it cannot pass if the loss was not.
+    check("balance reflects the loss",
+          broker.balance < broker.starting_balance,
+          "balance %s vs starting %s"
+          % (broker.balance, broker.starting_balance))
 
     # Take profit.
     broker2 = PaperBroker()
