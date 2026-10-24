@@ -2,11 +2,11 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-15 ~02:15 UTC: ENTRIES ENABLED, and the risk governor is
-holding them.** The engine is armed, scanning and healthy; it is refusing to open
-because it has halted on four consecutive losses. That halt is a KEPT safety
-control and it has **not** been cleared — see "THE GOVERNOR IS HALTED" below.
-Section 0c is current; everything below it is the 2026-10-14 handoff.
+**Current state 2026-10-24 ~10:20 local: ENTRIES ENABLED and the engine is
+healthy, but the MARKET IS CLOSED (Saturday), so nothing is being collected.**
+The 2026-10-15 governor halt cleared itself at the day boundary, exactly as
+designed — see "THE HALT CLEARED BY ROLLOVER, NOT BY ANYONE" below. Nothing was
+overridden. Section 0d is current; everything below it is earlier handoff.
 
 > ## THE HEADLINE NUMBER IS NOW A LOSS. READ THIS BEFORE QUOTING ANYTHING.
 >
@@ -34,7 +34,68 @@ Section 0c is current; everything below it is the 2026-10-14 handoff.
 
 ---
 
-## THE GOVERNOR IS HALTED — and that is the bot working
+## 0d. 2026-10-24 — the engine is back, and the weekend is doing the blocking
+
+The machine was off for nine days. The engine was down, the book was empty, and
+nothing was lost: `data/paper_account.json` still held **0 open positions, 23
+closed, balance 10685.46, next ticket 1000106**.
+
+Started once with `ALGOCORTEX_EXPLORER=1`, then verified from the engine's own
+API rather than from the source:
+
+```
+enabled=true          state=WAITING        last_error empty
+explorer.active=true  GROUP_CAP kept, not relaxed
+same_direction_max_open 4   max_open_positions 8   open_risk_cap 2.0%
+risk_per_trade 0.5%   max_daily_loss 3.0%   can_reach_broker FALSE
+open rows 0   archived 1 (1000002 ARCHIVED_ABANDONED)   exposure groups {}
+figures: 4 trades, 0W/4L, win 0.0%, net -116.12, -0.6325R, PF 0.0
+```
+
+The archive split is live: the stranded external row is returned under
+`archived`, the exposure list is empty rather than holding three XAUUSD, and the
+tiles read zero open.
+
+### THE HALT CLEARED BY ROLLOVER, NOT BY ANYONE
+
+`risk/governor.py::_roll_day_if_needed()` runs in the constructor. A state file
+whose `day` is not today is reset — realised P&L to zero, trade count to zero,
+**streak to zero and halted to false** — with the old realised figure moved into
+`cumulative_realised_pnl`. So on 2026-10-24 the file reads:
+
+```
+day 2026-10-24   halted false   consecutive_losses 0   starting_balance null
+cumulative_realised_pnl 1153.28
+```
+
+That is the documented behaviour, not a manual clear. **No safety control was
+overridden to make trading possible.** The consequence is also that the polluted
+streak of 27 evaporated with the day, so the contaminated counter no longer
+matters for gating. What survives is `cumulative_realised_pnl = 1153.28`, which
+is `1291.33 + (-138.05)` and therefore still contains the drifted figure; treat
+that number as **not trustworthy**, and note that no gate reads it.
+
+### WHAT IS BLOCKING NOW: THE SESSION FILTER, CORRECTLY
+
+Every pass is refused:
+
+```
+decision BLOCKED   blocking_rule SESSION_FILTER   gate_class SAFETY
+reason "Multi-timeframe disagreement ... ; Blocked by Market open."
+```
+
+It is Saturday. Gold does not trade. `SESSION_FILTER` classifies SAFETY, is in
+`KEPT_GATES`, and is **not** in `RELAXED_GATES`, so the explorer cannot talk its
+way past it. Nothing will be collected until the market reopens; there is no
+defect here and nothing to fix.
+
+---
+
+## 2026-10-15: THE GOVERNOR WAS HALTED — and that was the bot working
+
+> **Historical.** This halt cleared on 2026-10-24 when the day rolled over, with
+> no human override. Kept because the reasoning and the contamination warning
+> still matter. Current state is section 0d at the top.
 
 ```
 logs/governor.json
@@ -637,16 +698,19 @@ in the record. Not fixed.
 
 ## WHAT A READER SHOULD DO NEXT
 
-1. **Decide about the governor halt.** Entries are already enabled and the engine
-   is scanning; every entry is refused as `BLOCKED_BY_RISK` on four consecutive
-   losses. Nothing will be collected until that is resolved, and it is the
-   operator's call, not a code change. The counter reads 27 rather than 4
-   because of the test pollution described above, so the first question is
-   whether that ledger is trusted at all.
-2. **Decide what to do with external ticket 1000002.** Now archived and counted
+1. **Wait for the market to open.** Entries are enabled and no risk control is
+   refusing any more; the only blocker is `SESSION_FILTER` on a Saturday. The
+   first trade the explorer opens should be reported with its entry, stop,
+   target, lots, ticket, `position_uid`, session and `would_have_blocked`, and
+   checked against the Positions tab and the header.
+2. **Decide whether `cumulative_realised_pnl` (1153.28) is worth repairing.** It
+   carries the drifted -138.05 from the test-pollution incident and no gate reads
+   it. Doing nothing is defensible; silently "fixing" it would rewrite a risk
+   record, so it is a decision, not a cleanup.
+3. **Decide what to do with external ticket 1000002.** Archived and counted
    nowhere, but still on screen with an empty uid, on a number that named three
    different trades.
-3. **Fix the two pre-existing test defects named above** — the history-count
+4. **Fix the two pre-existing test defects named above** — the history-count
    assertion in `test_dashboard`, and `INITIAL_TRADING_UNIVERSE` against the
    three-instrument expectation in `test_daily_loss_governor`. Neither is a
    product fault; both are red for reasons that predate this session.
