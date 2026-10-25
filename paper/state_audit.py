@@ -308,7 +308,21 @@ def _classify_positions(entries, exits, events, account_tickets, now):
 
         if closed:
             state = CLOSED
-        elif session_alive or ticket in account_tickets:
+        elif ticket in account_tickets:
+            # In the CURRENT account and still listed as open. That is
+            # real exposure, and the risk controls can see it - it is
+            # exactly what OPEN means.
+            #
+            # The order of these two branches was reversed. Any position
+            # the live account actually held was classified UNRESOLVED,
+            # so the audit blocked EVERY entry made while ANY position was
+            # open, and OPEN was a state the function could never return.
+            # The docstring above describes the intended behaviour; the
+            # code did not implement it. It only looked harmless while the
+            # account was empty, which it was every time this ran until
+            # the engine opened its own first trade.
+            state = OPEN
+        elif session_alive:
             state = UNRESOLVED
         else:
             state = HISTORICAL
@@ -434,20 +448,26 @@ def audit(session_trades=None, session_snapshot=None, account=None,
         detail["snapshot_only_tickets"] = unknown_in_snapshot
 
     # The main account must not hold something the trade log does not
-    # know about either. The two books are separate, so a ticket
-    # appearing in both is a genuine inconsistency rather than a
-    # shared position.
+    # know about either. This is a check about TWO SEPARATE BOOKS, so it
+    # only applies when a second book was supplied.
+    #
+    # The internal engine has one book: `paper/trade_log.py` is the log of
+    # how `paper_account.json` got into its current shape, so an open
+    # position appearing in both is the normal, correct case. Treating
+    # that as a duplicate blocked every entry on the freshly-journaled
+    # account - the audit saw its own record and called it a second one.
     account_open = []
     if isinstance(account, dict):
         account_open = _open_rows(account)
         account_tickets = {
             p.get("ticket") for p in account_open if isinstance(p, dict)
         }
-        known = set(entries) | exits
-        shared = sorted(t for t in account_tickets if t in known)
-        if shared:
-            findings.append(DUPLICATE_EVENT)
-            detail["tickets_in_both_books"] = shared
+        if session_snapshot:
+            known = set(entries) | exits
+            shared = sorted(t for t in account_tickets if t in known)
+            if shared:
+                findings.append(DUPLICATE_EVENT)
+                detail["tickets_in_both_books"] = shared
 
     consistent = not findings
 

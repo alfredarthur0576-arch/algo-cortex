@@ -803,6 +803,36 @@ class PaperBroker:
         except Exception:
             pass
 
+    def _record_trade(self, event, position=None, record=None):
+        """
+        Write the ENTRY/EXIT line the state audit reconciles against.
+
+        Only the LIVE singleton records. An ad-hoc broker - a backtest, a
+        unit test, a throwaway - must not append to a log that describes
+        the real account. `on_change` is None on every broker except the
+        one wired to persistence, so that is the signal: if this book is
+        being persisted as the live account, it is also being journaled.
+
+        Failures are swallowed for the same reason `_changed()` swallows
+        them. The snapshot is written first; losing an audit line must
+        never stop a fill.
+        """
+        if self.on_change is None:
+            return
+
+        try:
+            from paper import trade_log
+
+            if event == "ENTRY":
+                trade_log.entry(position)
+            elif event == "EXIT":
+                trade_log.exit(record)
+            elif event == "RESET":
+                trade_log.reset()
+
+        except Exception:
+            pass
+
     # -------------------------------------------------------
     # ACCOUNT
     # -------------------------------------------------------
@@ -1037,6 +1067,10 @@ class PaperBroker:
 
         self._changed()
 
+        # After the snapshot, never instead of it: the account file is the
+        # record of truth, this is the record the audit reads.
+        self._record_trade("ENTRY", position=position)
+
         return position
 
     # -------------------------------------------------------
@@ -1209,6 +1243,7 @@ class PaperBroker:
         self.closed.append(record)
 
         self._changed()
+        self._record_trade("EXIT", record=record)
 
         return record
 
@@ -1362,6 +1397,11 @@ class PaperBroker:
 
         self._changed()
 
+        # The book these lines described is gone, and ticket numbers
+        # restart at 1000001. Leaving the log behind would describe a
+        # different trade on the same number.
+        self._record_trade("RESET")
+
         return True
 
 
@@ -1404,6 +1444,29 @@ def _persist():
 
 
 _broker.on_change = _persist
+
+
+def _install_trade_log():
+    """
+    Make sure the account's trade log exists before anything reads it.
+
+    The state audit distinguishes "this account has recorded no trade"
+    from "this record is missing", and only one of those is a normal
+    state for a fresh ledger. Creating the file here means the first
+    audit of a new account reads an empty log rather than reporting a
+    missing record every pass.
+    """
+    try:
+        from paper import trade_log
+
+        trade_log.ensure()
+
+    except Exception:
+        # A bookkeeping file must never keep the engine from booting.
+        pass
+
+
+_install_trade_log()
 
 
 def get_broker():

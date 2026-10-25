@@ -2,11 +2,11 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-24 ~10:52 UTC: FRESH LEDGER at 10,727.75, 0 trades,
-0.00 realised, entries enabled, explorer active, market closed (Saturday).**
-The pre-reset ledger — 24 records, 4 believable, -116.12 — was archived to
-`backup_reset_20261024_110753/` and then cleared at the operator's instruction.
-See section 0e. Section 0e is current; everything below it is earlier handoff.
+**Current state 2026-10-25 ~22:55 UTC: the market is OPEN, the engine has traded
+4 times on the fresh ledger (2 closed +26.56, 2 open), and entries are held by
+`STATE_CONSISTENCY` — a defect in what the audit was reading, fixed in 0f and
+waiting for a flat book to be loaded.** See section 0f. Section 0f is current;
+everything below it is earlier handoff.
 
 > ## THE HEADLINE NUMBER IS NOW A LOSS. READ THIS BEFORE QUOTING ANYTHING.
 >
@@ -121,6 +121,86 @@ is identifiable; the order goes through `execution/paper_backend`, which takes
 Left alone: no further code changes without a defect, and the record it affected
 has been archived. **Worth fixing before the next manual order**, because
 `origin` is what separates "the strategy did this" from "a human did this".
+
+## 0f. 2026-10-25 — the engine traded, and the audit was reading another bot's log
+
+The market opened at Sun 22:00 UTC. The engine was restarted, entries were
+re-armed, and it traded. Then every further entry was refused, not by a market
+gate but by `STATE_CONSISTENCY`.
+
+### WHAT WAS TRADED
+
+```
+1000002 XAUUSD BUY 0.07 @ 4000.263  -> CLOSE ALL / operator   +13.20  R 0.25
+1000003 XAUUSD BUY 0.07 @ 4000.240  -> CLOSE ALL / operator   +13.36  R 0.25
+1000004 XAUUSD BUY 0.07 @ 4002.106  SL 3992.628  TP 4016.324  OPEN  uid 90fce801…
+1000005 XAUUSD BUY 0.07 @ 4002.201  SL 3992.628  TP 4016.562  OPEN  uid c2be388e…
+```
+
+Balance 10,754.31, figures 2 closed, net +26.56. `session=asia`,
+`profile=EXPLORER`, `would_have_blocked` on 1000004 names ENTRY_LOCATION,
+QUALITY_CHECKLIST and SESSION_TIME — all three are explorer-relaxed by name,
+and the SAFETY one (`SESSION_TIME`) is a declared override. `GROUP_CAP` then
+stopped a third metals position (2 of 2), which is the cap working.
+
+### THE DEFECT: THE AUDIT WAS RIGHT, THE RECORD WAS WRONG
+
+`paper/simulator.state_audit_paths()` pointed `session_trades` at
+`logs/paper_session_trades.jsonl` — the log of the **external** paper session,
+a separate process whose last write was 2026-10-12. The in-process engine has
+never written a line to it.
+
+So the first time the engine opened its own position, the audit found tickets
+1000004/1000005 in `data/paper_account.json`, found no ENTRY for them in a log
+that only ever described a different bot, and blocked. Correctly: given the
+record it was reading, the account really did hold unexplained exposure.
+
+### THE FIX
+
+* `paper/trade_log.py` — an ENTRY/EXIT line per event in the shape
+  `state_audit._tickets()` already reads. Path resolved from
+  `config.DATA_DIR` **at call time**, so `tests/_isolation.py` redirects it
+  exactly as it redirects `paper_account.json`.
+* `PaperBroker.open_position` / `_close` write to it, after `_changed()` so the
+  snapshot is never delayed by the log. A write failure is swallowed: losing an
+  audit line must not stop a fill.
+* Only the live singleton records. `on_change is None` on every other broker, so
+  tests and backtests cannot append to the live log.
+* `reset()` TRUNCATES the log. Ticket numbers restart at 1000001 on reset, so old
+  lines would describe a different trade on the same number.
+* `state_audit_paths()` now points at that log, and returns
+  `session_snapshot=None`. The snapshot exists to cross-check a SECOND book; the
+  internal engine has one book, and comparing the account with itself reported
+  every position as a duplicate.
+
+### TWO LATENT BUGS THE FIX EXPOSED
+
+1. **`_classify_positions` could never return `OPEN`.** The branch was
+   `elif session_alive or ticket in account_tickets: UNRESOLVED`, so any
+   position the live account actually held was "unresolved" and blocked every
+   entry made while ANY position was open. The docstring describes the correct
+   behaviour; the code did not implement it. It was invisible while the account
+   was empty — which it was every time it ran until this session. Now: in the
+   account → `OPEN`; live session with no account row → `UNRESOLVED`; dead
+   session → `HISTORICAL`.
+2. **The "two books" duplicate check fired on one book.** `DUPLICATE_EVENT` was
+   reported whenever an open account ticket appeared in the log — which, now
+   that the log is the account's own history, is every position. It is only an
+   inconsistency when a second book was actually supplied, so it is gated on
+   `session_snapshot` being present.
+
+`tests/test_account_trade_log.py` (30 assertions) pins the whole chain, and the
+third case is the one that can fail: **delete the ENTRY line and the audit must
+block and name the ticket.** Without that, the passing cases could be reading a
+file the audit ignores.
+
+### WHAT IS NOT DONE
+
+The fix is on disk and committed, **not loaded**. The engine cannot be
+restarted while 1000004/1000005 are open, and those two positions predate the
+log, so they will still be "unexplained" the moment the new code boots. Once
+the book is flat — stop, target, or an operator close — restart with
+`ALGOCORTEX_EXPLORER=1` and `STATE_CONSISTENCY` clears.
 
 ## 0d. 2026-10-24 — the engine is back, and the weekend is doing the blocking
 
@@ -786,11 +866,12 @@ in the record. Not fixed.
 
 ## WHAT A READER SHOULD DO NEXT
 
-1. **Wait for the market to open.** Entries are enabled on a fresh 10,727.75
-   ledger; the only blocker is `SESSION_FILTER` on a Saturday. The first trade
-   the explorer opens should be reported with its entry, stop, target, lots,
-   ticket, `position_uid`, session and `would_have_blocked`, and checked against
-   the Positions tab and the header.
+1. **Restart once the book is flat.** The trade-log fix (0f) is committed but not
+   loaded; the engine still runs the old audit. Do not restart while 1000004 or
+   1000005 is open. When flat, start with `ALGOCORTEX_EXPLORER=1` and confirm
+   `STATE_CONSISTENCY` no longer blocks. Then report the first post-fix trade
+   with its entry, stop, target, lots, ticket, `position_uid`, session and
+   `would_have_blocked`, against the Positions tab and the header.
 2. **Fix `origin` for orders placed from the Trade screen.** They are recorded as
    `origin: "bot"` when a person sent them. `Trade.jsx:390` makes them
    identifiable, so the fix is small, but it is a code change and should be

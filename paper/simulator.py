@@ -70,22 +70,40 @@ END_OF_DATA = "END OF DATA"
 #
 # The live gate is untouched. Nothing here runs outside a backtest.
 
-def state_audit_paths(log_dir=None, data_dir=None):
+def state_audit_paths(data_dir=None):
     """
     Where the paper records live, for the state audit.
 
     Read-only. The audit refuses to answer if these cannot be read,
     which is the point: an unreadable record is not an absent record.
+
+    THIS USED TO POINT AT THE WRONG BOT'S LOG
+    -----------------------------------------
+    `session_trades` was `logs/paper_session_trades.jsonl`, written by the
+    EXTERNAL paper session - a separate process that last wrote on
+    2026-10-12. The in-process engine never wrote to it. So the first
+    position the engine opened was, from the audit's point of view, a
+    position in the live account that no record explained, and
+    STATE_CONSISTENCY blocked every subsequent entry.
+
+    The account was right; the record was about a different account. It now
+    points at `paper/trade_log.py`, the log the engine itself writes.
+
+    `session_snapshot` is None on purpose. It exists to cross-check the
+    account against a SECOND book - the external session's own snapshot.
+    The internal engine has no second book: `paper_account.json` is both
+    the account and the snapshot, and comparing it with itself would
+    report every position as a duplicate. One book, checked against the
+    log of how it got that way, is the honest comparison.
     """
+    from paper import trade_log
+
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    log_dir = log_dir or os.path.join(root, "logs")
     data_dir = data_dir or os.path.join(root, "data")
 
     return {
-        "session_trades": os.path.join(
-            log_dir, "paper_session_trades.jsonl"),
-        "session_snapshot": os.path.join(
-            data_dir, "paper_sessions", "active.json"),
+        "session_trades": trade_log.path(data_dir=data_dir),
+        "session_snapshot": None,
         "account": os.path.join(data_dir, "paper_account.json"),
     }
 
