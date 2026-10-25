@@ -2,12 +2,12 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-25 23:16 UTC: the market is OPEN, the engine holds
-1000004/1000005 (both under water, floating −60.89), and entries are held by
-`STATE_CONSISTENCY` — a defect in what the audit was reading, fixed in 0f and
-waiting for a flat book to be loaded. MiG is built and committed (0g) but the
-running process is still the old code, so its endpoints are not loaded yet.**
-See section 0g. Section 0g is current; everything below it is earlier handoff.
+**Current state 2026-10-25 23:47 UTC: the engine was restarted at 23:42 on a
+flat book with `ALGOCORTEX_EXPLORER=1`, MiG is loaded and green, entries are ON,
+and the bot has opened 1000008/1000009 under the EXPLORER profile. One MiG
+defect was found live (regime printed as a raw dict) and is fixed on disk,
+waiting for the next restart to load.** See section 0g. Section 0g is current;
+everything below it is earlier handoff.
 
 > ## THE HEADLINE NUMBER IS NOW A LOSS. READ THIS BEFORE QUOTING ANYTHING.
 >
@@ -293,29 +293,60 @@ and become `origin="manual"` — and the offer says so before you confirm.
 
 `python tests/test_mig.py` → **162 passed, 0 failed**. No other suite was run.
 
-### WHAT IS NOT DONE — AND WHY
+### THE RESTART, AND WHAT THE LIVE API SAID (23:42 UTC)
 
-**The running engine is still the old code.** 1000004/1000005 are open at
-−60.89 floating; restarting now would leave two positions outside the new
-process and re-create exactly the unexplained-exposure block 0f fixed. So the
-`/api/mig/*` routes are **not loaded**, and none of them has been exercised
-against the live API yet. `frontend/dist` has been rebuilt, so the static
-bundle contains the head and the chat, but they will 404 their API until the
-restart.
+The operator authorised closing the two positions for the restart. Entries were
+paused first — the scanner runs every 3 seconds, so a close with entries on
+would have re-entered immediately — then 1000006/1000007 were closed
+individually with `reason="OPERATOR FLAT FOR RESTART"`, `closed_by=operator`.
+Both exited at 3998.51: −24.75 and −23.48. Balance 10,708.24, open 0.
 
-When the book is flat (stop, target, or an operator close), restart with
-`ALGOCORTEX_EXPLORER=1`, then confirm in this order:
+The process was stopped (PID 2000) and started once with
+`ALGOCORTEX_EXPLORER=1`. Verified from the API, in this order:
 
-1. `GET /api/mig/heartbeat` → heartbeat state follows the scan age, and
-   `status.entries_enabled` matches `/api/control/paper-trading/status`.
-2. `GET /api/mig/status` → `can_reach_broker` is `False`, `mt5_enabled` is
-   `False`, `allow_live_account` is `False`.
-3. `POST /api/mig/chat {"message":"Hi MiG"}` → the greeting and a heartbeat,
-   with no change to entries.
-4. `GET /api/mig/actions` → empty, until a real pause/resume is confirmed.
+```
+GET /api/mig/heartbeat
+  state=amber  blinking=False
+  caption='MiG - paused, entries off, last scan 0s ago'
+  status.can_reach_broker=False  mt5_enabled=False  allow_live_account=False
 
-Do not send a `pause entries` message as a smoke test: it issues a token but
-does not act, so it is safe; do not send `confirm <token>` unless you mean it.
+POST /api/mig/chat {"message":"Hi MiG"}
+  say="Hello Alfred, I'm here."  intent=greeting  refused=False
+  execute=None  token=None      (nothing changed)
+
+POST /api/control/paper-trading {"enabled": true}
+  ok=True enabled=True state=WAITING  open=0 -> 1 within one scan
+
+GET /api/mig/heartbeat (after enabling)
+  state=green  blinking=True  caption='MiG - alive, last scan 0s ago'
+```
+
+The dashboard was reloaded and the head was confirmed by screenshot: green and
+blinking in the header, and the MiG tab shows the head with
+`MIG - alive, last scan Ns ago`, Entries ON, state WAITING, broker `paper`,
+MT5 OFF, live account `not allowed`. The bot then opened 1000008/1000009, both
+`profile=EXPLORER`, `session=asia`, `origin=internal autopilot`, with the three
+explorer-relaxed gates recorded in `would_have_blocked`.
+
+### A DEFECT FOUND LIVE, AND FIXED
+
+The first real `status` question in the chat printed:
+
+```
+Regime {'regime': 'RANGING', 'direction': None, 'efficiency': 0.175, ...}
+```
+
+`scanner._decisions` carries the whole regime record under `regime`, not the
+name, so `mig.chat` formatted a dict into a sentence. That is the engine's
+insides, not an answer. `mig/chat.py` now has `_regime(row)`: a dict is reduced
+to its `regime` key, a plain string is used as-is, and an absent value reads
+`unread`. `tests/test_mig.py` gained a case that fails on a leaked dict and on
+a broken plain string; the suite is **165 passed, 0 failed**.
+
+The fix is committed but **not loaded**: the engine restarted at 23:42 and the
+module was imported then. It takes effect on the next restart. The rest of MiG
+is live and working — heartbeat, greeting, status, refusals and the two
+confirmed actions.
 
 ## 0d. 2026-10-24 — the engine is back, and the weekend is doing the blocking
 

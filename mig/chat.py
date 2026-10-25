@@ -174,6 +174,30 @@ def _num(value, digits=2):
         return "unread"
 
 
+def _regime(row):
+    """
+    The regime NAME, whatever shape the engine put on the decision row.
+
+    `scanner._decisions` carries the whole regime record under key
+    "regime" - a dict of regime, direction, efficiency, EMAs and its own
+    reason. Printing that dict into a chat sentence produced
+    "Regime {'regime': 'RANGING', 'efficiency': 0.175, ...}", which is
+    the engine's insides, not an answer. Observed live on 2026-10-25.
+
+    A plain string is accepted too: the row's shape is the scanner's to
+    choose, and the chat must not break if it changes back.
+    """
+    value = (row or {}).get("regime")
+
+    if isinstance(value, dict):
+        value = value.get("regime")
+
+    if value is None or value == "":
+        return "unread"
+
+    return str(value)
+
+
 def _quote(status, canonical):
     prices = (status or {}).get("prices") or {}
     value = prices.get(canonical)
@@ -244,7 +268,7 @@ def _status_reply(status):
     lines = [
         "%s at %s." % (canonical, _num(_quote(status, canonical))),
         "Regime %s, quality %s, verdict %s."
-        % (row.get("regime") or "unread", quality_text,
+        % (_regime(row), quality_text,
            row.get("decision") or "unread"),
         _blocking_line(blocking, canonical),
         "Entries are %s."

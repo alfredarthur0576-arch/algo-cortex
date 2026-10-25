@@ -267,6 +267,31 @@ def test_status_names_price_regime_quality_gate_and_book():
 
 
 @test
+def test_regime_dict_is_reduced_to_its_name():
+    status = _status()
+    status["decisions"]["XAUUSD"]["regime"] = {
+        "regime": "RANGING",
+        "direction": None,
+        "efficiency": 0.175,
+        "efficiency_min": 0.3,
+        "reason": "Efficiency 18% is below the 30% trend threshold.",
+    }
+
+    say = respond("status", status, pending=_fresh_pending())["say"]
+
+    check("the regime NAME is printed", "Regime RANGING" in say, say)
+    check("the raw dict is not leaked",
+          "{" not in say and "efficiency" not in say, say)
+
+    status["decisions"]["XAUUSD"]["regime"] = "TRENDING"
+
+    plain = respond("status", status, pending=_fresh_pending())["say"]
+
+    check("a plain-string regime still reads",
+          "Regime TRENDING" in plain, plain)
+
+
+@test
 def test_status_without_a_scan_refuses_to_invent_one():
     reply = respond("status", _status(decisions={}, last_scan=None),
                     pending=_fresh_pending())
