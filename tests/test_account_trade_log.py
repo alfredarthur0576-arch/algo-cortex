@@ -233,19 +233,18 @@ def test_an_unwired_broker_never_writes_the_log():
     d = _tmp()
     config.DATA_DIR = d
 
-    trade_log.ensure(data_dir=d)
-    before = len(trade_log.events(data_dir=d))
+    target = trade_log.path(data_dir=d)
+    check("no log exists yet", not os.path.exists(target))
 
     # No on_change: a backtest or a unit test broker, not the live account.
     scratch = B.PaperBroker(starting_balance=10000.0)
     scratch.open_position("XAUUSD", "BUY", 0.10, 4000.0,
                           stop_loss=3990.0, take_profit=4020.0)
 
-    after = len(trade_log.events(data_dir=d))
-    check("a throwaway broker writes nothing", after == before,
-          "%d -> %d" % (before, after))
-    check("nothing was created either", os.path.exists(
-        trade_log.path(data_dir=d)))
+    check("a throwaway broker appends nothing",
+          trade_log.events(data_dir=d) == [],
+          str(trade_log.events(data_dir=d)))
+    check("and creates no file at all", not os.path.exists(target))
 
 
 @test

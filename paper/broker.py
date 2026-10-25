@@ -1446,29 +1446,6 @@ def _persist():
 _broker.on_change = _persist
 
 
-def _install_trade_log():
-    """
-    Make sure the account's trade log exists before anything reads it.
-
-    The state audit distinguishes "this account has recorded no trade"
-    from "this record is missing", and only one of those is a normal
-    state for a fresh ledger. Creating the file here means the first
-    audit of a new account reads an empty log rather than reporting a
-    missing record every pass.
-    """
-    try:
-        from paper import trade_log
-
-        trade_log.ensure()
-
-    except Exception:
-        # A bookkeeping file must never keep the engine from booting.
-        pass
-
-
-_install_trade_log()
-
-
 def get_broker():
     return _broker
 

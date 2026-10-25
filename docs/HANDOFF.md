@@ -168,6 +168,10 @@ record it was reading, the account really did hold unexplained exposure.
   tests and backtests cannot append to the live log.
 * `reset()` TRUNCATES the log. Ticket numbers restart at 1000001 on reset, so old
   lines would describe a different trade on the same number.
+* The empty log is created in `autopilot.restore()` on the live boot path, **not
+  at import**. An import-time side effect left a `data/paper_account_trades.jsonl`
+  behind whenever a test imported the broker without isolating `DATA_DIR` — the
+  same class of write that `tests/_isolation.py` exists to prevent.
 * `state_audit_paths()` now points at that log, and returns
   `session_snapshot=None`. The snapshot exists to cross-check a SECOND book; the
   internal engine has one book, and comparing the account with itself reported

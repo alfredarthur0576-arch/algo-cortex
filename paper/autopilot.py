@@ -492,6 +492,26 @@ def restore(root=None):
 
     summary = persistence.load(broker, root)
 
+    # Create the account's trade log before anything reads it. The state
+    # audit distinguishes "this account has recorded no trade" from "this
+    # record is missing", and only the first is a normal state for a fresh
+    # ledger. Done here, on the boot path, rather than at import: importing
+    # a module must never write to live state, or a test that imports the
+    # broker leaves a file in the real data directory.
+    #
+    # Only on the live path. A caller that passes its own `root` is loading
+    # an account somewhere else - a test, a copy - and must not be handed a
+    # file in the live data directory.
+    if root is None:
+        try:
+            from paper import trade_log
+
+            trade_log.ensure()
+
+        except Exception:
+            # A bookkeeping file must never keep the engine from booting.
+            pass
+
     if not summary["restored"]:
         return summary | {"positions": []}
 
