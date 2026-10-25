@@ -2,12 +2,11 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-25 23:47 UTC: the engine was restarted at 23:42 on a
-flat book with `ALGOCORTEX_EXPLORER=1`, MiG is loaded and green, entries are ON,
-and the bot has opened 1000008/1000009 under the EXPLORER profile. One MiG
-defect was found live (regime printed as a raw dict) and is fixed on disk,
-waiting for the next restart to load.** See section 0g. Section 0g is current;
-everything below it is earlier handoff.
+**Current state 2026-10-25 23:54 UTC: the engine was restarted twice on flat
+books with `ALGOCORTEX_EXPLORER=1` (23:42 and 23:53). MiG is loaded, green and
+fully exercised, entries are ON, and the bot holds 1000014/1000015 under the
+EXPLORER profile. The regime-rendering defect found live is fixed and loaded.**
+See section 0g. Section 0g is current; everything below it is earlier handoff.
 
 > ## THE HEADLINE NUMBER IS NOW A LOSS. READ THIS BEFORE QUOTING ANYTHING.
 >
@@ -343,10 +342,26 @@ to its `regime` key, a plain string is used as-is, and an absent value reads
 `unread`. `tests/test_mig.py` gained a case that fails on a leaked dict and on
 a broken plain string; the suite is **165 passed, 0 failed**.
 
-The fix is committed but **not loaded**: the engine restarted at 23:42 and the
-module was imported then. It takes effect on the next restart. The rest of MiG
-is live and working — heartbeat, greeting, status, refusals and the two
-confirmed actions.
+The fix was loaded by a second flat-book restart at **23:53**. 1000012/1000013
+were the open book at the time; both were in profit (+10.64 / +8.82 at the
+mark), entries were paused, and they were closed individually with
+`reason="OPERATOR FLAT FOR MIG RELOAD"` at 10,683.98. After the restart the
+same question, from the API and through the UI, answered:
+
+```
+XAUUSD at 3993.18. Regime RANGING, quality 2/5, verdict SIGNAL. XAUUSD is
+blocked by GROUP_CAP (SAFETY): ... It is waiting for an open position in that
+group to close. Entries are ON. Open trades (2): #1000014 ... #1000015 ...
+```
+
+No `{`, no `efficiency`, no engine internals. Entries were re-enabled once:
+`ok=True enabled=True state=WAITING`; heartbeat moved amber → green/blinking,
+caption `MiG - alive, last scan Ns ago`. The dashboard was reloaded and the
+head and the chat answer were confirmed by screenshot. `GET /api/mig/actions`
+still has 0 rows: no pause or resume has been confirmed through MiG yet.
+
+The bot then opened 1000014/1000015 (`profile=EXPLORER`, `origin=internal
+autopilot`), balance 10,683.98.
 
 ## 0d. 2026-10-24 — the engine is back, and the weekend is doing the blocking
 
