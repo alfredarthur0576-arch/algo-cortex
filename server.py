@@ -62,6 +62,10 @@ from core import ideas as idea_engine
 from core import tuning as tuning_engine
 from ai import analyst
 from analysis import analyse_instrument
+from mig import actions as mig_actions
+from mig import audit as mig_audit
+from mig import chat as mig_chat
+from mig import status as mig_status
 from patterns import catalogue
 from paper.autopilot import get_autopilot, restore as restore_paper
 from paper.broker import OPERATOR, get_broker
@@ -69,6 +73,11 @@ from providers import resolver
 from risk.governor import get_governor
 from scanner import get_scanner
 from storage.db import get_db
+
+
+# One confirmation store for the process. In memory, single use, two-minute
+# expiry - see mig/chat.Pending. A restart clears it, deliberately.
+_MIG_PENDING = mig_chat.Pending()
 
 
 FRONTEND = config.FRONTEND_BUILD
@@ -512,6 +521,205 @@ def _overview_payload():
     }
 
 
+def _mig_snapshot(now=None):
+    """
+    The read-only status interface MiG answers from.
+
+    Everything here is read from the engine's own in-memory state: the
+    scanner's last scan and latest results, the autopilot's last decisions,
+    and the broker's open book. No file in `data/` or `storage/` is opened,
+    and nothing here writes, closes or changes anything.
+
+    `prices` prefers the mark on an open position (the freshest price the
+    engine has) and falls back to the scanner's quote for that instrument.
+    A missing price stays missing; it is not filled in from anywhere else.
+    """
+    broker = get_broker()
+    scanner = get_scanner()
+    autopilot = get_autopilot()
+
+    now = time.time() if now is None else now
+    midnight = now - (now % 86400)
+
+    positions = []
+
+    for position in broker.open_positions():
+        positions.append({
+            "ticket": getattr(position, "ticket", None),
+            "position_uid": getattr(position, "position_uid", None),
+            "canonical": getattr(position, "canonical", None),
+            "direction": getattr(position, "direction", None),
+            "lots": getattr(position, "lots", None),
+            "entry": getattr(position, "entry", None),
+            "current": getattr(position, "current", None),
+            "stop_loss": getattr(position, "stop_loss", None),
+            "take_profit": getattr(position, "take_profit", None),
+            "opened_at": getattr(position, "opened_at", None),
+        })
+
+    closed_today = [
+        record for record in broker.closed
+        if float(record.get("closed_at") or record.get("opened_at") or 0)
+        >= midnight
+    ]
+
+    opened_today = sum(
+        1 for record in broker.closed
+        if float(record.get("opened_at") or 0) >= midnight
+    ) + sum(
+        1 for position in broker.open_positions()
+        if float(getattr(position, "opened_at", 0) or 0) >= midnight
+    )
+
+    profits = [float(record.get("profit") or 0) for record in closed_today]
+
+    prices = {}
+
+    for canonical, analysis in (scanner.results or {}).items():
+        quote = (analysis or {}).get("quote") or {}
+        value = quote.get("mid") or quote.get("close")
+
+        if value is not None:
+            prices[canonical] = value
+
+    for position in broker.open_positions():
+        if getattr(position, "current", None) is not None:
+            prices[position.canonical] = position.current
+
+    decisions = {}
+
+    for canonical, row in (autopilot.last_decisions or {}).items():
+        if not isinstance(row, dict):
+            continue
+
+        decisions[canonical] = {
+            key: row.get(key) for key in (
+                "decision", "blocking_rule", "gate_class", "reason",
+                "quality_score", "quality_maximum", "regime", "score",
+                "skipped", "direction", "confidence",
+            )
+        }
+
+    safety = guard.full_report()
+
+    return {
+        "engine_up": True,
+        "now": now,
+        "last_scan": getattr(scanner, "last_scan", None),
+        "scan_interval": getattr(config, "SCAN_INTERVAL_SECONDS", None),
+        "scanner_running": bool(getattr(scanner, "running", False)),
+        "entries_enabled": bool(autopilot.enabled),
+        "state": autopilot.state if autopilot.enabled else "OFF",
+        "focus": "XAUUSD",
+        "prices": prices,
+        "decisions": decisions,
+        "open_positions": positions,
+        "open_count": len(positions),
+        "balance": round(broker.balance, 2),
+        "equity": round(broker.equity(), 2),
+        "floating": broker.floating_profit(),
+        "can_reach_broker": bool(safety.get("can_reach_broker")),
+        "mt5_enabled": bool(getattr(config, "MT5_ENABLED", False)),
+        "allow_live_account": bool(
+            getattr(config, "ALLOW_LIVE_ACCOUNT", False)),
+        "today": {
+            "since": "UTC midnight",
+            "closed": len(closed_today),
+            "wins": sum(1 for value in profits if value > 0),
+            "losses": sum(1 for value in profits if value < 0),
+            "net": round(sum(profits), 2),
+            "opened": opened_today,
+        },
+        "report": {
+            "since": "UTC midnight",
+            "closed": len(closed_today),
+            "wins": sum(1 for value in profits if value > 0),
+            "losses": sum(1 for value in profits if value < 0),
+            "net": round(sum(profits), 2),
+            "best": round(max(profits), 2) if profits else None,
+            "worst": round(min(profits), 2) if profits else None,
+            "open": len(positions),
+            "floating": broker.floating_profit(),
+            "balance": round(broker.balance, 2),
+            "equity": round(broker.equity(), 2),
+            "passes": autopilot.passes,
+            "opened": autopilot.opened,
+        },
+    }
+
+
+def _apply_paper_trading(enabled):
+    """
+    The one implementation of the entries switch.
+
+    Extracted from the POST handler so the dashboard's AUTO/MANUAL buttons
+    and MiG's confirmed pause/resume cannot diverge: a second copy of the
+    handover rule would eventually label the same position differently
+    depending on which control was clicked.
+    """
+    autopilot = get_autopilot()
+
+    handed_over = []
+
+    if enabled:
+        ok, reason = autopilot.enable()
+
+    else:
+        ok, reason = autopilot.disable()
+
+        # Ownership transfer.
+        #
+        # Switching to MANUAL hands the open book to the person at the
+        # dashboard. Positions stay open - closing them would be a decision
+        # they did not make - but they stop being the bot's trades.
+        #
+        # Without this the attribution is a lie in both directions. The bot
+        # chose the entry, but from the moment of takeover the human owns
+        # the exit, and whatever that exit returns is a result of their
+        # decision. Counting it under "autopilot" credits the strategy for a
+        # trade it no longer managed; counting it under "manual" is honest
+        # about where the remaining risk actually sat.
+        #
+        # Stops and targets still apply afterwards. A stop is risk control,
+        # not a strategy opinion - handing a position over should not
+        # quietly disarm the thing that stops it going against you.
+        broker = get_broker()
+
+        for position in broker.open_positions():
+            if getattr(position, "origin", "bot") != "manual":
+                position.origin = "manual"
+                handed_over.append({
+                    "ticket": position.ticket,
+                    "canonical": position.canonical,
+                    "direction": position.direction,
+                    "lots": position.lots,
+                    "entry": position.entry,
+                })
+
+        if handed_over:
+            # Persist immediately. A handover recorded only in memory would
+            # be undone by the next restart, silently re-labelling the
+            # position as the bot's.
+            try:
+                from paper import persistence
+
+                persistence.save(broker)
+            except Exception:
+                pass
+
+    payload = {
+        "ok": ok,
+        "reason": reason,
+        **autopilot.status(),
+    }
+
+    if handed_over:
+        payload["handed_over"] = handed_over
+        payload["handed_over_count"] = len(handed_over)
+
+    return payload
+
+
 # ============================================================
 # HANDLER
 # ============================================================
@@ -886,6 +1094,30 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(get_autopilot().status())
                 return
 
+            # ---- MiG: read-only status, never a file -----------------
+            #
+            # All three read the snapshot the engine already holds. The
+            # chat modules cannot reach data/ or storage/, and the only
+            # POST MiG accepts is a message.
+            if path == "/api/mig/status":
+                self._json(_mig_snapshot())
+                return
+
+            if path == "/api/mig/heartbeat":
+                snapshot = _mig_snapshot()
+                self._json({
+                    "heartbeat": mig_status.heartbeat(snapshot),
+                    "status": snapshot,
+                })
+                return
+
+            if path == "/api/mig/actions":
+                self._json({
+                    "actions": mig_audit.recent(20),
+                    "allowed": list(mig_actions.ALLOWED_ACTIONS),
+                })
+                return
+
             if path == "/api/admin":
                 self._json(self._admin())
                 return
@@ -1148,72 +1380,7 @@ class Handler(BaseHTTPRequestHandler):
                     }, 400)
                     return
 
-                autopilot = get_autopilot()
-
-                handed_over = []
-
-                if enabled:
-                    ok, reason = autopilot.enable()
-
-                else:
-                    ok, reason = autopilot.disable()
-
-                    # Ownership transfer.
-                    #
-                    # Switching to MANUAL hands the open book to the
-                    # person at the dashboard. Positions stay open -
-                    # closing them would be a decision they did not
-                    # make - but they stop being the bot's trades.
-                    #
-                    # Without this the attribution is a lie in both
-                    # directions. The bot chose the entry, but from the
-                    # moment of takeover the human owns the exit, and
-                    # whatever that exit returns is a result of their
-                    # decision. Counting it under "autopilot" credits
-                    # the strategy for a trade it no longer managed;
-                    # counting it under "manual" is honest about where
-                    # the remaining risk actually sat.
-                    #
-                    # Stops and targets still apply afterwards. A stop
-                    # is risk control, not a strategy opinion - handing
-                    # a position over should not quietly disarm the
-                    # thing that stops it going against you.
-                    broker = get_broker()
-
-                    for position in broker.open_positions():
-                        if getattr(position, "origin", "bot") != "manual":
-                            position.origin = "manual"
-                            handed_over.append({
-                                "ticket": position.ticket,
-                                "canonical": position.canonical,
-                                "direction": position.direction,
-                                "lots": position.lots,
-                                "entry": position.entry,
-                            })
-
-                    if handed_over:
-                        # Persist immediately. A handover recorded only
-                        # in memory would be undone by the next
-                        # restart, silently re-labelling the position
-                        # as the bot's.
-                        try:
-                            from paper import persistence
-
-                            persistence.save(broker)
-                        except Exception:
-                            pass
-
-                payload = {
-                    "ok": ok,
-                    "reason": reason,
-                    **autopilot.status(),
-                }
-
-                if handed_over:
-                    payload["handed_over"] = handed_over
-                    payload["handed_over_count"] = len(handed_over)
-
-                self._json(payload)
+                self._json(_apply_paper_trading(enabled))
                 return
 
             if path == "/api/control/paper-trading/status":
@@ -1277,6 +1444,10 @@ class Handler(BaseHTTPRequestHandler):
                     "ok": True,
                     "reason": "Account reset and history cleared.",
                 })
+                return
+
+            if path == "/api/mig/chat":
+                self._mig_chat(body)
                 return
 
             if path == "/api/ai/review":
@@ -1943,6 +2114,96 @@ class Handler(BaseHTTPRequestHandler):
 
         except LiveTradingBlocked as blocked:
             return {"ok": False, "reason": blocked.reason, "code": blocked.code}
+
+    def _mig_chat(self, body):
+        """
+        Answer one message. The ONLY action this process will take on MiG's
+        word is pause or resume, and only after an explicit confirmation.
+
+        Order matters:
+          1. build the snapshot the reply is derived from
+          2. ask mig.chat for a reply - it has no I/O and no engine access
+          3. if and only if that reply carries an `execute` from a valid,
+             unused, unexpired token, call mig.actions.perform with exactly
+             two callbacks
+          4. log the action, then append what ACTUALLY happened, read back
+             from the engine, rather than what was requested
+
+        A message can never open, close or modify anything: there is no
+        branch here that reaches a broker, config, a gate or a file other
+        than the action log.
+        """
+        text = str(body.get("message") or "").strip()
+
+        if not text:
+            self._json({
+                "ok": False,
+                "say": "Say something and I will answer. I can't guess at an "
+                       "empty message.",
+                "intent": "unknown",
+                "refused": True,
+            }, 400)
+            return
+
+        status = _mig_snapshot()
+        reply = mig_chat.respond(text, status, pending=_MIG_PENDING)
+
+        execute = reply.get("execute")
+
+        if execute:
+            action = (execute or {}).get("action")
+            before = {"entries_enabled": status.get("entries_enabled")}
+
+            outcome = mig_actions.perform(
+                action,
+                pause=lambda: _apply_paper_trading(False),
+                resume=lambda: _apply_paper_trading(True),
+            )
+
+            after_status = _mig_snapshot()
+
+            mig_audit.record(
+                action,
+                outcome.get("result") or {},
+                before=before,
+                after={"entries_enabled": after_status.get("entries_enabled")},
+            )
+
+            result = outcome.get("result") or {}
+
+            if outcome.get("ok") and isinstance(result, dict):
+                reply["say"] = "%s Entries are now %s." % (
+                    reply.get("say", "").strip(),
+                    "ON" if result.get("enabled") else "OFF",
+                )
+                reply["ok"] = bool(result.get("ok"))
+                reply["entries_enabled"] = after_status.get(
+                    "entries_enabled")
+                reply["state"] = after_status.get("state")
+                reply["handed_over_count"] = result.get(
+                    "handed_over_count", 0)
+            else:
+                # The action reached mig.actions and was refused there, or
+                # the switch failed. Say which, never assume success.
+                reply["say"] = "%s %s" % (
+                    reply.get("say", "").strip(),
+                    outcome.get("reason") or result.get("reason")
+                    or "Nothing changed.",
+                )
+                reply["ok"] = False
+
+            status = after_status
+
+        reply["heartbeat"] = mig_status.heartbeat(status)
+        reply["status"] = {
+            "entries_enabled": status.get("entries_enabled"),
+            "open_count": status.get("open_count"),
+            "state": status.get("state"),
+            "can_reach_broker": status.get("can_reach_broker"),
+            "last_scan": status.get("last_scan"),
+        }
+
+        self._json(reply)
 
     def _manual_order(self, body):
             """

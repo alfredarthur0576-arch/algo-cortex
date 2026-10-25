@@ -17,6 +17,8 @@ import Knowledge from './views/Knowledge.jsx';
 import MQL from './views/MQL.jsx';
 import Control from './views/Control.jsx';
 import Settings from './views/Settings.jsx';
+import MiG from './views/MiG.jsx';
+import MiGHead from './components/MiGHead.jsx';
 
 /* ============================================================
    Navigation
@@ -42,6 +44,7 @@ const TABS = [
   { key: 'backtest', label: 'Backtest' },
   { key: 'knowledge', label: 'Knowledge' },
   { key: 'mql', label: 'MQL5' },
+  { key: 'mig', label: 'MiG' },
   { key: 'control', label: 'Bot Control' },
   { key: 'settings', label: 'Settings' },
 ];
@@ -58,6 +61,7 @@ const VIEWS = {
   backtest: Backtest,
   knowledge: Knowledge,
   mql: MQL,
+  mig: MiG,
   control: Control,
   settings: Settings,
 };
@@ -82,6 +86,12 @@ export default function App() {
   const health = usePoll(api.health, 4000, []);
   const account = usePoll(api.account, 5000, []);
   const sessions = usePoll(api.sessions, 20000, []);
+
+  // The head is the one thing that must be readable before any other
+  // number: is the engine scanning, and is it allowed to enter? Polled
+  // here rather than only on the MiG tab, so it is present on every
+  // screen. The state is the server's, derived from the last scan.
+  const mig = usePoll(api.migHeartbeat, 4000, []);
 
   // Which side is trading: the bot, or the person reading this.
   //
@@ -137,6 +147,14 @@ export default function App() {
     <div className="app">
       {/* --- Header --- */}
       <header className="header">
+        {/* MiG lives at the top-left, before the name: the first thing
+            on the page is whether the engine is alive. Clicking the
+            head opens the chat. */}
+        <MiGHead
+          heartbeat={mig.data?.heartbeat}
+          onClick={() => setTab('mig')}
+        />
+
         <div className="brand">
           <img src="./logo.png" alt="ALgO-CORTEX" />
           <div className="brand-text">

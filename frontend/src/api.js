@@ -126,6 +126,14 @@ aiReview: (canonical) => post('/api/ai/review', { canonical }),
 
   setTuning: (name, value) => post('/api/tuning', { name, value }),
   resetTuning: () => post('/api/tuning/reset'),
+
+  // MiG. The status and heartbeat are read-only; the chat is the only
+  // POST, and the server decides whether a message is an answer, a
+  // refusal, or a request that still needs a confirmation token.
+  migStatus: () => get('/api/mig/status'),
+  migHeartbeat: () => get('/api/mig/heartbeat'),
+  migActions: () => get('/api/mig/actions'),
+  migChat: (message) => post('/api/mig/chat', { message }),
 };
 
 // ============================================================

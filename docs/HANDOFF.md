@@ -2,11 +2,12 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-25 ~22:55 UTC: the market is OPEN, the engine has traded
-4 times on the fresh ledger (2 closed +26.56, 2 open), and entries are held by
+**Current state 2026-10-25 23:16 UTC: the market is OPEN, the engine holds
+1000004/1000005 (both under water, floating −60.89), and entries are held by
 `STATE_CONSISTENCY` — a defect in what the audit was reading, fixed in 0f and
-waiting for a flat book to be loaded.** See section 0f. Section 0f is current;
-everything below it is earlier handoff.
+waiting for a flat book to be loaded. MiG is built and committed (0g) but the
+running process is still the old code, so its endpoints are not loaded yet.**
+See section 0g. Section 0g is current; everything below it is earlier handoff.
 
 > ## THE HEADLINE NUMBER IS NOW A LOSS. READ THIS BEFORE QUOTING ANYTHING.
 >
@@ -205,6 +206,116 @@ restarted while 1000004/1000005 are open, and those two positions predate the
 log, so they will still be "unexplained" the moment the new code boots. Once
 the book is flat — stop, target, or an operator close — restart with
 `ALGOCORTEX_EXPLORER=1` and `STATE_CONSISTENCY` clears.
+
+## 0g. 2026-10-25 — MiG: a heartbeat you can see and a front door with two keys
+
+The operator asked for MiG: a face in the top-left that says whether the
+engine is alive, an offline chat that answers only from what the engine already
+knows, and a front door whose two allowed actions are enforced in code. No AI,
+no API key, no reading `data/` or `storage/` from the chat.
+
+### THE FILES
+
+```
+mig/status.py    heartbeat(), latest_verdict(), blocking_of()   pure, no I/O
+mig/chat.py      Pending, respond()                             pure, no I/O
+mig/actions.py   ALLOWED_ACTIONS, perform()                     the only effects
+mig/audit.py     record(), recent() -> logs/mig_actions.jsonl
+tests/test_mig.py                                               162 assertions
+frontend/src/components/MiGHead.jsx   inline SVG head, no assets
+frontend/src/views/MiG.jsx            status strip + chat
+```
+
+`server.py` gains `_mig_snapshot()` (built from the scanner's `last_scan` and
+results, the autopilot's `last_decisions`, and the broker's book), three read
+routes (`/api/mig/status`, `/api/mig/heartbeat`, `/api/mig/actions`) and one
+POST (`/api/mig/chat`). The entries switch was extracted into
+`_apply_paper_trading()` so the dashboard buttons and MiG cannot diverge; the
+handover-to-manual rule now exists once.
+
+### THE HEAD
+
+State comes from `scanner.last_scan`, never from the reply text:
+
+```
+engine down              RED    still    "MiG - OFF"
+entries paused           AMBER  still    "MiG - paused, entries off, last scan Ns ago"
+no scan / >=180s         RED    still    "MiG - OFF"
+<180s                    GREEN  blinking "MiG - alive, last scan Ns ago"
+```
+
+Precedence is engine-down, then paused, then age, then alive. A dead engine is
+never amber just because entries happened to be paused. The eyes are an SVG
+circle pair with a CSS `scaleY` blink; no image, no icon font, no network. The
+blink is suppressed under `prefers-reduced-motion`, where colour still carries
+the state. The caption is the server's caption, so the face cannot disagree
+with the API about the age of the last scan.
+
+### THE CHAT
+
+`respond(text, snapshot, pending)` is pure: no clock unless `now` is passed, no
+I/O, and only the snapshot it is handed. It answers `status` (price, regime,
+quality, the exact blocking rule and class, what that gate waits for, the open
+book), `report` (closed/wins/losses/net/best/worst, balance, equity, scans) and
+the greeting — "Hi MiG" is exactly "Hello Alfred, I'm here." It refuses
+orders (naming the blocking gate and what it is waiting for), backtests, MT5,
+live-account, risk, gates, thresholds, config and the ledger. Anything it does
+not know is refused with "I don't know that one, and I won't guess."
+
+### THE FRONT DOOR
+
+`ALLOWED_ACTIONS = ("pause_entries", "resume_entries")`. Nothing else exists.
+`perform()` checks the action **before** touching either callback, so an
+unknown action cannot execute on its way to being rejected.
+`tests/test_mig.py::test_perform_refuses_before_touching_a_callback` passes
+counting callbacks and asks for `open_trade`, `close_all`, `force_entry`,
+`None`, `""` and `17`; the counts must stay zero.
+
+A pause or resume is offered with a token, valid for 120 seconds and single
+use, held in memory so a restart voids it. The server executes only when
+`respond()` returns an `execute`, then logs the action to
+`logs/mig_actions.jsonl` with the entries state before and after. Pausing uses
+the existing MANUAL handover: open positions stay open, keep stops and targets,
+and become `origin="manual"` — and the offer says so before you confirm.
+
+### WHAT THE TESTS CAUGHT
+
+* `mig.audit.record()` had no way to be pointed at a directory, so the audit
+  test wrote one fabricated row into the live `logs/mig_actions.jsonl`. That
+  row was deleted, `record(..., log_dir=...)` was added, and the test now
+  asserts the live file's mtime is unchanged. The test can fail in the
+  direction that matters: it proves the write is redirected, not just that a
+  row appeared.
+* Reading `mig/chat.py` for file access by grep would fail: `data/` and
+  `storage/` appear there as words in the refusal list. The test parses the
+  AST instead and fails on any import of `os`/`pathlib`/`io`/`shutil` or any
+  call to `open()`, `exec`, `eval`, `compile`.
+
+`python tests/test_mig.py` → **162 passed, 0 failed**. No other suite was run.
+
+### WHAT IS NOT DONE — AND WHY
+
+**The running engine is still the old code.** 1000004/1000005 are open at
+−60.89 floating; restarting now would leave two positions outside the new
+process and re-create exactly the unexplained-exposure block 0f fixed. So the
+`/api/mig/*` routes are **not loaded**, and none of them has been exercised
+against the live API yet. `frontend/dist` has been rebuilt, so the static
+bundle contains the head and the chat, but they will 404 their API until the
+restart.
+
+When the book is flat (stop, target, or an operator close), restart with
+`ALGOCORTEX_EXPLORER=1`, then confirm in this order:
+
+1. `GET /api/mig/heartbeat` → heartbeat state follows the scan age, and
+   `status.entries_enabled` matches `/api/control/paper-trading/status`.
+2. `GET /api/mig/status` → `can_reach_broker` is `False`, `mt5_enabled` is
+   `False`, `allow_live_account` is `False`.
+3. `POST /api/mig/chat {"message":"Hi MiG"}` → the greeting and a heartbeat,
+   with no change to entries.
+4. `GET /api/mig/actions` → empty, until a real pause/resume is confirmed.
+
+Do not send a `pause entries` message as a smoke test: it issues a token but
+does not act, so it is safe; do not send `confirm <token>` unless you mean it.
 
 ## 0d. 2026-10-24 — the engine is back, and the weekend is doing the blocking
 

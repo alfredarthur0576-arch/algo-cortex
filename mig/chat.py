@@ -1,0 +1,511 @@
+"""
+MiG chat - rule based, offline, and deliberately narrow.
+
+NO AI, NO KEY, NO FILES
+-----------------------
+Every answer is produced by matching a small set of phrases against a status
+snapshot the server already has in memory. There is no model, no network
+call, and no read of `data/` or `storage/`. If a question is not one it knows,
+it says so; it never composes an answer from nothing.
+
+WHAT IT CAN DO
+--------------
+Answer: status, report, greeting, help.
+Act: pause entries, resume entries - each behind an explicit confirmation
+     token, single use, two-minute expiry.
+Refuse: everything else, including orders, risk changes, config changes and
+     backtests.
+
+`mig/actions.py` is the only place a confirmed action becomes an effect, and
+its allow-list is two entries long. `tests/test_mig.py` scans this file to
+prove it never opens a file.
+"""
+import re
+import secrets
+import time
+
+from mig.actions import ALLOWED_ACTIONS
+from mig.status import blocking_of, latest_verdict
+
+CONFIRM_TTL_SECONDS = 120
+
+GREETING_REPLY = "Hello Alfred, I'm here."
+
+GREETING_PATTERNS = (
+    r"^hi$", r"^hello$", r"^hey$", r"^yo$", r"^hiya$",
+    r"^hi mig$", r"^hello mig$", r"^hey mig$", r"^yo mig$",
+    r"^good (morning|afternoon|evening)$",
+)
+
+STATUS_TRIGGERS = (
+    "status", "what are you doing", "what is happening", "what's happening",
+    "whats happening", "why not trading", "why aren't you trading",
+    "why arent you trading", "why isn't it trading", "why isnt it trading",
+    "why no trades", "are you trading", "what is it doing", "update me",
+)
+
+REPORT_TRIGGERS = (
+    "report", "session report", "summar", "how did today go", "how's today",
+    "how is today",
+)
+
+HELP_TRIGGERS = (
+    "help", "what can you do", "commands", "what are your commands",
+)
+
+BACKTEST_TRIGGERS = (
+    "backtest", "back test", "back-test",
+)
+
+PAUSE_PHRASES = (
+    "pause", "pause entries", "pause trading", "stop entries",
+    "stop trading", "stand down", "pause the bot",
+)
+
+RESUME_PHRASES = (
+    "resume", "resume entries", "resume trading", "start entries",
+    "start trading", "resume the bot", "take over",
+)
+
+TRADE_RE = re.compile(
+    r"\b(buy|sell|long|short|close|force|enter|execute|order|trade|"
+    r"flatten|stop out|hedge)\b"
+)
+
+CONFIRM_RE = re.compile(r"^confirm\s+([0-9a-f]{4,16})$")
+
+FORBIDDEN_TRIGGERS = (
+    "mt5", "allow_live", "allow live", "live account", "real account",
+    "risk", "lot", "lots", "leverage", "threshold", "thresholds", "gate",
+    "gates", "config", "settings", "daily loss", "password", "api key",
+    "ledger", "reset", "delete", "remove", "data/", "storage/",
+    "paper_account", "governor",
+)
+
+# What each named gate is waiting for, in the engine's own terms. A gate
+# that is not here falls back to the truth rather than to a guess.
+WAITING_FOR = {
+    "SESSION_FILTER": "the market to be open for this instrument",
+    "SESSION_TIME": "the preferred session window",
+    "GROUP_CAP": "an open position in that group to close",
+    "STATE_CONSISTENCY": "the paper state audit to pass",
+    "DAILY_LOSS": "the next UTC day",
+    "LOSS_STREAK": "the next UTC day",
+    "MAX_OPEN_POSITIONS": "an open position to close",
+    "OPEN_RISK_CAP": "open risk to fall",
+    "CONFIDENCE_BAR": "a setup that clears the confidence bar",
+    "QUALITY_CHECKLIST": "a setup that clears the quality floor",
+    "ENTRY_LOCATION": "an entry that is not against the level",
+    "INTO_TREND": "a setup that is not fading the trend",
+    "SPREAD": "the spread to narrow",
+    "NEWS": "the news window to pass",
+    "COOLDOWN": "the cooldown to expire",
+    "BASKET": "the basket state to clear",
+}
+
+
+class Pending:
+    """
+    One-shot confirmation tokens.
+
+    In memory on purpose. A confirmation that survives a restart would let a
+    request typed before the engine changed still be confirmed after it,
+    against a state nobody read. Expiry and single use are both enforced
+    here, not by the caller.
+    """
+
+    def __init__(self, ttl=CONFIRM_TTL_SECONDS):
+        self.ttl = int(ttl)
+        self._items = {}
+
+    def issue(self, action, now=None):
+        now = time.time() if now is None else now
+        self._prune(now)
+
+        token = secrets.token_hex(4)
+        self._items[token] = {"action": action, "issued_at": float(now)}
+
+        return token
+
+    def take(self, token, now=None):
+        """Consume a token. Returns (action, error)."""
+        now = time.time() if now is None else now
+        item = self._items.pop(token, None)
+
+        if item is None:
+            return None, (
+                "That confirmation is not one I issued, or it has already "
+                "been used. Nothing changed."
+            )
+
+        if (now - item["issued_at"]) > self.ttl:
+            return None, "That confirmation expired. Nothing changed."
+
+        return item["action"], None
+
+    def clear(self):
+        self._items.clear()
+
+    def _prune(self, now):
+        expired = [k for k, v in self._items.items()
+                   if (now - v["issued_at"]) > self.ttl]
+        for key in expired:
+            self._items.pop(key, None)
+
+
+def _normalise(text):
+    t = str(text or "").lower().replace("\u2019", "'")
+    t = re.sub(r"[.!?,;:]+$", "", t.strip())
+    t = re.sub(r"\s+", " ", t)
+    return t
+
+
+def _command(text):
+    """Drop a leading 'MiG,' so 'mig status' is 'status'."""
+    return re.sub(r"^mig[, ]+", "", text).strip()
+
+
+def _num(value, digits=2):
+    if isinstance(value, bool) or value is None:
+        return "unread"
+    try:
+        return ("%." + str(digits) + "f") % float(value)
+    except (TypeError, ValueError):
+        return "unread"
+
+
+def _quote(status, canonical):
+    prices = (status or {}).get("prices") or {}
+    value = prices.get(canonical)
+
+    if isinstance(value, dict):
+        value = value.get("mid") or value.get("close")
+
+    return value
+
+
+def _open_trades(status):
+    rows = [p for p in ((status or {}).get("open_positions") or [])
+            if isinstance(p, dict)]
+
+    if not rows:
+        return "No open trades."
+
+    bits = []
+
+    for p in rows:
+        bits.append(
+            "#%s %s %s %s @ %s, now %s, stop %s, target %s"
+            % (
+                p.get("ticket"), p.get("canonical"), p.get("direction"),
+                p.get("lots"), _num(p.get("entry")), _num(p.get("current")),
+                _num(p.get("stop_loss")), _num(p.get("take_profit")),
+            )
+        )
+
+    return "Open trades (%d): %s." % (len(rows), "; ".join(bits))
+
+
+def _blocking_line(blocking, canonical):
+    if not blocking:
+        return "%s is not blocked by any gate right now." % canonical
+
+    cls = " (%s)" % blocking["class"] if blocking.get("class") else ""
+    reason = blocking.get("reason") or "no reason recorded"
+    waiting = WAITING_FOR.get(
+        blocking.get("rule"), "that gate to stop refusing")
+
+    return ("%s is blocked by %s%s: %s It is waiting for %s."
+            % (canonical, blocking["rule"], cls, reason, waiting))
+
+
+def _status_reply(status):
+    if not (status or {}).get("engine_up"):
+        return ("I can't see the engine, so I won't guess at its state. "
+                "Start it and ask again."), None
+
+    row = latest_verdict(status)
+
+    if row is None:
+        return ("The engine is up, but no scan has completed yet, so there "
+                "is no verdict to report."), None
+
+    canonical = row.get("canonical")
+    quality = row.get("quality_score")
+
+    if quality is None:
+        quality_text = "not scored"
+    else:
+        quality_text = "%s/%s" % (
+            quality, row.get("quality_maximum") or 5)
+
+    blocking = blocking_of(row)
+
+    lines = [
+        "%s at %s." % (canonical, _num(_quote(status, canonical))),
+        "Regime %s, quality %s, verdict %s."
+        % (row.get("regime") or "unread", quality_text,
+           row.get("decision") or "unread"),
+        _blocking_line(blocking, canonical),
+        "Entries are %s."
+        % ("ON" if status.get("entries_enabled") else "OFF"),
+        _open_trades(status),
+    ]
+
+    return " ".join(line for line in lines if line), blocking
+
+
+def _report_reply(status):
+    report = (status or {}).get("report")
+
+    if not isinstance(report, dict):
+        return ("I don't have a session report from the engine yet. "
+                "No numbers were invented.")
+
+    closed = int(report.get("closed") or 0)
+
+    if closed:
+        head = ("%d closed (%d win(s), %d loss(es)), net %s"
+                % (closed, int(report.get("wins") or 0),
+                   int(report.get("losses") or 0),
+                   _num(report.get("net"))))
+        if report.get("best") is not None:
+            head += ", best %s, worst %s" % (
+                _num(report.get("best")), _num(report.get("worst")))
+    else:
+        head = "0 closed, no result yet"
+
+    return (
+        "Session report since %s: %s. Open: %s, floating %s. "
+        "Balance %s, equity %s. %s scan(s) this process, %s opened."
+        % (
+            report.get("since") or "the process started",
+            head,
+            report.get("open", 0),
+            _num(report.get("floating")),
+            _num(report.get("balance")),
+            _num(report.get("equity")),
+            report.get("passes", 0),
+            report.get("opened", 0),
+        )
+    )
+
+
+def _trade_refusal(status):
+    lines = [
+        "No. I can't open, close or force a trade, and I can't change risk "
+        "settings. My only two actions are pause entries and resume entries."
+    ]
+
+    row = latest_verdict(status)
+
+    if row is not None:
+        lines.append(_blocking_line(blocking_of(row), row.get("canonical")))
+
+    return " ".join(lines)
+
+
+def _forbidden_refusal():
+    return (
+        "I can't change that. MT5 routing, the live-account switch, risk "
+        "settings, gates, thresholds, config and the ledger are not "
+        "reachable from this chat. I can pause entries, resume entries, "
+        "report status, or summarise the session."
+    )
+
+
+def _action_offer(action, status, pending, now):
+    label = "pause entries" if action == "pause_entries" else "resume entries"
+    enabled = (status or {}).get("entries_enabled")
+
+    if action == "pause_entries" and enabled is False:
+        return {
+            "say": "Entries are already paused. Nothing changed.",
+            "intent": "action", "refused": False, "action": None,
+            "requires_confirmation": False, "token": None, "execute": None,
+        }
+
+    if action == "resume_entries" and enabled is True:
+        return {
+            "say": "Entries are already on. Nothing changed.",
+            "intent": "action", "refused": False, "action": None,
+            "requires_confirmation": False, "token": None, "execute": None,
+        }
+
+    if pending is None:
+        return {
+            "say": (
+                "I can't start that: no confirmation store is available, so "
+                "nothing can be confirmed safely. Nothing changed."
+            ),
+            "intent": "action", "refused": True, "action": None,
+            "requires_confirmation": False, "token": None, "execute": None,
+        }
+
+    token = pending.issue(action, now=now)
+
+    detail = (
+        " Pausing stops NEW entries only. Open positions stay open, keep "
+        "their stops and targets, and are handed to you as manual trades."
+        if action == "pause_entries" else
+        " Resuming lets the bot look for setups again."
+    )
+
+    return {
+        "say": (
+            "You are asking me to %s.%s To confirm, reply 'confirm %s' "
+            "within %d seconds. Anything else changes nothing."
+            % (label, detail, token, pending.ttl)
+        ),
+        "intent": "action",
+        "refused": False,
+        "action": action,
+        "requires_confirmation": True,
+        "token": token,
+        "execute": None,
+    }
+
+
+def _refused(say, intent, status=None):
+    row = latest_verdict(status) if status else None
+    blocking = blocking_of(row)
+
+    return {
+        "say": say,
+        "intent": intent,
+        "refused": True,
+        "action": None,
+        "requires_confirmation": False,
+        "token": None,
+        "execute": None,
+        "blocking_rule": (blocking or {}).get("rule"),
+    }
+
+
+def respond(text, status, pending=None, now=None):
+    """
+    Answer one message. Pure: no I/O, no clock unless `now` is omitted.
+
+    The returned dict is the whole protocol:
+      say                    what MiG says
+      intent                 greeting|status|report|help|action|confirm|
+                             refusal|unknown|cancel
+      refused                True when the request is refused rather than met
+      action                 the action the person asked for, if any
+      requires_confirmation  True while waiting for 'confirm <token>'
+      token                  the token to confirm with
+      execute                set ONLY by a valid confirmation, and read by
+                             the server, which then calls mig.actions.perform
+    """
+    now = time.time() if now is None else now
+    raw = _normalise(text)
+    command = _command(raw)
+
+    # ---- confirmation first: it is the only path that can execute ----
+    match = CONFIRM_RE.match(command)
+
+    if match:
+        if pending is None:
+            return _refused(
+                "There is no confirmation store, so nothing can be "
+                "confirmed. Nothing changed.", "confirm", status)
+
+        action, error = pending.take(match.group(1), now=now)
+
+        if error:
+            return _refused(error, "confirm", status)
+
+        label = ("pausing entries" if action == "pause_entries"
+                 else "resuming entries")
+
+        return {
+            "say": "Confirmed: %s." % label,
+            "intent": "confirm",
+            "refused": False,
+            "action": action,
+            "requires_confirmation": False,
+            "token": None,
+            "execute": {"action": action},
+        }
+
+    if command in ("cancel", "abort", "never mind"):
+        if pending is not None:
+            pending.clear()
+
+        return {
+            "say": "Cancelled. Nothing changed.",
+            "intent": "cancel", "refused": False, "action": None,
+            "requires_confirmation": False, "token": None, "execute": None,
+        }
+
+    # ---- answers ----
+    if any(re.match(pattern, command) for pattern in GREETING_PATTERNS):
+        return {
+            "say": GREETING_REPLY,
+            "intent": "greeting", "refused": False, "action": None,
+            "requires_confirmation": False, "token": None, "execute": None,
+        }
+
+    if any(trigger in command for trigger in BACKTEST_TRIGGERS):
+        return _refused(
+            "Backtests are refused from chat by default. Run one from the "
+            "Backtest screen, where the result carries its own labels.",
+            "refusal", status)
+
+    if any(trigger in command for trigger in STATUS_TRIGGERS):
+        say, blocking = _status_reply(status)
+
+        return {
+            "say": say,
+            "intent": "status",
+            "refused": False,
+            "action": None,
+            "requires_confirmation": False,
+            "token": None,
+            "execute": None,
+            "blocking_rule": (blocking or {}).get("rule"),
+        }
+
+    if any(trigger in command for trigger in REPORT_TRIGGERS):
+        return {
+            "say": _report_reply(status),
+            "intent": "report", "refused": False, "action": None,
+            "requires_confirmation": False, "token": None, "execute": None,
+        }
+
+    if any(trigger in command for trigger in HELP_TRIGGERS):
+        return {
+            "say": (
+                "I can answer 'status' and 'report'. I can pause entries or "
+                "resume entries, and each needs a confirmation. That is "
+                "everything, on purpose."
+            ),
+            "intent": "help", "refused": False, "action": None,
+            "requires_confirmation": False, "token": None, "execute": None,
+        }
+
+    # ---- the only two actions ----
+    for phrase in PAUSE_PHRASES:
+        if command == phrase or command.startswith(phrase + " "):
+            return _action_offer("pause_entries", status, pending, now)
+
+    for phrase in RESUME_PHRASES:
+        if command == phrase or command.startswith(phrase + " "):
+            return _action_offer("resume_entries", status, pending, now)
+
+    # ---- refusals, in the order that gives the most useful reason ----
+    if TRADE_RE.search(command):
+        return _refused(_trade_refusal(status), "refusal", status)
+
+    if any(trigger in command for trigger in FORBIDDEN_TRIGGERS):
+        return _refused(_forbidden_refusal(), "refusal", status)
+
+    return _refused(
+        "I don't know that one, and I won't guess. I can report status, "
+        "summarise the session, pause entries, or resume entries. Each "
+        "action needs confirmation.",
+        "unknown", status)
+
+
+# Re-exported so a reader of the protocol does not have to find it.
+__all__ = ["respond", "Pending", "ALLOWED_ACTIONS", "CONFIRM_TTL_SECONDS"]
