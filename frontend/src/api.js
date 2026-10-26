@@ -103,7 +103,12 @@ export const api = {
   // session look like the bot's own trading record.
   externalSession: () => get('/api/paper/external-session'),
   close: (ticket) => post('/api/control/close', { ticket }),
-  closeAll: () => post('/api/control/close-all'),
+  // `source` names the caller in the append-only control audit and in
+  // the ledger's closed_via. Without it a dashboard click and a script
+  // posting to the same URL are indistinguishable after the fact.
+  closeAll: () => post('/api/control/close-all', {
+    source: 'dashboard_button',
+  }),
   reset: () => post('/api/control/reset', { confirm: 'RESET' }),
   // Execution. Every order goes through here rather than through
 // /api/manual/order, because the execution layer knows the broker's

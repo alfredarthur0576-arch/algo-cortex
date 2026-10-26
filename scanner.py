@@ -897,6 +897,18 @@ class Scanner:
         """
         started = time.time()
 
+        # Capture the day's opening balance BEFORE anything in this pass
+        # can close a position. The daily loss ceiling is a percentage
+        # of the balance the day opened at; seeding it lazily at the
+        # first gate check reads a balance that already includes any
+        # loss taken earlier in the pass, and that loss is then counted
+        # twice - once in the smaller baseline, once in realised_pnl.
+        # No-op once the figure is set.
+        try:
+            signal_engine.ensure_opening_balance()
+        except Exception:
+            pass
+
         resolution = resolver.get_resolution()
         db = get_db()
         autopilot = get_autopilot()

@@ -747,6 +747,35 @@ def get_governor():
     return _get()
 
 
+def ensure_opening_balance():
+    """
+    Capture the balance the day opened at, BEFORE any close is applied.
+
+    The daily loss ceiling is a percentage of that figure. Seeding it
+    lazily, at the first gate check, reads whatever the account holds at
+    that moment - and if a close has already happened, the loss sits in
+    the baseline AND in realised_pnl, so the ceiling is effectively
+    halved.
+
+    Every close path calls this first, while the balance is still the
+    pre-close one. Tolerant of a governor without the method (test
+    doubles) and of a provider that cannot answer: a seeding failure
+    must not stop a close, because a position the operator asked to
+    flatten must still be flattened.
+    """
+    try:
+        governor = get_governor()
+        ensure = getattr(governor, "ensure_opening_balance", None)
+
+        if callable(ensure):
+            return ensure()
+
+    except Exception:
+        pass
+
+    return None
+
+
 # ============================================================
 # CLOSING
 # ============================================================
@@ -806,6 +835,10 @@ def close_position(ticket, respect_stop=True, reason=None, closed_by=None):
     # disarmed because something looked wrong. The kill switch must be
     # able to stop the bot AND let the position be flattened.
 
+    # The ceiling's baseline must be captured while the balance is still
+    # the pre-close one. See ensure_opening_balance().
+    ensure_opening_balance()
+
     broker = get_broker()
     record = broker.close_position(
         ticket, reason=reason, respect_stop=respect_stop,
@@ -836,17 +869,22 @@ def close_position(ticket, respect_stop=True, reason=None, closed_by=None):
     }
 
 
-def close_all(respect_stop=True, closed_by=None):
+def close_all(respect_stop=True, closed_by=None, closed_via=None):
     """
     Flatten the book, and say who decided to.
 
-    `closed_by` was missing here, so every basket flattening inherited
+    `closed_by` was missing here, so every flattening inherited
     PaperBroker.close_all's default of OPERATOR and the ledger said a
-    person did it. On 2026-10-26 at 00:18 the scanner's basket profit
-    rule closed four positions and all four were recorded
-    `closed_by=operator`. Nobody touched them. The explorer report reads
-    that field to tell a strategy result from an interruption, so the
-    distinction is not cosmetic.
+    person did it. On 2026-10-26 at 00:18 four positions were flattened
+    and all four were recorded `closed_by=operator`.
+
+    Those four did NOT come from the scanner's basket rule, which is
+    what the earlier version of this docstring claimed. The basket rule
+    passes BOT. They came from `POST /api/control/close-all`, whose
+    caller passed no `closed_by` - and the re-entries three seconds
+    later prove the basket's own cooldown never ran. The dashboard
+    endpoint now names itself in `closed_via`, and writes an audit line
+    under `logs/control/` before it closes anything.
 
     A caller that does not say who keeps the old default, OPERATOR,
     because the dashboard's CLOSE ALL is a person. The scanner passes
@@ -854,10 +892,14 @@ def close_all(respect_stop=True, closed_by=None):
     """
     from paper.broker import OPERATOR
 
+    # Before the first fill, while the balance is still pre-close.
+    ensure_opening_balance()
+
     broker = get_broker()
     records = broker.close_all(
         reason="CLOSE ALL", respect_stop=respect_stop,
         closed_by=closed_by or OPERATOR,
+        closed_via=closed_via,
     )
 
     for record in records:
@@ -1016,6 +1058,11 @@ def enforce_exits():
     Returns a list of close records, empty when nothing closed.
     """
     from providers import resolver
+
+    # Before any fill in this pass. A stop-out is the loss the daily
+    # ceiling exists to stop, so the baseline it is measured against
+    # must be captured before the loss reaches the balance.
+    ensure_opening_balance()
 
     broker = get_broker()
 

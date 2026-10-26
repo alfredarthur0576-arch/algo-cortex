@@ -2,14 +2,18 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-26 05:27 UTC: entries are OFF, the book is FLAT
-(open=0, balance/equity 10,609.59), and the engine is PID 12400, started
-05:21:28 UTC with `ALGOCORTEX_EXPLORER=1`. The risk feed fix (0h) and Stage A
-news (0i) are now LOADED and verified. The governor is HALTED on four
-consecutive losses and the halt has NOT been cleared.**
-See section 0j for the restart verification, the CLOSE ALL forensics, the
-halt arithmetic, the corrected daily P/L and the explorer report; 0i for
-news and the FOMC coverage warning; 0h for the risk feed.
+**Current state 2026-10-26 05:51 UTC: entries are OFF, the book is FLAT
+(open=0, balance/equity 10,609.59), and the engine is PID 10060/17268,
+started 05:51:49 UTC with `ALGOCORTEX_EXPLORER=1`. The risk feed fix (0h),
+Stage A news (0i), and the six follow-up fixes in 0k are LOADED and verified.
+The governor is HALTED on four consecutive losses and the halt has NOT been
+cleared; no entries are enabled.**
+See section 0k for the opening-balance seed, the CLOSE ALL audit trail, the
+manual-vs-strategy split, journal isolation, the concurrent `open_at_entry`
+fix and the SQLite report; 0j for the earlier restart verification, the
+CLOSE ALL forensics, the halt arithmetic, the corrected daily P/L and the
+explorer report; 0i for news and the FOMC coverage warning; 0h for the risk
+feed.
 
 > ## THE HEADLINE NUMBER IS NOW A LOSS. READ THIS BEFORE QUOTING ANYTHING.
 >
@@ -34,6 +38,182 @@ news and the FOMC coverage warning; 0h for the risk feed.
 >
 > Both figures are now on screen together, the honest one labelled as the one to
 > quote. **No profit figure from this ledger is a result of the strategy yet.**
+
+---
+
+## 0k. 2026-10-26 05:51 UTC - opening balance, CLOSE ALL audit, manual vs strategy, and journal isolation
+
+Six follow-up fixes, then one flat-book restart. Paper only throughout:
+`MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, entries OFF, governor halt
+untouched, no CLOSE ALL, no manual trade.
+
+### 1. THE DAY'S OPENING BALANCE IS SEEDED BEFORE ANY LOSS
+
+The 3% daily ceiling is a percentage of the balance the day **opened** at.
+The governor seeded that figure lazily at the first gate check, so a close
+that happened first put the loss in **both** places: the balance used as the
+baseline was already reduced, and `realised_pnl` also contained the loss. On
+a 10,000 account down 1,000 the ceiling becomes 3% of 9,000 (270) instead of
+3% of 10,000 (300) - it tightens exactly as the day goes badly.
+
+`risk/governor.py:ensure_opening_balance()` already existed and already
+refuses to overwrite a set figure. What was missing was a caller at the right
+moment. `core/signals.py` now calls it at the top of every close path
+(`close_position`, `close_all`, `enforce_exits`), and `scanner.scan_once()`
+calls it before any pass work. The balance is captured while it is still the
+pre-close one, once.
+
+`tests/test_opening_balance_seed.py` is the failing-before test: it closes a
+position through `signals.close_position()` with a governor whose provider is
+the live balance, then asserts the baseline is the PRE-close 10,000, the loss
+is in exactly one place, and the ceiling reads 300 rather than 297. All 8
+checks pass after the fix.
+
+### 2. `/api/control/close-all` NOW LEAVES AN AUDIT TRAIL
+
+New `paper/control_audit.py` writes append-only JSONL under `logs/control/`
+(`ALGOCORTEX_CONTROL_DIR` overrides it). The endpoint writes a `request` line
+**before** closing and a `completed` line after, each carrying the source
+(`dashboard_button` or `api_call`), UTC timestamp, client address, user agent
+and the outcome. The ledger keeps `closed_by=operator` plus the sub-reason in
+`closed_via`, so a dashboard click and a script posting to the same URL are
+now distinguishable. The button was not removed.
+
+`POST /api/control/close-all` is the only caller of this audit; the scanner
+basket path still passes `closed_by=bot` and is not a control request.
+
+### 3. MANUAL CLOSES ARE TAGGED AND REPORTED SEPARATELY
+
+A trade left to reach its own stop or target is evidence about the strategy. A
+trade a person closes by hand is a decision about that trade. They are now
+tagged and never pooled.
+
+- `paper/broker.py`: `MANUAL_CLOSE` / `STRATEGY_EXIT` / `OTHER` constants and
+  a `close_kind(reason, closed_by)` helper. A breached stop that fills as
+  `STOP` by the bot stays a strategy exit even when a person asked for the
+  close, because the protective order is what filled. `closed_via` and
+  `close_kind` are carried on `PaperPosition` and into the closed record.
+- `paper/metrics.py`: `close_kind()` (reads the stored field, re-derives it for
+  older records) and `by_close_cause()`, which reports `strategy`, `manual` and
+  `other` as separate labelled populations.
+- `server.py`: `_paper_performance()` exposes `by_close_cause` beside the
+  pooled figures.
+
+Live split of the 34 explorer trades, post-restart:
+
+| Group | n | Win % | Net | Expectancy | PF |
+|---|---:|---:|---:|---:|---:|
+| left to stop/target | 6 | 0.00 | -326.90 | -1.0095R | 0.00 |
+| closed by hand | 28 | 78.57 | +208.74 | +0.1414R | 4.9422 |
+| other | 0 | - | 0.00 | - | - |
+
+The pooled 64.71% / -118.16 figure is the average of those two populations and
+describes neither. Quote the split.
+
+### 4. THE LIVE JOURNAL IS ISOLATED, AND THE 16 FAKE LINES ARE QUARANTINED
+
+`paper/journal.py` bound `ROOT` at import time and ignored test redirection.
+`tests/_isolation.py` isolated the order audit and governor but not the
+decision journal, so `tests/test_close_attribution.py` and
+`tests/test_governor_feed.py` appended fabricated EXIT lines to the live file
+while closing positions on the reset broker singleton.
+
+Fix: `paper/journal.py` resolves its root at call time and honours
+`ALGOCORTEX_JOURNAL_DIR`. `tests/_isolation.py` now sets both
+`ALGOCORTEX_JOURNAL_DIR` and `ALGOCORTEX_CONTROL_DIR` alongside the existing
+audit override. The append-only journal was **not** edited.
+
+Verified: the live journal stayed at **238 lines** before and after re-running
+`test_close_attribution.py` (48 passed) and `test_governor_feed.py` (26
+passed). The 16 suspect lines (tickets 1000002/1000003, 04:47-05:12 UTC, none
+of them in the ledger) are recorded in
+`logs/journal/quarantine_2026-10-26.json`, with the source tests named.
+
+### 5. `open_at_entry` NOW COUNTS CONCURRENT POSITIONS
+
+`paper/broker.py` stamped `open_at_entry=len(self.positions)`, but
+`self.positions` retains closed positions, so the number was cumulative opens
+(0-21) rather than the true concurrency. It now uses
+`len(self.open_positions())`. `tests/test_open_at_entry.py` opens two, closes
+one, opens a third and asserts the third records **1**; all 6 checks pass.
+
+The misleading `core/signals.py` docstring that attributed the 00:18 closes to
+the scanner's basket rule is corrected: they came from
+`POST /api/control/close-all`, and the 3-second re-entries prove the basket
+cooldown never ran.
+
+The fix is forward-only. The 34 historical trades still carry the old
+cumulative field; the reconstructed true concurrency in 0j remains 1 or 2.
+
+### 6. SQLITE `cannot commit - no transaction is active` - REPORT ONLY
+
+Reproduced, not fixed. `storage/db.py` opens one
+`sqlite3.connect(..., check_same_thread=False)` connection and shares it
+across the HTTP request threads with no lock. Two threads inserting into the
+same connection reproduce the live error inside one attempt:
+
+```
+2 x OperationalError: cannot commit - no transaction is active
+```
+
+A 3-thread variant also produces `cannot start a transaction within a
+transaction`, and its mirror is confirmed in isolation:
+
+```
+sqlite3.connect(...); c.execute("COMMIT")
+-> OperationalError: cannot commit - no transaction is active
+```
+
+Root cause: `BEGIN` is implicit on the first write, and one thread's `commit()`
+clears or commits another thread's transaction, so the second thread's commit
+has nothing to commit. A safe fix needs a connection lock or a per-thread
+connection; neither was applied, per the report-only instruction. Live
+`paper-trading/status` currently shows `last_error=''`.
+
+### 7. RESTART AND VERIFICATION
+
+Book confirmed flat (`open=0`), then PID 12400/6888 stopped and the engine
+started **once** at **2026-10-26 05:51:49 UTC** (launcher PID 10060, worker
+17268) with `ALGOCORTEX_EXPLORER=1`.
+
+| Check | Result |
+|---|---|
+| `/api/positions` | open=0, closed=34, balance/equity 10,609.59, floating 0 |
+| `/api/health` | online, scanner running, `can_reach_broker=False`, `mt5_enabled=False`, `allow_live_account=False` |
+| `/api/control/paper-trading/status` | `enabled=False`, `state=OFF`, `last_error=''` |
+| `/api/mig/status` | `entries_enabled=False`, `state=OFF`, `open_count=0`, `can_reach_broker=False` |
+| `/api/news/v2` | status OK, 3 of 4 sources healthy (`fred=unconfigured/0`, `bls=ok/1`, `bea=ok/48`, `fed=ok/20`), `next=0`, `headlines=0` |
+| FOMC warning | `FOMC coverage EXPIRES on 2026-12-09 (44 days)`, `blocks_trading=False` |
+| `/api/governor` | `allowed=False`, `halted=True`, `streak=4`, `trades_taken=14`, `starting_balance=10668.0`, `realised_pnl=107.30` - halt intact |
+| `/api/performance` | `paper.by_close_cause` present with the three groups above |
+
+### 8. TESTS RUN
+
+Targeted only, all on temporary directories. The full suite was not run
+because it writes to the live journal.
+
+| Test | Result |
+|---|---|
+| `tests/test_opening_balance_seed.py` | 8 passed (new) |
+| `tests/test_open_at_entry.py` | 6 passed (new) |
+| `tests/test_close_cause_report.py` | 19 passed (new) |
+| `tests/test_close_attribution.py` | 48 passed |
+| `tests/test_governor_feed.py` | 26 passed |
+| `tests/test_daily_loss_governor.py` | 123 passed, 1 failed - only the known unrelated `trading universe is the three named instruments` |
+| `tests/test_daily_loss_governor_integration.py` | 19 passed, 0 failed |
+
+Live journal line count unchanged at 238. `frontend` rebuilt cleanly
+(`index-x2ni0VpU.js`); `dist/` is gitignored.
+
+### 9. STILL OPEN
+
+1. `FRED_API_KEY` is unset, so `/api/news/v2` has no scheduled events
+   (`next=0`) and only the RSS sources deliver headlines.
+2. The live governor still stores `realised_pnl=107.30` against a ledger of
+   -134.95; the stop-out feed fix is forward-only.
+3. The SQLite shared-connection defect has **no** code fix applied.
+4. The quarantine sidecar and the control audit log live under gitignored
+   `logs/`; they are evidence on disk, not tracked artifacts.
 
 ---
 

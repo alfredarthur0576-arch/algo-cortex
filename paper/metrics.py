@@ -130,6 +130,15 @@ def records(closed, canonical=None):
             "take_profit": _get(position, "take_profit"),
             "lots": _get(position, "lots"),
             "close_reason": _get(position, "close_reason"),
+            # WHO closed it, and the reporting class derived from the
+            # pair. Both are needed to keep a hand close out of the
+            # strategy's win rate without inferring intent from a
+            # free-text reason.
+            "closed_by": _get(position, "closed_by"),
+            "closed_via": _get(position, "closed_via"),
+            "close_kind": _get(position, "close_kind"),
+            "origin": _get(position, "origin"),
+            "profile": _get(position, "profile"),
             "spread_pips": _get(position, "spread_pips"),
             "slippage_pips": _get(position, "slippage_pips"),
             "exit_cost": _get(position, "exit_cost"),
@@ -248,6 +257,91 @@ def _stats(rows):
         "profit_factor": summary.get("profit_factor"),
         "max_drawdown": summary.get("max_drawdown"),
         "with_r": n,
+    }
+
+
+MANUAL_CLOSE = "MANUAL_CLOSE"
+STRATEGY_EXIT = "STRATEGY_EXIT"
+OTHER_EXIT = "OTHER"
+
+
+def close_kind(trade):
+    """
+    Classify an exit as manual, a strategy exit, or other.
+
+    Reads the stored field when present. Older records predate it, so
+    the same rule is re-derived here from the reason and the closer -
+    never from the free-text alone. A breached stop that filled as STOP
+    by the bot is a strategy exit even if a person asked for the close.
+    """
+    stored = _get(trade, "close_kind")
+
+    if stored:
+        return str(stored)
+
+    reason = _get(trade, "close_reason")
+    closer = _get(trade, "closed_by")
+
+    from paper.broker import BOT, OPERATOR
+
+    if closer == OPERATOR or reason == MANUAL_CLOSE:
+        return MANUAL_CLOSE
+
+    if closer == BOT and reason in ("STOP", "TARGET"):
+        return STRATEGY_EXIT
+
+    return OTHER_EXIT
+
+
+def by_close_cause(closed):
+    """
+    Strategy statistics split by WHO ended the trade.
+
+    (a) trades left to run to their own stop or target, and
+    (b) trades a person closed by hand.
+
+    They are reported as separate groups and are never pooled. A hand
+    close is a decision about the trade, not an outcome the strategy
+    produced; averaging the two answers a question about neither.
+    "other" is kept visible rather than dropped - a bot basket close is
+    neither of the two, and hiding it would make the groups look like
+    they sum to the whole book when they do not.
+    """
+    groups = {
+        "strategy": [],
+        "manual": [],
+        "other": [],
+    }
+
+    for trade in (closed or []):
+        kind = close_kind(trade)
+
+        if kind == MANUAL_CLOSE:
+            groups["manual"].append(trade)
+        elif kind == STRATEGY_EXIT:
+            groups["strategy"].append(trade)
+        else:
+            groups["other"].append(trade)
+
+    return {
+        "strategy": {
+            "label": "left to run to stop or target",
+            **_stats(groups["strategy"]),
+        },
+        "manual": {
+            "label": "closed by hand (MANUAL_CLOSE)",
+            **_stats(groups["manual"]),
+        },
+        "other": {
+            "label": "other exits (bot basket, order path, unknown)",
+            **_stats(groups["other"]),
+        },
+        "note": (
+            "strategy and manual are separate populations and must not "
+            "be averaged together. A hand close says a person ended the "
+            "trade; it says nothing about whether the strategy would "
+            "have worked."
+        ),
     }
 
 

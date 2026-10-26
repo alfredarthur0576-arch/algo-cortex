@@ -1486,9 +1486,74 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/control/close-all":
-                self._json(signal_engine.close_all(
+                # WHO asked for this, and from where.
+                #
+                # The ledger used to say only closed_by=operator, which
+                # is true but not an audit: it cannot distinguish the
+                # dashboard button from a script posting to the same
+                # URL, and it records neither the address nor the time.
+                # The request is written to an append-only log under
+                # logs/ before anything is closed, and the outcome is
+                # written after it, so a failed flatten is still
+                # visible.
+                requested_source = str(
+                    body.get("source") or ""
+                ).strip().lower()
+
+                closed_via = (
+                    "dashboard_button"
+                    if requested_source in (
+                        "dashboard", "dashboard_button", "button"
+                    )
+                    else "api_call"
+                )
+
+                from paper import control_audit
+
+                detail = {
+                    "path": path,
+                    "respect_stop": bool(
+                        body.get("respect_stop", True)
+                    ),
+                    "source_header": requested_source or None,
+                }
+
+                control_audit.record(
+                    action="close_all",
+                    source=closed_via,
+                    client_address=(
+                        self.client_address[0]
+                        if self.client_address else None
+                    ),
+                    user_agent=self.headers.get("User-Agent"),
+                    phase="request",
+                    detail=detail,
+                )
+
+                result = signal_engine.close_all(
                     respect_stop=bool(body.get("respect_stop", True)),
-                ))
+                    closed_by=OPERATOR,
+                    closed_via=closed_via,
+                )
+
+                control_audit.record(
+                    action="close_all",
+                    source=closed_via,
+                    client_address=(
+                        self.client_address[0]
+                        if self.client_address else None
+                    ),
+                    user_agent=self.headers.get("User-Agent"),
+                    phase="completed",
+                    detail={
+                        **detail,
+                        "closed": result.get("closed"),
+                        "stopped": result.get("stopped"),
+                        "ok": result.get("ok"),
+                    },
+                )
+
+                self._json(result)
                 return
 
             if path == "/api/control/reset":
@@ -2751,14 +2816,19 @@ def _journal_summary():
 
 def _paper_performance():
     """Performance computed from the in-memory paper account."""
-    from paper import simulator
+    from paper import metrics, simulator
 
     broker = get_broker()
 
     if not broker.closed:
-        return simulator.report(None, None, [])
+        merged = simulator.report(None, None, [])
 
-    merged = simulator.report(None, None, broker.closed)
+    else:
+        merged = simulator.report(None, None, broker.closed)
+
+    # Strategy results and hand closes are different populations. This
+    # is reported beside the pooled figures, never folded into them.
+    merged["by_close_cause"] = metrics.by_close_cause(broker.closed)
 
     return merged
 

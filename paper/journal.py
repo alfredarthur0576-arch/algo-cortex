@@ -38,6 +38,7 @@ used to improve anything.
 """
 
 import json
+import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -48,14 +49,37 @@ import config
 ROOT = config.BASE_DIR / "logs" / "journal"
 
 
+def _root():
+    """
+    Where the journal lives, resolved at CALL time.
+
+    `ROOT` is bound when this module is imported, and the test isolation
+    helper runs after that. A test that closed a paper position therefore
+    appended its fabricated EXIT lines to the live journal, where they
+    cannot be removed without editing an append-only file.
+
+    The environment override is read on every write for the same reason
+    `config.DATA_DIR` and `paper/trade_log.path()` are resolved on every
+    call: a path captured at import cannot be redirected afterwards. The
+    default is unchanged, so production behaviour is identical.
+    """
+    override = os.environ.get("ALGOCORTEX_JOURNAL_DIR")
+
+    if override:
+        return Path(override)
+
+    return ROOT
+
+
 def _today():
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
 def _path(day=None):
-    ROOT.mkdir(parents=True, exist_ok=True)
+    root = _root()
+    root.mkdir(parents=True, exist_ok=True)
 
-    return ROOT / f"decisions-{(day or _today())}.jsonl"
+    return root / f"decisions-{(day or _today())}.jsonl"
 
 
 def write(record):
@@ -180,6 +204,13 @@ def exit(record, canonical=None, note=None):
         "stop_loss": record.get("stop_loss"),
         "take_profit": record.get("take_profit"),
         "exit_reason": record.get("close_reason"),
+        # WHO closed it, beside WHAT happened. Without these a report
+        # cannot separate a trade left to reach its stop or target from
+        # one a person flattened by hand, and the two must never be
+        # averaged into one win rate.
+        "closed_by": record.get("closed_by"),
+        "closed_via": record.get("closed_via"),
+        "close_kind": record.get("close_kind"),
         "profit": record.get("profit"),
         "profit_pips": record.get("profit_pips"),
         "r_multiple": record.get("r_multiple"),

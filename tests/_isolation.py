@@ -62,6 +62,20 @@ def isolate():
 
     os.environ["ALGOCORTEX_AUDIT_DIR"] = os.path.join(_TEMP, "orders")
 
+    # The decision journal and the control audit are append-only and
+    # dated by day, so a test that closes a position or posts CLOSE ALL
+    # writes fabricated EXIT lines into the LIVE record where they can
+    # never be removed. Both directories are resolved at call time and
+    # honour these overrides.
+    #
+    # Observed 2026-10-26: 16 EXIT lines for tickets 1000002/1000003
+    # appeared in the live journal, none of them in the ledger. They
+    # came from test_close_attribution.py and test_governor_feed.py,
+    # which call signals.close_position/enforce_exits on a reset
+    # singleton and were only isolating the audit and governor paths.
+    os.environ["ALGOCORTEX_JOURNAL_DIR"] = os.path.join(_TEMP, "journal")
+    os.environ["ALGOCORTEX_CONTROL_DIR"] = os.path.join(_TEMP, "control")
+
     # config.DATA_DIR is read at call time, so it can be redirected even
     # though config has already been imported by the time this runs.
     try:

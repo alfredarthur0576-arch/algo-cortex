@@ -112,8 +112,39 @@ RESTORE = "restore"         # closed at its stop while the server was down
 UNKNOWN_CLOSER = "unknown"  # refused to guess
 
 CLOSE_REASONS = (
-    "STOP", "TARGET", "HUMAN CLOSE", "ORDER CLOSE", "CLOSE ALL",
+    "STOP", "TARGET", "HUMAN CLOSE", "MANUAL_CLOSE", "ORDER CLOSE",
+    "CLOSE ALL",
 )
+
+# How an exit is classified for reporting. The reason says WHAT filled
+# the order; the closer says WHO initiated it. Statistics about a
+# strategy may only be computed from trades that were left to reach
+# their own stop or target. A hand close is a decision about the trade,
+# not a result of the strategy, and averaging the two hides both.
+MANUAL_CLOSE = "MANUAL_CLOSE"
+STRATEGY_EXIT = "STRATEGY_EXIT"
+OTHER_EXIT = "OTHER"
+
+
+def close_kind(reason, closed_by):
+    """
+    Classify a close as manual, a strategy exit, or other.
+
+    A breached stop fills as STOP by the BOT even when a person asked
+    for the close, because the protective order is what actually
+    filled. That is a strategy exit, and this ordering says so: the
+    fill wins over the request.
+    """
+    if closed_by == OPERATOR:
+        return MANUAL_CLOSE
+
+    if reason == MANUAL_CLOSE:
+        return MANUAL_CLOSE
+
+    if closed_by == BOT and reason in ("STOP", "TARGET"):
+        return STRATEGY_EXIT
+
+    return OTHER_EXIT
 
 
 def explorer_active():
@@ -207,7 +238,7 @@ class PaperPosition:
                  profile=None, version=None,
                  session=None, open_at_entry=None,
                  would_have_blocked=None, position_uid=None,
-                 closed_by=None):
+                 closed_by=None, closed_via=None):
         self.ticket = ticket
         # WHO closed this position, as distinct from WHAT happened to it.
         #
@@ -220,6 +251,13 @@ class PaperPosition:
         # clicked it or a routine did, and nothing in the ledger could
         # tell the two apart.
         self.closed_by = closed_by
+        # The sub-reason behind `closed_by=operator`: a dashboard button
+        # or a direct API call. Both are a person in the same sense, and
+        # the ledger used to say only "operator", which is also what an
+        # unattended script calling the same URL would have said.
+        self.closed_via = closed_via
+        # Derived at close. None while the position is open.
+        self.close_kind = None
         # A ticket number is a LABEL. It has been reused: the counter
         # fell behind the ledger and issued numbers that were already in
         # the closed history, so one number named two different trades
@@ -511,6 +549,13 @@ class PaperPosition:
             # exist for the open position and be gone by the time anyone
             # reads the history - which is exactly when it is wanted.
             "closed_by": self.closed_by,
+            # The sub-reason behind the closer, and the reporting class
+            # derived from the pair. Both are carried into the closed
+            # record so a report can keep hand closes out of the
+            # strategy statistics without re-deriving the rule from
+            # free-text reasons.
+            "closed_via": self.closed_via,
+            "close_kind": self.close_kind,
             "profit_pips": round(self.pips(), 1),
             "r_multiple": self.r_multiple(),
             "mfe": round(self.max_favourable, 1),
@@ -1051,7 +1096,15 @@ class PaperBroker:
             profile=profile or current_profile_or_explorer(),
             version=version or STRATEGY_VERSION,
             session=session,
-            open_at_entry=(len(self.positions) if open_at_entry is None
+            # CONCURRENT positions, not cumulative opens.
+            #
+            # `self.positions` keeps closed positions too, keyed by uid,
+            # so len(self.positions) counted every trade ever taken that
+            # session and climbed to 21. The explorer's "positions open
+            # at entry" grouping then described a number that was never
+            # true concurrency. `open_positions()` excludes closed ones.
+            open_at_entry=(len(self.open_positions())
+                           if open_at_entry is None
                            else open_at_entry),
             would_have_blocked=would_have_blocked,
         )
@@ -1151,7 +1204,7 @@ class PaperBroker:
     # -------------------------------------------------------
 
     def _close(self, position, price, reason, slip=True,
-               closed_by=UNKNOWN_CLOSER):
+               closed_by=UNKNOWN_CLOSER, closed_via=None):
         spec = config.INSTRUMENTS.get(canonical_key := position.canonical, {})
         digits = int(spec.get("digits", 2))
         pip_value = float(spec.get("pip_value") or 0)
@@ -1228,6 +1281,12 @@ class PaperBroker:
         # a constant carries no information, which is the whole defect
         # this pair of fields exists to end.
         position.closed_by = closed_by
+        position.closed_via = closed_via
+        # Derived once, here, from the pair that actually describes the
+        # fill. A breached stop records STOP/BOT even when a person
+        # asked for the close, and is therefore a strategy exit, not a
+        # hand close.
+        position.close_kind = close_kind(reason, closed_by)
         position.profit = round(profit, 2)
         # Beside the net figure, so a reader sees the gap rather than
         # having to reconstruct it.
@@ -1264,7 +1323,7 @@ class PaperBroker:
 
     def close_position(self, ticket, price=None, reason="MANUAL",
                        respect_stop=True, position_uid=None,
-                       closed_by=UNKNOWN_CLOSER):
+                       closed_by=UNKNOWN_CLOSER, closed_via=None):
         """
         Close one position.
 
@@ -1344,14 +1403,15 @@ class PaperBroker:
             # order is what filled, not the caller.
             return self._close(
                 position, position.stop_loss, "STOP",
-                slip=False, closed_by=BOT,
+                slip=False, closed_by=BOT, closed_via=closed_via,
             )
 
         return self._close(position, price, reason, slip=True,
-                           closed_by=closed_by)
+                           closed_by=closed_by, closed_via=closed_via)
 
     def close_all(self, price_map=None, reason="CLOSE ALL",
-                  respect_stop=True, closed_by=OPERATOR):
+                  respect_stop=True, closed_by=OPERATOR,
+                  closed_via=None):
         results = []
 
         for position in list(self.open_positions()):
@@ -1366,6 +1426,7 @@ class PaperBroker:
                 respect_stop=respect_stop,
                 position_uid=position.position_uid,
                 closed_by=closed_by,
+                closed_via=closed_via,
             )
 
             if record:
