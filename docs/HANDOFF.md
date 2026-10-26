@@ -2,12 +2,17 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-26 04:55 UTC: entries are ON and the engine is trading
+**Current state 2026-10-26 05:20 UTC: entries are ON and the engine is trading
 (1000028/1000029 open, both `EXPLORER`). The risk governor IS consulted before
 every fill, but it was never told about the bot's own stop-outs: the feed is
 broken (0h) and the fix is on disk but NOT loaded. Until the next flat-book
 restart the 3% daily ceiling is measuring an incomplete loss stream.**
-See section 0h. Section 0h is current; section 0g is the MiG record.
+
+**Stage A news is built, tested in isolation and committed (0i), but NOT
+loaded: the running process predates it, and nothing is loaded while a
+position is open. The FOMC coverage warning is on disk for the same reason.
+No gate changed, and `core/decision.py` does not import `news`.**
+See section 0i for news and the coverage warning; section 0h for the risk feed.
 
 > ## THE HEADLINE NUMBER IS NOW A LOSS. READ THIS BEFORE QUOTING ANYTHING.
 >
@@ -32,6 +37,175 @@ See section 0h. Section 0h is current; section 0g is the MiG record.
 >
 > Both figures are now on screen together, the honest one labelled as the one to
 > quote. **No profit figure from this ledger is a result of the strategy yet.**
+
+---
+
+## 0i. 2026-10-26 - Stage A news is read-only, and the FOMC list now warns
+
+The instruction was Stage A only: fetch, classify, log, expose, and answer
+MiG read-only. **No import from `core/decision.py`. No gate change. No
+restart while a position is open.** Both holds were kept.
+
+### 1. THE FOMC LIST WAS RUNNING OUT IN SILENCE
+
+`data/calendar.py` carries `FOMC_2026` as a literal list ending 2026-12-09.
+On this date that is **44 days away**. Nothing warned, and a calendar with
+no future FOMC dates is indistinguishable from one that knows there are no
+meetings.
+
+`fomc_coverage(when=None, warn_days=60)` now returns `state`:
+`ok` / `expiring` / `expired` / `unknown`, plus `next`, `last_known`,
+`days_to_expiry`, a human `warning`, and `blocks_trading=False`. It reads
+every `FOMC_*` literal in the module, so adding `FOMC_2027` needs no second
+edit.
+
+It is carried in three places:
+
+- `calendar.check()` - as `fomc` and `warning` **beside** the verdict. The
+  existing `pass`/`reason` are untouched.
+- `GET /api/health` - as `calendar`.
+- `GET /api/mig/status` and MiG's status reply - as `calendar`, printed as
+  `Calendar warning: ...`.
+
+Today it says:
+
+```
+FOMC coverage EXPIRES on 2026-12-09 (44 days). Add the next year's
+announced dates before then. This warning does not block trading.
+```
+
+### 2. THE NEWS PACKAGE (`news/`)
+
+Sources are FRED, BLS, BEA and the Federal Reserve, and nothing else.
+Reuters has no public RSS and needs a licence; X is pay-per-use and off;
+Kitco has no confirmed official feed; FXStreet is off until its terms are
+accepted. All of that is asserted by name in the test, so a later addition
+has to be deliberate.
+
+| File | What it is |
+|---|---|
+| `news/model.py` | `NewsEvent`, validation, ISO-8601 UTC times |
+| `news/classify.py` | versioned impact table keyed by EVENT NAME |
+| `news/store.py` | append-only JSONL under `logs/news/` |
+| `news/sources/base.py` | injected transport; the only socket in the package |
+| `news/sources/fred.py` | scheduled release dates (needs a key) |
+| `news/sources/rss.py` | BLS / BEA / Fed official feeds |
+| `news/pipeline.py` | fetch, dedupe, snapshot, background loop |
+| `news/gate.py` | `NEWS_RISK` verdict - **not wired in** |
+| `news/status.py` | read-only summary for MiG and the dashboard |
+| `tests/test_news_stage_a.py` | 79 assertions |
+| `tests/test_fomc_expiry.py` | 26 assertions |
+
+Rules that are enforced by tests, not by intent:
+
+- **Structured only.** Every record validates source, impact, currency and
+  timestamps. An invalid record is dropped and counted, never shown.
+- **Text is inert.** `news/gate.py` and `news/status.py` are parsed and
+  fail if the field name `headline` appears in them *at all*. A record whose
+  text shouts "BUY XAUUSD NOW" cannot change a verdict, because impact comes
+  from the event-name table, not from the words.
+- **Only confirmed scheduled events could ever block.** An RSS item is a
+  publication, marked `confirmed=False` and `impact="low"` by construction.
+  An alarming Fed headline cannot gate.
+- **Fail-safe.** Every source raising produces `NEWS_FEED_DOWN`,
+  `pass=True`, `blocked=False`, and the reason says trading continues. The
+  test drives exactly that.
+- **No decision import.** `core/decision.py` is parsed and must not mention
+  `news` or `NEWS_RISK`.
+- **Append-only.** `logs/news/events-YYYY-MM-DD.jsonl`; mode is `"a"`; the
+  test parses `store.py` for any truncate/delete path. The same event is
+  logged once; a repeat refresh writes nothing.
+- **Secrets from environment only.** `FRED_API_KEY` is read from the
+  environment; the test proves the key never reaches a recorded event or a
+  log line.
+
+FRED gives a DATE, not a time. Scheduled events carry
+`time_confidence="assumed"` - 12:30 UTC for US data, 19:00 UTC for an FOMC
+statement - rather than pretending the time is confirmed.
+
+### 3. WHAT IS EXPOSED
+
+- `GET /api/news/v2` - status, per-source health, next confirmed events,
+  the inert publications list, and the FOMC coverage warning. It triggers a
+  **non-blocking** background refresh and returns the current snapshot.
+- `GET /api/mig/status` - gains `news`, `headlines` and `calendar`.
+- `GET /api/health` - gains `calendar`.
+- MiG: **"what news is coming"** and **"why are you standing aside"**.
+  Both answer from the in-memory snapshot, open no file and change nothing.
+  MiG still cannot mute, dismiss, or trade on news.
+
+The existing `data/news.py` (Forex Factory mirror) is untouched and still
+serves only the legacy Ideas panel. It does not gate trading and it was
+already returning `feed_error='rate-limiting'` live.
+
+### 4. TESTS AND WHAT THEY PROVED
+
+```
+python tests/test_fomc_expiry.py       26 passed, 0 failed
+python tests/test_news_stage_a.py      79 passed, 0 failed
+python tests/test_mig.py              165 passed, 0 failed
+python tests/test_governor_feed.py     26 passed, 0 failed
+python tests/test_gold_session.py      27 passed, 0 failed
+python tests/test_pipeline.py          97 passed, 0 failed
+```
+
+Unrelated failures left alone, all predating this change and none touching
+the news or calendar paths: `test_dashboard` (history API returns 40 rows
+while the DB holds 577), `test_multitimeframe` (`D1` in `SCAN_TIMEFRAMES`
+has no weight), `test_ideas` (session-hours assertions run at 05:00 UTC
+when London/New York are closed), `test_history_and_exits` and
+`test_daily_loss_governor` (a three-instrument universe on an install with
+only XAUUSD), `test_signal_logging` (historic-row fixture).
+
+### 5. WHAT IS NOT DONE, ON PURPOSE
+
+- **Not loaded.** PID 1792 predates all of this. The background news loop
+  starts only when `serve()` next starts, and the coverage warning appears
+  only in the new code. Nothing was restarted with 1000028/1000029 open.
+- **No gate.** `NEWS_RISK` exists as a function and is not registered in
+  `decision.py`, `gate_policy.py`, `session.py` or `quality_checklist.py`.
+  The derived calendar still gates exactly as before.
+- **Stage B (shadow) and Stage C (wire the gate)** need separate approval.
+  Stage C also has to decide whether the derived calendar stays as an
+  offline fallback or is retired.
+
+### 6. WHAT YOU NEED TO PROVIDE
+
+Only one key, and only for the scheduled half:
+
+| Source | Key | Where to get it |
+|---|---|---|
+| FRED | `FRED_API_KEY` | https://fredaccount.stlouisfed.org/apikeys - free account, key created immediately |
+| BLS | none (official RSS) | - |
+| BEA | none (official RSS) | - |
+| Federal Reserve | none (official RSS) | - |
+
+Set it in the environment before starting the engine, never in git:
+
+```powershell
+$env:FRED_API_KEY = "your-key"
+```
+
+Without the key, FRED reports `unconfigured` (not `down`), the RSS sources
+still deliver, and trading is unaffected.
+
+### 6b. A REPOSITORY NOTE
+
+`.gitignore` ignores `data/` because it was written for the live paper
+snapshot, but `data/calendar.py` is hand-written code that lives there. The
+coverage fix is therefore force-added (`git add -f data/calendar.py`) so it
+is actually reviewable and revertable. This does not change the ignore rule
+for the data files themselves. The same trap still applies to any future
+edit under `data/`, and is worth fixing deliberately rather than by force
+each time.
+
+### 7. THE RESTART, WHEN THE BOOK IS FLAT
+
+The usual cycle: pause entries, do not close anything, wait for the book to
+close itself, verify `open=0`, stop the process, start
+`python -u run.py` with `ALGOCORTEX_EXPLORER=1`, verify
+`/api/news/v2` and `/api/mig/status`, then re-enable entries. Do not use
+CLOSE ALL and do not place a manual trade to get there.
 
 ---
 

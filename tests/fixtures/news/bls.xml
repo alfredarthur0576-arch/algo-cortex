@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>BLS Latest News</title>
+    <link>https://www.bls.gov/</link>
+    <description>Official BLS releases</description>
+    <item>
+      <title>Consumer Price Index - October 2026</title>
+      <link>https://www.bls.gov/news.release/cpi.nr0.htm</link>
+      <pubDate>Wed, 12 Nov 2026 13:30:00 GMT</pubDate>
+      <guid>https://www.bls.gov/news.release/cpi.nr0.htm</guid>
+    </item>
+    <item>
+      <title>Employment Situation - October 2026</title>
+      <link>https://www.bls.gov/news.release/empsit.nr0.htm</link>
+      <pubDate>Fri, 06 Nov 2026 13:30:00 GMT</pubDate>
+    </item>
+  </channel>
+</rss>

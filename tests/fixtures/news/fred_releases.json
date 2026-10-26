@@ -1,0 +1,37 @@
+{
+  "realtime_start": "2026-10-26",
+  "realtime_end": "2026-12-10",
+  "ordered_dates": [],
+  "release_dates": [
+    {
+      "release_id": 10,
+      "release_name": "Consumer Price Index",
+      "date": "2026-11-12"
+    },
+    {
+      "release_id": 50,
+      "release_name": "Employment Situation",
+      "date": "2026-11-06"
+    },
+    {
+      "release_id": 101,
+      "release_name": "FOMC Statement",
+      "date": "2026-12-09"
+    },
+    {
+      "release_id": 21,
+      "release_name": "Personal Income and Outlays",
+      "date": "2026-11-25"
+    },
+    {
+      "release_id": 999,
+      "release_name": "Chicago Fed National Activity Index",
+      "date": "2026-11-24"
+    },
+    {
+      "release_id": 10,
+      "release_name": "Consumer Price Index",
+      "date": "not-a-date"
+    }
+  ]
+}

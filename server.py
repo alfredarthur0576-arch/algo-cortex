@@ -124,6 +124,28 @@ CONTENT_TYPES = {
 # PAYLOAD BUILDERS
 # ============================================================
 
+def _calendar_payload():
+    """
+    The derived economic calendar's own coverage.
+
+    `state` is ok / expiring / expired / unknown and `warning` is the
+    sentence to show when it is not ok. `blocks_trading` is always
+    false: this is a coverage warning, not a gate.
+    """
+    try:
+        from data import calendar as economic_calendar
+
+        return economic_calendar.fomc_coverage()
+
+    except Exception as error:
+        return {
+            "state": "unknown",
+            "ok": False,
+            "warning": "Economic calendar coverage unreadable: %s" % error,
+            "blocks_trading": False,
+        }
+
+
 def _feeds_payload():
     """
     What each data provider is doing right now.
@@ -602,6 +624,41 @@ def _mig_snapshot(now=None):
 
     safety = guard.full_report()
 
+    # Calendar coverage is a warning, never a verdict. It is read here
+    # from the engine's module, not from a file, and `blocks_trading`
+    # is always false - the FOMC list running out must not stop the bot.
+    try:
+        from data import calendar as economic_calendar
+
+        calendar_status = economic_calendar.fomc_coverage()
+    except Exception as error:
+        calendar_status = {
+            "state": "unknown",
+            "ok": False,
+            "warning": "FOMC coverage could not be read: %s" % error,
+            "blocks_trading": False,
+        }
+
+    # News is read from the pipeline's in-memory snapshot. This function
+    # does not fetch and does not open a file, so MiG remains able to
+    # answer from the same state the dashboard shows.
+    try:
+        import news as news_layer
+
+        news_status = news_layer.status()
+        news_headlines = news_layer.headlines(limit=5)
+
+    except Exception as error:
+        news_status = {
+            "status": "NEWS_FEED_DOWN",
+            "warning": "News status could not be read: %s" % error,
+            "sources": {},
+            "next": [],
+            "would_block": None,
+            "blocks_trading": False,
+        }
+        news_headlines = []
+
     return {
         "engine_up": True,
         "now": now,
@@ -619,6 +676,9 @@ def _mig_snapshot(now=None):
         "equity": round(broker.equity(), 2),
         "floating": broker.floating_profit(),
         "can_reach_broker": bool(safety.get("can_reach_broker")),
+        "calendar": calendar_status,
+        "news": news_status,
+        "headlines": news_headlines,
         "mt5_enabled": bool(getattr(config, "MT5_ENABLED", False)),
         "allow_live_account": bool(
             getattr(config, "ALLOW_LIVE_ACCOUNT", False)),
@@ -1191,6 +1251,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(self._news())
                 return
 
+            if path == "/api/news/v2":
+                self._json(self._news_v2())
+                return
+
             if path == "/api/platforms":
                 self._json(self._platforms())
                 return
@@ -1573,6 +1637,7 @@ class Handler(BaseHTTPRequestHandler):
             "open_positions": len(broker.open_positions()),
             "feeds": _feeds_payload(),
             "data": _data_freshness_payload(),
+            "calendar": _calendar_payload(),
             "time": time.time(),
         }
 
@@ -2280,6 +2345,57 @@ class Handler(BaseHTTPRequestHandler):
                     "where the idea is proven wrong."
                 ),
             }
+
+    def _news_v2(self):
+            """
+            Stage A news: structured records from official sources only.
+
+            The refresh is non-blocking. `ensure_fresh` starts one
+            background fetch if the snapshot is stale and returns the
+            snapshot that exists now; polling this endpoint fills it in.
+            A feed outage is reported, never raised, and never changes
+            what the bot is allowed to do.
+            """
+            try:
+                import news as news_layer
+
+                news_layer.ensure_fresh()
+
+                payload = news_layer.status()
+
+                # This endpoint is for display, so it also carries the
+                # inert published text. MiG and the gate do not read it
+                # from the status summary.
+                payload["headlines"] = news_layer.headlines(limit=12)
+
+                try:
+                    from data import calendar as economic_calendar
+
+                    payload["calendar"] = economic_calendar.fomc_coverage()
+
+                except Exception:
+                    payload["calendar"] = None
+
+                payload["paper_only"] = True
+                payload["mt5_enabled"] = bool(
+                    getattr(config, "MT5_ENABLED", False))
+                payload["allow_live_account"] = bool(
+                    getattr(config, "ALLOW_LIVE_ACCOUNT", False))
+
+                return payload
+
+            except Exception as error:
+                return {
+                    "status": "NEWS_FEED_DOWN",
+                    "as_of": None,
+                    "sources": {},
+                    "next": [],
+                    "headlines": [],
+                    "would_block": None,
+                    "warning": "The news layer could not be read: %s" % error,
+                    "blocks_trading": False,
+                    "paper_only": True,
+                }
 
     def _news(self):
             """The economic calendar and whether it is gating anything."""
@@ -3011,6 +3127,16 @@ def serve(host=None, port=None):
         print()
         print("  The API will still respond, but no dashboard will load.")
         print()
+
+    # Stage A news: one daemon thread, fetch-and-log only. It cannot
+    # refuse, open or close anything. Owned by no gate.
+    try:
+        import news as news_layer
+
+        news_layer.start_background()
+        print("  News        background refresh ON (read-only, logs/news)")
+    except Exception as error:
+        print("  News        background refresh OFF (%s)" % error)
 
     server = ThreadedServer((host, port), Handler)
 

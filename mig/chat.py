@@ -49,6 +49,18 @@ REPORT_TRIGGERS = (
     "how is today",
 )
 
+NEWS_TRIGGERS = (
+    "what news is coming", "what news", "any news", "news coming",
+    "upcoming news", "economic calendar", "what is on the calendar",
+    "what's on the calendar", "whats on the calendar",
+)
+
+STANDING_ASIDE_TRIGGERS = (
+    "why are you standing aside", "why standing aside",
+    "why are you sitting out", "why are you on the sidelines",
+    "why are you waiting", "what are you waiting for",
+)
+
 HELP_TRIGGERS = (
     "help", "what can you do", "commands", "what are your commands",
 )
@@ -99,6 +111,7 @@ WAITING_FOR = {
     "INTO_TREND": "a setup that is not fading the trend",
     "SPREAD": "the spread to narrow",
     "NEWS": "the news window to pass",
+    "NEWS_RISK": "the scheduled release to pass",
     "COOLDOWN": "the cooldown to expire",
     "BASKET": "the basket state to clear",
 }
@@ -243,6 +256,132 @@ def _blocking_line(blocking, canonical):
             % (canonical, blocking["rule"], cls, reason, waiting))
 
 
+def _minutes_text(value):
+    if not isinstance(value, (int, float)):
+        return "an unknown time"
+    if abs(value) < 1:
+        return "now"
+    if value >= 60:
+        return "%.1f hours" % (value / 60.0)
+    return "%d minutes" % int(value)
+
+
+def _news_reply(status):
+    """
+    'What news is coming', answered from the structured snapshot only.
+
+    The scheduled list is confirmed calendar events. The publications list
+    is inert text from official feeds, shown as text and never as a
+    verdict, because an article cannot raise NEWS_RISK.
+    """
+    news = (status or {}).get("news") or {}
+
+    if not news:
+        return ("I don't have a news snapshot from the engine yet. I won't "
+                "invent one. Trading is unaffected by that.")
+
+    overall = news.get("status")
+    lines = []
+
+    if overall == "NEWS_FEED_DOWN":
+        warning = news.get("warning") or (
+            "No news source is delivering.")
+        lines.append(warning)
+        if "trading continues" not in warning.lower():
+            lines.append("Trading continues and nothing is refused because "
+                         "of this.")
+    elif overall == "NEWS_NOT_FETCHED":
+        lines.append("The news layer has not fetched yet in this process. "
+                     "Trading continues.")
+
+    sources = news.get("sources") or {}
+    if sources:
+        down = [name for name, value in sources.items()
+                if isinstance(value, dict) and value.get("state") != "ok"]
+        if down:
+            lines.append("Feed down or unconfigured: %s." % ", ".join(
+                sorted(down)))
+
+    upcoming = news.get("next") or []
+
+    if upcoming:
+        bits = []
+        for event in upcoming[:5]:
+            bits.append("%s (%s, %s) in %s" % (
+                event.get("name") or "a release",
+                event.get("impact") or "unknown impact",
+                event.get("source") or "unknown source",
+                _minutes_text(event.get("minutes_away")),
+            ))
+        lines.append("Next scheduled: " + "; ".join(bits) + ".")
+    else:
+        lines.append("No confirmed scheduled events are in the feed window "
+                     "right now.")
+
+    publications = (status or {}).get("headlines") or []
+
+    if publications:
+        bits = []
+        for row in publications[:4]:
+            text = row.get("headline") or ""
+            if not text:
+                continue
+            bits.append("%s (%s)" % (text, row.get("source") or "source"))
+        if bits:
+            lines.append("Recent official publications, as text only: "
+                         + "; ".join(bits) + ".")
+
+    verdict = news.get("would_block") or {}
+    if verdict.get("blocked"):
+        lines.append("If the news gate were wired in, it would stand aside "
+                     "right now.")
+    else:
+        lines.append("Nothing in the news layer would hold an entry back "
+                     "right now.")
+
+    lines.append("News can only hold me back; it can never open or force a "
+                 "trade.")
+
+    return " ".join(line for line in lines if line)
+
+
+def _standing_aside_reply(status):
+    """Why the bot is not taking an entry, from the same snapshot MiG reads."""
+    news = (status or {}).get("news") or {}
+    verdict = news.get("would_block") or {}
+
+    if verdict.get("blocked"):
+        event = verdict.get("event") or {}
+        when = (verdict.get("minutes_to") if verdict.get("minutes_to")
+                is not None else verdict.get("minutes_since"))
+        direction = "in" if verdict.get("minutes_to") is not None else "ago"
+        return (
+            "I am standing aside for a scheduled release: %s, %s impact, "
+            "from %s, %s %s. The news rule can only hold an entry back, "
+            "never push one in."
+            % (event.get("name") or "a release",
+               event.get("impact") or "unknown",
+               event.get("source") or "an official source",
+               _minutes_text(when), direction)
+        )
+
+    row = latest_verdict(status)
+    blocking = blocking_of(row)
+
+    if blocking:
+        return _blocking_line(blocking, row.get("canonical"))
+
+    if verdict.get("code") in ("NEWS_FEED_DOWN", "NEWS_NOT_FETCHED"):
+        return (
+            "I am not standing aside for news: I cannot see the feed right "
+            "now, and trading continues. %s"
+            % (news.get("warning") or "")
+        ).strip()
+
+    return ("I am not standing aside. No gate is refusing an entry right "
+            "now, and the news layer would not refuse one either.")
+
+
 def _status_reply(status):
     if not (status or {}).get("engine_up"):
         return ("I can't see the engine, so I won't guess at its state. "
@@ -275,6 +414,19 @@ def _status_reply(status):
         % ("ON" if status.get("entries_enabled") else "OFF"),
         _open_trades(status),
     ]
+
+    # Coverage warning, not a gate. The FOMC list is a literal and runs
+    # out; the reader of a status line has to be told before it does.
+    calendar_status = (status or {}).get("calendar") or {}
+
+    if isinstance(calendar_status, dict) and calendar_status.get("warning"):
+        lines.append("Calendar warning: %s" % calendar_status["warning"])
+
+    news_status = (status or {}).get("news") or {}
+
+    if isinstance(news_status, dict) and news_status.get("status") == "NEWS_FEED_DOWN":
+        lines.append("News feed is DOWN; trading continues and nothing is "
+                     "refused because of it.")
 
     return " ".join(line for line in lines if line), blocking
 
@@ -490,6 +642,28 @@ def respond(text, status, pending=None, now=None):
             "blocking_rule": (blocking or {}).get("rule"),
         }
 
+    if any(trigger in command for trigger in NEWS_TRIGGERS):
+        return {
+            "say": _news_reply(status),
+            "intent": "news",
+            "refused": False,
+            "action": None,
+            "requires_confirmation": False,
+            "token": None,
+            "execute": None,
+        }
+
+    if any(trigger in command for trigger in STANDING_ASIDE_TRIGGERS):
+        return {
+            "say": _standing_aside_reply(status),
+            "intent": "standing_aside",
+            "refused": False,
+            "action": None,
+            "requires_confirmation": False,
+            "token": None,
+            "execute": None,
+        }
+
     if any(trigger in command for trigger in REPORT_TRIGGERS):
         return {
             "say": _report_reply(status),
@@ -500,9 +674,9 @@ def respond(text, status, pending=None, now=None):
     if any(trigger in command for trigger in HELP_TRIGGERS):
         return {
             "say": (
-                "I can answer 'status' and 'report'. I can pause entries or "
-                "resume entries, and each needs a confirmation. That is "
-                "everything, on purpose."
+                "I can answer 'status', 'report' and 'what news is coming'. "
+                "I can pause entries or resume entries, and each needs a "
+                "confirmation. That is everything, on purpose."
             ),
             "intent": "help", "refused": False, "action": None,
             "requires_confirmation": False, "token": None, "execute": None,
