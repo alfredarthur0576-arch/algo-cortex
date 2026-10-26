@@ -836,10 +836,28 @@ def close_position(ticket, respect_stop=True, reason=None, closed_by=None):
     }
 
 
-def close_all(respect_stop=True):
+def close_all(respect_stop=True, closed_by=None):
+    """
+    Flatten the book, and say who decided to.
+
+    `closed_by` was missing here, so every basket flattening inherited
+    PaperBroker.close_all's default of OPERATOR and the ledger said a
+    person did it. On 2026-10-26 at 00:18 the scanner's basket profit
+    rule closed four positions and all four were recorded
+    `closed_by=operator`. Nobody touched them. The explorer report reads
+    that field to tell a strategy result from an interruption, so the
+    distinction is not cosmetic.
+
+    A caller that does not say who keeps the old default, OPERATOR,
+    because the dashboard's CLOSE ALL is a person. The scanner passes
+    BOT, because the basket rule is the bot's own decision.
+    """
+    from paper.broker import OPERATOR
+
     broker = get_broker()
     records = broker.close_all(
         reason="CLOSE ALL", respect_stop=respect_stop,
+        closed_by=closed_by or OPERATOR,
     )
 
     for record in records:
@@ -1022,21 +1040,33 @@ def enforce_exits():
         return []
 
     before = {p.ticket for p in open_now}
+    already_closed = len(broker.closed)
 
-    # This is the call that was missing. update() checks the stop and
-    # the target on every open position and closes whatever the market
-    # has reached, filling a stop at the stop rather than at the market.
+    # This is the call that was missing. update() checks the stop and the
+    # target on every open position and closes whatever the market has
+    # reached, filling a stop at the stop rather than at the market.
     broker.update_all(prices)
 
     closed = []
 
-    for ticket in before:
-        position = broker.positions.get(ticket)
+    # `broker.positions` is keyed by position_uid, not by ticket.
+    #
+    # This loop used `broker.positions.get(ticket)`, so it always found
+    # None and `closed` was ALWAYS empty. Everything guarded by
+    # `if closed:` therefore never ran - the outcome write and, later,
+    # the governor notification - and enforce_exits() returned [] to the
+    # scanner no matter how many positions it had just stopped out.
+    #
+    # The records that were just appended to broker.closed are the
+    # authoritative list of what this call closed, so they are read
+    # directly instead of being reconstructed from the position map.
+    for record in broker.closed[already_closed:]:
+        if record.get("ticket") not in before:
+            continue
 
-        if position is not None and position.closed:
-            record = dict(position.to_dict())
-            record["origin"] = getattr(position, "origin", "bot")
-            closed.append(record)
+        record = dict(record)
+        record["origin"] = record.get("origin") or "bot"
+        closed.append(record)
 
     if closed:
         for record in closed:
@@ -1072,6 +1102,34 @@ def enforce_exits():
                 # A ledger failure must not stop the other positions
                 # being protected. The close already happened.
                 pass
+
+            # The governor must hear about this close.
+            #
+            # broker.update_all() closes at the stop and returns the
+            # record, but only signals.close_position() and close_all()
+            # reach _record_outcome(), and _record_outcome() is what
+            # calls governor.record_trade_closed(). So every bot
+            # stop-out - the one loss the daily ceiling exists to stop -
+            # was invisible to the ceiling.
+            #
+            # Live on 2026-10-26: four stop-outs lost 242.25 while the
+            # governor's realised total for the day stayed at +68.23,
+            # the sum of the four basket closes it could see. The
+            # daily-loss gate then reported "385.35 of 317.12 of room",
+            # which is not a number that can mean anything.
+            #
+            # Reported, not raised: the positions are already closed,
+            # and a counting failure must not stop the next stop being
+            # honoured. Silent is not an option - a ceiling fed nothing
+            # reads as healthy.
+            try:
+                get_governor().record_trade_closed(
+                    record.get("profit") or 0.0)
+            except Exception as error:
+                print(
+                    "risk governor did not record the close of ticket "
+                    "%s: %s" % (record.get("ticket"), error)
+                )
 
     return closed
 

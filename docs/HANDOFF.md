@@ -2,11 +2,12 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-25 23:54 UTC: the engine was restarted twice on flat
-books with `ALGOCORTEX_EXPLORER=1` (23:42 and 23:53). MiG is loaded, green and
-fully exercised, entries are ON, and the bot holds 1000014/1000015 under the
-EXPLORER profile. The regime-rendering defect found live is fixed and loaded.**
-See section 0g. Section 0g is current; everything below it is earlier handoff.
+**Current state 2026-10-26 04:55 UTC: entries are ON and the engine is trading
+(1000028/1000029 open, both `EXPLORER`). The risk governor IS consulted before
+every fill, but it was never told about the bot's own stop-outs: the feed is
+broken (0h) and the fix is on disk but NOT loaded. Until the next flat-book
+restart the 3% daily ceiling is measuring an incomplete loss stream.**
+See section 0h. Section 0h is current; section 0g is the MiG record.
 
 > ## THE HEADLINE NUMBER IS NOW A LOSS. READ THIS BEFORE QUOTING ANYTHING.
 >
@@ -34,7 +35,140 @@ See section 0g. Section 0g is current; everything below it is earlier handoff.
 
 ---
 
-## 0e. 2026-10-24 — the ledger was cleared on purpose, at 10,727.75
+## 0h. 2026-10-26 - the risk governor is asked, but it was not being told
+
+### THE QUESTION
+
+"Does it use the risk management engine?"
+
+**For entries, yes.** `paper/broker.py:1412` builds the trading broker as
+`PaperBroker(governed=True)`. `open_position()` calls `_risk_gate()` as the
+last step before a position exists (`paper/broker.py:699`), and a governor it
+cannot reach is a refusal, not permission (`paper/broker.py:703-715`). The
+gates are the daily-loss ceiling (3.0%), consecutive losses (4), open
+positions (6; 8 under explorer) and trades today (20). MiG cannot bypass any
+of this: it can only flip the autopilot switch, and every fill after that
+still passes the gate.
+
+**For the daily ceiling, no — not as it was running.** The governor measures
+closed trades, and the bot's own stop-outs never reached it.
+
+### THE DEFECT
+
+There were two, one behind the other.
+
+**1. `enforce_exits` returned an empty list, always.**
+
+```python
+for ticket in before:
+    position = broker.positions.get(ticket)      # keyed by position_uid
+```
+
+`broker.positions` is keyed by `position_uid`, not by ticket
+(`paper/broker.py:1062`), so `.get(ticket)` always found `None`. `closed`
+stayed empty, `if closed:` never ran, and the scanner's
+`stopped = enforce_exits()` was always false. Nothing downstream of that
+block — the outcome write, and later any risk notification — could run.
+
+**2. Nothing told the governor about a stop.**
+
+Only `signals.close_position()` and `close_all()` reach `_record_outcome()`,
+and `_record_outcome()` is the only caller of
+`governor.record_trade_closed()`. `enforce_exits()` closed through
+`broker.update_all()` and never called either. So stop-outs and target hits
+were invisible to the daily ceiling and to the consecutive-loss halt.
+
+### THE PROOF, FROM THE LIVE LEDGER
+
+Day 2026-10-26 held eight closes:
+
+```
+00:01  #1000020  STOP/bot       -39.68
+00:01  #1000021  STOP/bot       -36.86
+00:18  #1000022  CLOSE ALL      +22.20   basket profit rule
+00:18  #1000023  CLOSE ALL      +23.70   basket profit rule
+00:18  #1000024  CLOSE ALL       +8.70   basket profit rule
+00:18  #1000025  CLOSE ALL      +13.63   basket profit rule
+01:00  #1000026  STOP/bot       -83.52
+01:00  #1000027  STOP/bot       -82.19
+```
+
+`GET /api/governor` said `realised_pnl = +68.23`, which is exactly the four
+basket closes. The four stop-outs, **-242.25**, were absent. The gate then
+reported:
+
+```
+Daily loss budget remaining: 385.35 of 317.12.
+```
+
+More room than the budget — arithmetic that cannot mean anything. Against the
+governor's own opening balance of 10,668.00 the real day was **-97.48**, and
+the realised balance was 10,570.52. A losing day driven by stops could have
+passed 3% without the ceiling moving.
+
+### THE THIRD THING: WHO CLOSED THE BASKET
+
+All four 00:18 closes said `closed_by=operator`. Nobody clicked: the scanner's
+basket rule called `signal_engine.close_all()`, which had no `closed_by`, so
+`PaperBroker.close_all`'s default `OPERATOR` was written. The explorer report
+separates strategy results from interruptions by reading that field, so the
+bot's own profit-taking was being recorded as a human act.
+
+### THE FIX (ON DISK, NOT LOADED)
+
+- `core/signals.py::enforce_exits` reads the records this call appended to
+  `broker.closed` instead of looking tickets up in the uid-keyed map, and
+  calls `governor.record_trade_closed()` for each one. A governor that raises
+  is printed to the engine log and does not stop the remaining stops from
+  being honoured — silent is not an option, because a ceiling fed nothing
+  reads as healthy.
+- `core/signals.py::close_all` takes `closed_by`; the default stays
+  `OPERATOR`, so the dashboard CLOSE ALL is unchanged.
+- `scanner.py` passes `closed_by=BOT` on its basket call.
+- `tests/test_governor_feed.py` — 26 assertions: stop and target reach the
+  governor once, with the record's own profit; a raising governor is reported
+  and both positions still close; the basket says BOT and the dashboard says
+  OPERATOR; the scanner's call carries `closed_by=BOT` (parsed with AST, not
+  grepped); the governor's total equals the ledger's. **15 of them failed on
+  the old code.** The corrected defects were found by writing the test, not by
+  reading the file twice.
+
+Existing suites re-run: `test_close_attribution` 48/48, `test_paper` 92/92,
+`test_daily_loss_governor_integration` 19/19. Two unrelated assertions fail in
+`test_history_and_exits` and `test_daily_loss_governor` because they expect
+`config.trading_universe() == ["XAUUSD", "EURUSD", "USDJPY"]` and this
+installation has only XAUUSD enabled; `test_signal_logging` fails on a
+historic-row fixture in the temp database. None of them touches the changed
+code.
+
+### WHAT IS STILL WRONG
+
+- **The fix is not loaded.** The engine running now still has both defects.
+  Every stop-out until the next restart is invisible to the ceiling. Loading
+  it needs the usual flat-book cycle: pause entries, close nothing, wait for
+  the book to close itself (or an authorised operator close), verify `open=0`,
+  stop the process, start `python -u run.py` with `ALGOCORTEX_EXPLORER=1`,
+  verify, re-enable entries.
+- **Today's governor figure was not rewritten.** It still records +68.23 for a
+  day that was -97.48. The operator chose "fix the feed" over "reconcile the
+  stored state", so `logs/governor.json` is untouched. The 3% ceiling for the
+  rest of this day is therefore optimistic by 165.71 (roughly 1.55% of the
+  opening balance). A restart does not correct it; the stored realised total
+  persists across restarts for the same day.
+- **MiG still does not report the governor.** `/api/mig/status` has no
+  `governor` field, and a `RISK_GOVERNOR` refusal lands in the decision row's
+  `reason` with `blocking_rule` null, so MiG can say "not blocked by any gate"
+  while the risk engine is the thing refusing.
+- **`open_at_entry` counts cumulative opens, not concurrent ones.**
+  `broker.positions` keeps closed positions (keyed by uid), and
+  `paper/broker.py:1054` uses `len(self.positions)`. Observed: two positions
+  stopped out, `len(positions) == 2`, and the next entry recorded
+  `open_at_entry=2`. That field is explorer attribution, not a risk limit, but
+  it overstates concentration. Not fixed here.
+
+---
+
+## 0e. 2026-10-24 - the ledger was cleared on purpose, at 10,727.75
 
 The operator asked for the realised figure to be cleared and the account to
 open at **10,727.75**. Done, with the whole old ledger archived first.

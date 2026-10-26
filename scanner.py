@@ -35,7 +35,7 @@ from core import ranking
 from paper import journal
 from risk.basket import get_manager as get_basket_manager
 from paper.autopilot import get_autopilot
-from paper.broker import get_broker
+from paper.broker import BOT, get_broker
 from providers import resolver
 from storage.db import get_db
 
@@ -1230,7 +1230,7 @@ class Scanner:
                 self._basket = verdict
 
                 if verdict["action"] == "CLOSE_ALL":
-                    records = signal_engine.close_all()
+                    records = signal_engine.close_all(closed_by=BOT)
 
                     basket.record_close(broker, records, "PROFIT TARGET")
 
