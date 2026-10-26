@@ -2,21 +2,21 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-26 06:20 UTC: the book is FLAT (open=0,
+**Current state 2026-10-26 06:26 UTC: the book is FLAT (open=0,
 balance/equity 10,609.59) and the engine was RESTARTED at 06:19:56 UTC on
 commit `bd07730` (launcher PID 12788, worker 1492), launched with
 `ALGOCORTEX_EXPLORER=1`. The mandatory SL/TP, `BASKET_PROFIT` and
-bar-cooldown fixes in 0m are now LOADED and verified. Entries read
-`enabled=false` / `state=OFF` because a restart always boots them off; they
-were NOT re-enabled, because the governor is still HALTED on four
-consecutive losses and the brief allows enabling only when the halt clears.
-The halt has NOT been cleared and clears automatically at
-**2026-10-27T00:00:00Z**. `RUN_AUTOPROFIT_2026-10-26` is registered in 0m and
-is NOT live yet; MANUAL_CLOSE in it: **0**. At rollover: verify
-`allowed=true`, then `POST /api/control/paper-trading {"enabled": true}` as
-the first sampling step. `RUN_HANDS_OFF_2026-10-26` (0l) remains the
-comparison baseline and is also still not live. See 0m for the proofs and
-the new run register; 0l for the hands-off register; 0k for the
+bar-cooldown fixes in 0m are now LOADED and verified. Entries were
+**pre-armed at 06:25:52Z** (`enabled=true`, `state=WAITING`) at the
+operator's request. The governor is still HALTED on four consecutive
+losses, so every entry is still refused: 0 opened, 0 open, journal
+unchanged at 238 lines. The halt has NOT been cleared and clears
+automatically at **2026-10-27T00:00:00Z**. `RUN_AUTOPROFIT_2026-10-26` is
+registered in 0m and is set to sample automatically from the rollover; the
+planned window is **00:00Z-04:00Z on 2026-10-27** (3-4 hours), MANUAL_CLOSE
+in it: **0**. `RUN_HANDS_OFF_2026-10-26` (0l) remains the comparison
+baseline and is also still not live. See 0m for the proofs and the new run
+register; 0l for the hands-off register; 0k for the
 opening-balance seed, the CLOSE ALL audit trail, the manual-vs-strategy
 split, journal isolation, the concurrent `open_at_entry` fix and the SQLite
 report; 0j for the earlier restart verification, the CLOSE ALL forensics,
@@ -77,17 +77,21 @@ Read at 2026-10-26T06:15Z from `/api/governor`, `/api/control/paper-trading/stat
 `resume()` was **not** called and `logs/governor.json` was **not** edited.
 The halt clears when the governor's local date rolls to 2026-10-27.
 
-### 2. ENTRIES - BOOTED OFF BY THE RESTART, NOT RE-ENABLED
+### 2. ENTRIES - PRE-ARMED AT 06:25:52Z, STILL REFUSED BY THE HALT
 
 Before the restart entries were observed as `enabled=true`, `state=WAITING`;
 they were not toggled by me. A restart always boots the autopilot OFF, so
-after the 06:19:56Z restart they read `enabled=false`, `state=OFF`. They
-were **not** re-enabled, because the brief permits enabling only when the
-halt allows trading and it still does not. The governor is the reason
-nothing trades: every pass reports `1 signal(s) found, all blocked by the
-risk and spread filters`, and the named reason is the four-loss halt.
+after the 06:19:56Z restart they read `enabled=false`, `state=OFF`. At the
+operator's request they were then **pre-armed at 2026-10-26T06:25:52Z**
+(`POST /api/control/paper-trading {"enabled": true}` -> `ok=true`,
+`enabled=true`, `state=WAITING`). Pre-arming does not clear the halt and
+does not open anything: the governor still refuses every fill, and after the
+enable the engine reported `opened=0`, `open=0`, journal unchanged at 238.
+The halt clears automatically at **2026-10-27T00:00:00Z**; because the switch
+is already ON, sampling starts with the first EXPLORER entry after that
+moment, with no further operator action.
 
-Safety confirmed from the engine API at 06:20Z:
+Safety confirmed from the engine API at 06:26Z:
 
 | Check | Observed |
 |---|---|
@@ -98,13 +102,12 @@ Safety confirmed from the engine API at 06:20Z:
 | Open positions | 0 |
 | `MAX_DAILY_LOSS_PERCENT` | **3.0** |
 | Explorer caps | `MAX_OPEN_POSITIONS=8`, `SAME_DIRECTION_MAX_OPEN=4`, `OPEN_RISK_CAP=2.0%`, risk/trade 0.5%, min R:R 1.5 |
-| MiG | `engine_up=true`, `scanner_running=true`, `entries_enabled=false`, `state=OFF`; no ERROR/red state |
+| MiG | `engine_up=true`, `scanner_running=true`, `entries_enabled=true`, `state=WAITING`; no ERROR/red state |
 
-Because the halt does not allow trading, there is no enable moment to
-record yet. At 2026-10-27T00:00:00Z, once `/api/governor` reads
-`allowed=true`, `POST /api/control/paper-trading {"enabled": true}` and
-record that UTC moment. The first EXPLORER entry after that is the run's
-`sampling_started_at`.
+The first EXPLORER entry after 00:00Z is the run's
+`sampling_started_at`. The planned observation window is
+**2026-10-27T00:00:00Z to 04:00:00Z** (3-4 hours); no operator action is
+required at the rollover, only verification that `allowed=true`.
 
 ### 3. MANDATORY STOP AND TARGET - PROVEN
 
@@ -200,6 +203,8 @@ each of those after a cleared cooldown and confirms they still refuse.
 | Next ticket | 1000036 |
 | Journal lines at declaration | 238 |
 | Engine restart (rules loaded) | 2026-10-26T06:19:56Z, commit `bd07730`, PID 12788/1492 |
+| Entries pre-armed | **2026-10-26T06:25:52Z** (`enabled=true`, `state=WAITING`, 0 opened) |
+| Planned sampling window | **2026-10-27T00:00:00Z - 04:00:00Z** (3-4 h) |
 | Ledger P/L for 2026-10-26 before the run | -134.95 |
 | Pre-run close causes (by_close_cause) | 28 manual / 6 strategy / 0 other |
 
@@ -260,17 +265,17 @@ Verified after the restart:
 |---|---|
 | `/api/health` | online, scanner running (12 scans), open=0, `can_reach_broker=false`, `mt5_enabled=false`, `allow_live_account=false` |
 | `/api/governor` | `allowed=false`, `halted=true`, streak=4, trades=14, starting 10,668.00, realised +107.30 - halt intact |
-| `/api/control/paper-trading/status` | `enabled=false`, `state=OFF`, `last_error=''` |
-| `/api/mig/status` | `engine_up=true`, `scanner_running=true`, `entries_enabled=false`, `state=OFF`, open=0, `can_reach_broker=false` |
+| `/api/control/paper-trading/status` | at restart `enabled=false`, `state=OFF`; **pre-armed at 06:25:52Z** -> `enabled=true`, `state=WAITING`, `last_error=''` |
+| `/api/mig/status` | `engine_up=true`, `scanner_running=true`, `entries_enabled=true` (after pre-arm), open=0, `can_reach_broker=false` |
 | `/api/paper/activity` | open=0, closed=34, balance 10,609.59, `manual_closed=0` |
 | `/api/performance.paper.by_close_cause` | 28 manual / 6 strategy / 0 other; `other` label now `"other exits (order path, unknown)"` - the NEW code, proving the restart loaded it |
 | `data/explorer_state.json` | `__intent__=active`, `__applied_by__=environment`, applied 06:19:56Z, caps 8 / 4 / 2.0% |
 | Journal | unchanged at 238 lines |
-| Start-up log | `logs/engine_20261026_061956.out.log` (4,922 bytes), `.err.log` empty |
+| Start-up log | `logs/engine_20261026_061956.out.log` (4,922 bytes); `.err.log` has only client `ConnectionResetError` tracebacks, no application error |
 
 The governor still blocks entries until 2026-10-27T00:00:00Z, so the first
-sampled trade will run on the proven rules. Entries are OFF after the
-restart and must be enabled at rollover (section 2).
+sampled trade will run on the proven rules. The entries switch is now ON and
+requires no further action at rollover; the halt alone is what expires.
 
 ### 12. TEST RESULTS
 
