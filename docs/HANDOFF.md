@@ -2,18 +2,20 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-26 05:51 UTC: entries are OFF, the book is FLAT
+**Current state 2026-10-26 05:57 UTC: entries are OFF, the book is FLAT
 (open=0, balance/equity 10,609.59), and the engine is PID 10060/17268,
 started 05:51:49 UTC with `ALGOCORTEX_EXPLORER=1`. The risk feed fix (0h),
 Stage A news (0i), and the six follow-up fixes in 0k are LOADED and verified.
 The governor is HALTED on four consecutive losses and the halt has NOT been
-cleared; no entries are enabled.**
-See section 0k for the opening-balance seed, the CLOSE ALL audit trail, the
-manual-vs-strategy split, journal isolation, the concurrent `open_at_entry`
-fix and the SQLite report; 0j for the earlier restart verification, the
-CLOSE ALL forensics, the halt arithmetic, the corrected daily P/L and the
-explorer report; 0i for news and the FOMC coverage warning; 0h for the risk
-feed.
+cleared; no entries are enabled. `RUN_HANDS_OFF_2026-10-26` is registered but
+NOT live: the governor does not allow trading, so it cannot sample yet.
+MANUAL_CLOSE in the run: **0**. See section 0l for the run register and the
+exact unblock condition; 0k for the opening-balance seed, the CLOSE ALL audit
+trail, the manual-vs-strategy split, journal isolation, the concurrent
+`open_at_entry` fix and the SQLite report; 0j for the earlier restart
+verification, the CLOSE ALL forensics, the halt arithmetic, the corrected
+daily P/L and the explorer report; 0i for news and the FOMC coverage warning;
+0h for the risk feed.
 
 > ## THE HEADLINE NUMBER IS NOW A LOSS. READ THIS BEFORE QUOTING ANYTHING.
 >
@@ -38,6 +40,135 @@ feed.
 >
 > Both figures are now on screen together, the honest one labelled as the one to
 > quote. **No profit figure from this ledger is a result of the strategy yet.**
+
+---
+
+## 0l. 2026-10-26 05:57 UTC - RUN_HANDS_OFF_2026-10-26 registered, BLOCKED by the governor halt
+
+> ## RUN STATUS: **NOT LIVE - 0 TRADES SAMPLED**
+> ### MANUAL_CLOSE IN THIS RUN: **0**
+> The governor is still HALTED, so entries remain OFF. No observation trade
+> has occurred. The run is registered and waiting; it starts sampling at the
+> first position opened after entries are re-enabled.
+
+### 1. GOVERNOR HALT CONFIRMED - NOT CLEARED
+
+Checked at 2026-10-26T05:57:02Z from `/api/governor` and `logs/governor.json`:
+
+| Field | Value |
+|---|---|
+| `allowed` | `False` |
+| `halted` | `True` |
+| `consecutive_losses` | `4` |
+| `trades_taken` | `14` |
+| `day` | `2026-10-26` |
+| `starting_balance` | `10668.0` |
+| `realised_pnl` | `107.30` |
+| `halt_reason` | "4 consecutive losses. Halting until you review the setup. This is a stop-loss for the bot itself." |
+
+The halt has **not** cleared at a rollover. `_roll_day_if_needed()` only
+clears a halt when the local date changes, and the state's day is already
+today. The machine runs on GMT (UTC+0), so the next automatic clear is
+**2026-10-27T00:00:00Z**, roughly 18 hours from this note. `resume()` was not
+called and `logs/governor.json` was not edited.
+
+### 2. ENTRIES NOT RE-ENABLED - THE PRECONDITION IS FALSE
+
+Step 2 was conditional on the governor allowing trading. It does not.
+`POST /api/control/paper-trading` was **not** called. Current switch:
+
+```
+GET /api/control/paper-trading/status
+  enabled=False   state=OFF   last_error=''
+  detail="1 signal(s) found, all blocked by the risk and spread filters."
+```
+
+So there is no "exact moment" to report yet: entries were not re-enabled,
+because the governor would refuse every entry anyway. When the halt clears
+at 2026-10-27T00:00Z, the switch command is:
+
+```
+POST /api/control/paper-trading   {"enabled": true}
+```
+
+The engine was started with `ALGOCORTEX_EXPLORER=1`, so the EXPLORER profile
+is the one that will trade. The exact enable moment must be recorded in this
+section (or a successor) when it happens.
+
+### 3. RUN REGISTER
+
+| Field | Value |
+|---|---|
+| Label | `RUN_HANDS_OFF_2026-10-26` |
+| Declared | 2026-10-26T05:57:02Z (epoch 1792994222) |
+| Sampling started | **null - blocked by the governor halt** |
+| Mode | EXPLORER, hands-off; no operator closes |
+| Policy | trades must close only at their own stop or target |
+| Baseline balance / equity | 10,609.59 / 10,609.59 |
+| Baseline open / closed | 0 / 34 (all 34 are PRE-RUN and excluded) |
+| Next ticket | 1000036 |
+| Journal lines at declaration | 238 |
+| Ledger P/L for 2026-10-26 before the run | -134.95 |
+
+### 4. PER-TRADE REPORT - NONE YET
+
+No position has opened since the run was declared, so the table is empty.
+The report format below is fixed now so there is no later discretion about
+which fields count:
+
+| ticket | opened | session | dir | entry | stop | target | close reason | close kind | net R | costs | would_have_blocked_by |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+
+- **net R** is `metrics.records()`' recomputed `r_multiple` (money / initial
+  risk), not the broker's rounded 1dp field.
+- **costs** is `exit_cost` from the closed record (spread + slippage already
+  charged on the exit).
+- **would_have_blocked_by** is the list of gate names in the record's
+  `would_have_blocked`, or `none` for a standard-profile trade.
+- **close kind** is `STRATEGY_EXIT` only for STOP/TARGET fills by the bot.
+  Anything else is counted separately below and does not enter the strategy
+  statistics.
+
+Nothing in the 34 pre-run trades is reported as part of this run. They are
+the contaminated sample the run exists to replace: 28 of them were closed by
+an operator, which is why the split in 0k reads 28 manual vs 6 strategy.
+
+### 5. OPERATOR-CLOSE ALERT
+
+**STATUS: CLEAR - 0 operator closes since the run was declared.**
+
+Detection rule for every future status check:
+
+```
+record.closed_at > 1792994222
+AND (record.close_kind == "MANUAL_CLOSE" OR record.closed_by == "operator")
+```
+
+If any record matches, the status must read:
+
+```
+RUN_HANDS_OFF_2026-10-26: CONTAMINATED - N operator close(s), tickets ...
+```
+
+and the run must be restarted with a new date label. The current check
+returns 0; there are no open positions, so no close of any kind can happen
+while entries remain OFF.
+
+### 6. UNBLOCK CONDITION
+
+The run only becomes live when all of these are true:
+
+1. The governor's day rolls to 2026-10-27 and `halted` becomes `False`
+   (automatic, 2026-10-27T00:00Z), or the operator explicitly resumes it.
+2. The governor's first gate check seeds the new day's opening balance from
+   the account (the 0k fix), before any loss.
+3. `POST /api/control/paper-trading {"enabled": true}` is accepted and
+   `/api/control/paper-trading/status` reads `enabled=true`.
+4. The first EXPLORER entry after that moment opens - this is the run's
+   `sampling_started_at`.
+
+Until then, the observation sample is zero and no per-trade statistics may
+be quoted for this run.
 
 ---
 
