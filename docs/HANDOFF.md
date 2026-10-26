@@ -2,17 +2,14 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-26 05:20 UTC: entries are ON and the engine is trading
-(1000028/1000029 open, both `EXPLORER`). The risk governor IS consulted before
-every fill, but it was never told about the bot's own stop-outs: the feed is
-broken (0h) and the fix is on disk but NOT loaded. Until the next flat-book
-restart the 3% daily ceiling is measuring an incomplete loss stream.**
-
-**Stage A news is built, tested in isolation and committed (0i), but NOT
-loaded: the running process predates it, and nothing is loaded while a
-position is open. The FOMC coverage warning is on disk for the same reason.
-No gate changed, and `core/decision.py` does not import `news`.**
-See section 0i for news and the coverage warning; section 0h for the risk feed.
+**Current state 2026-10-26 05:27 UTC: entries are OFF, the book is FLAT
+(open=0, balance/equity 10,609.59), and the engine is PID 12400, started
+05:21:28 UTC with `ALGOCORTEX_EXPLORER=1`. The risk feed fix (0h) and Stage A
+news (0i) are now LOADED and verified. The governor is HALTED on four
+consecutive losses and the halt has NOT been cleared.**
+See section 0j for the restart verification, the CLOSE ALL forensics, the
+halt arithmetic, the corrected daily P/L and the explorer report; 0i for
+news and the FOMC coverage warning; 0h for the risk feed.
 
 > ## THE HEADLINE NUMBER IS NOW A LOSS. READ THIS BEFORE QUOTING ANYTHING.
 >
@@ -37,6 +34,234 @@ See section 0i for news and the coverage warning; section 0h for the risk feed.
 >
 > Both figures are now on screen together, the honest one labelled as the one to
 > quote. **No profit figure from this ledger is a result of the strategy yet.**
+
+---
+
+## 0j. 2026-10-26 05:21 UTC - flat-book restart, the CLOSE ALL forensics, and the 4-loss halt
+
+### 1. RESTART AND VERIFICATION
+
+Paused entries first, confirmed `open=0` from `/api/positions`, stopped PID
+1792, and started PID 12400 with `ALGOCORTEX_EXPLORER=1`. Nothing was
+closed and no manual trade was placed.
+
+| Check | Result |
+|---|---|
+| `/api/positions` | open=0, balance 10,609.59, equity 10,609.59, floating 0 |
+| `/api/health` | online, scanner running, `can_reach_broker=False`, `mt5_enabled=False`, `allow_live_account=False` |
+| `/api/mig/heartbeat` | amber, `entries=False`, `open=0`, caption "MiG - paused, entries off, last scan 0s ago" |
+| `/api/mig/status` | `news=OK`; sources `fred,bls,bea,fed`; `would_block.code=NEWS_CLEAR`; calendar `expiring`, `blocks_trading=False` |
+| `/api/news/v2` | status OK, 3 of 4 sources healthy (`fred=unconfigured/0`, `bls=ok/1`, `bea=ok/48`, `fed=ok/20`), `next=0`, `headlines=0` |
+| FOMC warning | `FOMC coverage EXPIRES on 2026-12-09 (44 days)` |
+| `/api/governor` | `allowed=False`, `halted=True`, `streak=4`; halt reason unchanged |
+| `/api/control/paper-trading/status` | `enabled=False`, `state=OFF`, `last_error=''` (the 05:20 SQLite error is not present after restart) |
+
+The feed fix is loaded, but no stop-out has occurred since the restart, so
+the live counter has not yet been exercised. The 26 assertions in
+`tests/test_governor_feed.py` already prove the path.
+
+### 2. WHAT CLOSED THE FOUR SMALL LOSSES
+
+**It was not the bot's basket take-profit. It was `POST
+/api/control/close-all`, the dashboard "Close all" button, i.e. a person or
+an external caller flattening the book.** It has no profit threshold: it
+closes every position at market (`respect_stop=true`).
+
+| Time UTC | Tickets | Net | Net R | Ledger reason | Ledger `closed_by` |
+|---|---|---|---:|---|---|
+| 04:56:49 | 1000032 / 1000033 | -0.87 / -1.69 | -0.01 / -0.02 | `CLOSE ALL` | `operator` |
+| 04:59:46 | 1000034 / 1000035 | -0.78 / -1.38 | -0.01 / -0.02 | `CLOSE ALL` | `operator` |
+
+The proof is timing, not the label:
+
+1. The scanner's basket path calls `basket.record_close(...)`, which calls
+   `start_cooldown(canonical)` with `RESHOT_COOLDOWN_BARS = 12`, and
+   `core/decision.py` refuses a re-entry with `BASKET_COOLDOWN`.
+2. After the 04:56:49 close, 1000034/1000035 were opened at 04:56:50 and
+   04:56:53 - **1 to 4 seconds later**. A 12-bar cooldown cannot expire in
+   that time. The same thing happened at 04:52:02 -> 04:52:05/08 and at
+   00:18:24 -> 00:18:27/30.
+3. The basket branch cannot close a negative basket at all. `evaluate()`
+   returns `TAKE_PARTIAL` below `PROFIT_TAKE_MIN_FLOOR = $0.40`; the two
+   baskets were **-2.56** and **-2.16**.
+4. `server.py:1488` calls `signal_engine.close_all(...)` with no
+   `closed_by`, so `core/signals.py` uses its documented default
+   `OPERATOR`. That is why the stamp says operator: for this endpoint the
+   stamp is correct. The scanner now passes `BOT` (commit 5d3670c).
+
+The server does not log the caller of `close-all`, so the records cannot
+identify the person. That is an audit gap, not an attribution failure.
+
+**The bot's profit-taking rule, for the record (it did not fire):**
+
+- trigger: `basket_profit >= target`
+- `target = max($0.40, 0.50 x basket dollar risk)`
+- pulled to 70% of target when price is within 1.0 ATR of the level that
+  would stop it; pulled to 60% when the move has consumed 2.0 ATR
+- on a close it starts a 12-bar cooldown per instrument.
+
+**All 34 closes in the trailing 24 hours** (22:40 UTC 25th to 04:59 UTC
+26th). "Cost" is `exit_cost`; only stop-outs carry it.
+
+| Time UTC | Tickets | Reason | By | Net | Net R | Cost |
+|---|---|---|---|---|---:|---:|---:|
+| 22:40:32 | 1000002/3 | CLOSE ALL | operator | +13.20 / +13.36 | +0.25 / +0.25 | 0 |
+| 23:39:58 | 1000004/5 | CLOSE ALL | operator | +1.41 / +0.75 | +0.02 / +0.01 | 0 |
+| 23:42:09 | 1000006/7 | OPERATOR FLAT FOR RESTART | operator | -23.48 / -24.75 | -0.37 / -0.38 | 0 |
+| 23:46:08 | 1000008/9 | STOP | bot | -42.42 / -42.23 | -1.01 / -1.01 | 0.46 each |
+| 23:48:26 | 1000010/11 | CLOSE ALL | operator | +17.63 / +28.46 | +0.26 / +0.43 | 0 |
+| 23:53:00 | 1000012/13 | OPERATOR FLAT FOR MIG RELOAD | operator | +8.06 / +6.24 | +0.12 / +0.09 | 0 |
+| 23:56:10 | 1000014/15 | CLOSE ALL | operator | +15.32 / +14.61 | +0.23 / +0.22 | 0 |
+| 23:57:31 | 1000016/17 | CLOSE ALL | operator | +10.75 / +10.00 | +0.41 / +0.37 | 0 |
+| 23:57:43 | 1000018/19 | CLOSE ALL | operator | +7.08 / +2.80 | +0.21 / +0.08 | 0 |
+| 00:01:49 | 1000020/21 | STOP | bot | -39.68 / -36.86 | -1.01 / -1.01 | 0.46 each |
+| 00:18:24 | 1000022/23 | CLOSE ALL | operator | +22.20 / +23.70 | +0.32 / +0.34 | 0 |
+| 00:18:58 | 1000024/25 | CLOSE ALL | operator | +8.70 / +13.63 | +0.12 / +0.20 | 0 |
+| 01:00:07 | 1000026/27 | STOP | bot | -83.52 / -82.19 | -1.01 / -1.01 | 0.46 each |
+| 04:52:02 | 1000028/29 | CLOSE ALL | operator | +17.09 / +17.09 | +0.35 / +0.35 | 0 |
+| 04:56:27 | 1000030/31 | CLOSE ALL | operator | +5.68 / +3.93 | +0.09 / +0.06 | 0 |
+| 04:56:49 | 1000032/33 | CLOSE ALL | operator | -0.87 / -1.69 | -0.01 / -0.02 | 0 |
+| 04:59:46 | 1000034/35 | CLOSE ALL | operator | -0.78 / -1.38 | -0.01 / -0.02 | 0 |
+
+Net of all 34 = **-118.16**; six stop-outs cost **2.76** in total
+(0.46 each), all other closes **0.00**.
+
+### 3. THE 4-CONSECUTIVE-LOSSES HALT (UNCHANGED)
+
+`MAX_CONSECUTIVE_LOSSES = 4`. `Governor.record_trade_closed(profit)`:
+
+- `profit < 0` -> `consecutive_losses += 1`
+- `profit > 0` -> `consecutive_losses = 0`
+- `profit == 0` -> neither
+
+`check_consecutive_losses()` halts at `>= 4` and persists `halted=true` in
+`logs/governor.json`, so a restart cannot reset it. A `close_all` counts
+**each position**, not each batch.
+
+**-0.78 is a loss.** It is negative, so it incremented the streak. The last
+four closes -0.87, -1.69, -0.78, -1.38 are the four consecutive losses that
+triggered the halt at 04:59:46. The earlier +34.18 and +9.61 had reset the
+streak to zero, and the four stop-outs before that never reached the
+governor because the feed was broken at the time.
+
+**How it clears:** there is no time-out during the day. It clears
+(a) automatically on the next local-midnight rollover - `_roll_day_if_needed`
+sets `halted=false`, `consecutive_losses=0` - or (b) manually through
+`resume()` on Bot Control, which also zeroes the streak. The halt text says
+"until you review the setup", but the day rollover clears it whether or not
+anyone reviewed it. That mismatch is existing behaviour and was NOT changed.
+
+### 4. DAILY P/L AGAINST THE 3% LIMIT
+
+The governor day is 2026-10-26, local time = UTC here.
+
+```
+16 closes since 00:00 UTC:
+  four stop-outs          -39.68 -36.86 -83.52 -82.19  = -242.25
+  twelve other closes     +22.20 +23.70 +8.70 +13.63
+                          +17.09 +17.09 +5.68 +3.93
+                          -0.87 -1.69 -0.78 -1.38       = +107.30
+  true day P/L                                         = -134.95
+
+3% of opening balance 10,668.00 = 320.04
+loss used 134.95 / 320.04 = 42.2% of the ceiling
+room remaining = 320.04 - 134.95 = 185.09
+```
+
+The governor currently stores `realised_pnl = +107.30`, because it only saw
+the twelve non-stop closes. The four stop-outs happened before the 0h feed
+fix was loaded, so the stored figure is **optimistic by exactly 242.25**.
+It does not report a daily-loss breach. The corrected figure does not breach
+the limit either, so **the halt is the consecutive-loss rule, not the daily
+loss rule**.
+
+One further measurement point: `starting_balance` was seeded lazily at
+00:01:49 at **10,668.00**, which is the balance *after* the first two
+stop-outs. The balance at midnight was **10,744.54**, so the day actually
+lost 134.95 from a 10,744.54 open. Measuring balance minus the governor's
+stored opening gives -58.41; that is not the day's P/L, it is an artefact of
+seeding after the losses. See defect 2 in section 6.
+
+### 5. EXPLORER REPORT (34 closed EXPLORER trades)
+
+Every one of the 34 ledger trades is `profile=EXPLORER`,
+`version=v1.1-gates`, `origin=internal autopilot`; all have session,
+`position_uid` and `would_have_blocked`. No control trades (every trade was
+blocked by at least one gate), so the report has no baseline.
+
+Overall: 34 trades, **64.71% win rate, -118.16, -2.0979R total,
+-0.0617R expectancy, PF 0.6889, max drawdown 185.95.**
+
+**By would-have-been-blocked gate** (groups overlap; they do not sum to 34):
+
+| Gate | n | Win % | Net | Net R | Expectancy R | PF | Max DD |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| QUALITY_CHECKLIST | 34 | 64.71 | -118.16 | -2.0979 | -0.0617 | 0.6889 | 185.95 |
+| SESSION_TIME | 34 | 64.71 | -118.16 | -2.0979 | -0.0617 | 0.6889 | 185.95 |
+| REGIME_GATE | 16 | 37.50 | -237.19 | -3.6854 | -0.2303 | 0.2180 | 276.26 |
+| ENTRY_LOCATION | 13 | 53.85 | -0.99 | +0.0649 | +0.0050 | 0.9813 | 48.23 |
+| INTO_TREND | 8 | 50.00 | +39.07 | +0.7757 | +0.0970 | 9.2775 | 4.72 |
+| **control (blocked by nothing)** | **0** | - | - | - | - | - | - |
+
+**By session:** all 34 are `asia` (the whole run 22:40-04:59 UTC):
+64.71% win, -118.16, -2.0979R, PF 0.6889. No London/New York sample.
+
+**By positions open at entry:** the raw field groups 0-21 (each bucket 1-3
+trades) because `open_at_entry` counts cumulative opens, not concurrent
+ones - the known `paper/broker.py:1054` defect. Reconstructed from the
+open/close timestamps, the true concurrency is much simpler:
+
+| Actually open at entry | n | Win % | Net | Net R |
+|---|---:|---:|---:|---:|
+| 1 | 17 | 64.7 | -63.63 | -1.0400 |
+| 2 | 17 | 64.7 | -54.53 | -1.0500 |
+
+**Version 1 count:** **0 of 50** for the current `v1.1-gates` chain. 0
+legacy-untagged, 0 earlier versions. All 34 are held out because they are
+EXPLORER trades, and all 34 fall inside the explorer report, not the
+Version 1 sample. The 16 suspect journal EXIT lines (defect 1) are not in
+the ledger and are not counted.
+
+**Costs:** total `exit_cost` **2.76** over 34 trades = **0.0812 per trade**;
+0.46 per stop-out (six of them) and 0.00 on the other 28. Gross -115.42 vs
+net -118.16. Recorded spread is 0.5 pip on every trade (17 pips total).
+
+### 6. DEFECTS FOUND, NOT FIXED
+
+1. **The live journal was polluted by test/direct calls.** 16 extra EXIT
+   records for already-closed tickets 1000002/1000003 were written at
+   04:47:59, 04:48:47, 04:48:54 and 05:12:45, with contradictory reasons
+   (`HUMAN CLOSE`, `ORDER CLOSE`, `RISK OFF FLATTEN`, `STOP`) and prices.
+   They are not in `broker.closed`; the ledger is authoritative. This is
+   the same isolation failure as 4a/4d. Fix the test redirects before
+   trusting any journal-derived figure.
+2. **Opening balance can be seeded after the day's first losses.** On a day
+   where a stop-out lands before the first gate check, `record_trade_closed`
+   rolls the day and counts the loss, then `ensure_opening_balance` seeds
+   the post-loss balance. The same loss is then inside both the baseline
+   and `realised_pnl`, so the 3% ceiling is effectively halved. It did not
+   bite today because the four stop-outs predate the feed fix, but the
+   current code can do it. Seed the opening balance at rollover instead.
+3. **SQLite error on the risk-blocked path.** `mark_signal_taken` raised
+   `sqlite3.OperationalError: cannot commit - no transaction is active`
+   (`storage/db.py:243` via `core/signals.py:655`, BLOCKED_BY_RISK) at
+   05:20. It is gone after the restart (`last_error=''`), so it needs a
+   reproduction before being called a live defect.
+4. **`POST /api/control/close-all` has no caller audit.** It takes no
+   actor, writes no request log, and defaults `closed_by=operator`. The
+   ledger cannot distinguish a person from a script.
+5. **`open_at_entry` is cumulative, not concurrent** (`paper/broker.py:1054`).
+   The explorer's raw 0-21 grouping must not be quoted as stacking.
+6. **The comment in `core/signals.py:843-849` is wrong.** It attributes the
+   00:18 closes to the scanner's basket rule; the 3-second re-entries show
+   the cooldown never ran, so they came from the dashboard endpoint.
+
+### 7. STATE NOW
+
+Entries OFF, book flat, halt intact. No code was changed except this
+document. To resume, the halt has to be cleared deliberately (Bot Control
+resume, or the next UTC midnight rollover); turning entries ON alone will
+not bypass it. Do not turn entries on until you have decided that.
 
 ---
 
