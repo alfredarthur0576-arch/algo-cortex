@@ -646,6 +646,13 @@ def open_position(analysis, decision_threshold=None, allow_ai_veto=True):
     if position is None:
         refusal = getattr(broker, "last_refusal", None) or {}
 
+        # The broker may refuse for the governor's reasons or because
+        # the order itself is malformed - a missing stop, a missing
+        # target, either on the wrong side. Every one of those now
+        # carries a named blocking_rule, and the caller forwards it
+        # rather than flattening them all to "RISK_GOVERNOR".
+        blocked_by = refusal.get("blocking_rule") or "RISK_GOVERNOR"
+
         # Close the loop on the ATTEMPTED row written above. It stays
         # was_taken = 0 and its decision is corrected to the one that
         # actually applied, so a signal can no longer sit in the table
@@ -674,7 +681,8 @@ def open_position(analysis, decision_threshold=None, allow_ai_veto=True):
                 refusal.get("reason")
                 or "The risk governor refused this trade."
             ),
-            "blocked_by": "RISK_GOVERNOR",
+            "blocked_by": blocked_by,
+            "blocking_rule": refusal.get("blocking_rule"),
             "risk_checks": refusal.get("checks") or [],
         }
 
@@ -869,9 +877,10 @@ def close_position(ticket, respect_stop=True, reason=None, closed_by=None):
     }
 
 
-def close_all(respect_stop=True, closed_by=None, closed_via=None):
+def close_all(respect_stop=True, closed_by=None, closed_via=None,
+              reason="CLOSE ALL"):
     """
-    Flatten the book, and say who decided to.
+    Flatten the book, and say who decided to and why.
 
     `closed_by` was missing here, so every flattening inherited
     PaperBroker.close_all's default of OPERATOR and the ledger said a
@@ -897,7 +906,7 @@ def close_all(respect_stop=True, closed_by=None, closed_via=None):
 
     broker = get_broker()
     records = broker.close_all(
-        reason="CLOSE ALL", respect_stop=respect_stop,
+        reason=reason or "CLOSE ALL", respect_stop=respect_stop,
         closed_by=closed_by or OPERATOR,
         closed_via=closed_via,
     )

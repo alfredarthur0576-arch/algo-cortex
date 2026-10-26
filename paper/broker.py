@@ -113,7 +113,7 @@ UNKNOWN_CLOSER = "unknown"  # refused to guess
 
 CLOSE_REASONS = (
     "STOP", "TARGET", "HUMAN CLOSE", "MANUAL_CLOSE", "ORDER CLOSE",
-    "CLOSE ALL",
+    "CLOSE ALL", "BASKET_PROFIT",
 )
 
 # How an exit is classified for reporting. The reason says WHAT filled
@@ -141,7 +141,7 @@ def close_kind(reason, closed_by):
     if reason == MANUAL_CLOSE:
         return MANUAL_CLOSE
 
-    if closed_by == BOT and reason in ("STOP", "TARGET"):
+    if closed_by == BOT and reason in ("STOP", "TARGET", "BASKET_PROFIT"):
         return STRATEGY_EXIT
 
     return OTHER_EXIT
@@ -1015,6 +1015,54 @@ class PaperBroker:
         must handle None; nothing has been created and no ticket has
         been consumed.
         """
+        # ---- MANDATORY PROTECTION --------------------------------
+        #
+        # A position without a stop is unbounded loss. A position
+        # without a target is a bet whose success was never defined.
+        # Neither is a trade this engine is allowed to open, whichever
+        # caller asked for it: the automatic path, a manual order, the
+        # execution backend or a future caller. The check lives here
+        # because the broker is the last point before a position
+        # exists, and the refusal names the missing leg so the dashboard
+        # and the journal can report the rule that actually applied.
+        if stop_loss in (None, "", 0, 0.0):
+            reason = (
+                "A stop loss is required. No position is opened without "
+                "one, because its loss would be unbounded."
+            )
+            self.last_refusal = {
+                "canonical": canonical,
+                "direction": direction,
+                "blocking_rule": "MANDATORY_STOP_LOSS",
+                "reason": reason,
+                "checks": [{
+                    "name": "MANDATORY_STOP_LOSS",
+                    "pass": False,
+                    "detail": reason,
+                }],
+                "time": time.time(),
+            }
+            return None
+
+        if take_profit in (None, "", 0, 0.0):
+            reason = (
+                "A take profit is required. No position is opened "
+                "without one, because its success would be undefined."
+            )
+            self.last_refusal = {
+                "canonical": canonical,
+                "direction": direction,
+                "blocking_rule": "MANDATORY_TAKE_PROFIT",
+                "reason": reason,
+                "checks": [{
+                    "name": "MANDATORY_TAKE_PROFIT",
+                    "pass": False,
+                    "detail": reason,
+                }],
+                "time": time.time(),
+            }
+            return None
+
         # The risk gate, immediately before the position exists.
         #
         # This is the last point at which a refusal is still cheap.
@@ -1063,6 +1111,55 @@ class PaperBroker:
         digits = int(
             (config.INSTRUMENTS.get(canonical) or {}).get("digits", 2)
         )
+
+        # Both legs must sit on the correct side of the FILL, not just
+        # be present. A BUY stop above its entry is an instant loss and
+        # a BUY target below it can never fill; either one is a
+        # malformed plan, not a protection.
+        wrong_side = None
+
+        if direction == "BUY":
+            if float(stop_loss) >= entry:
+                wrong_side = (
+                    "MANDATORY_STOP_LOSS",
+                    f"A BUY stop must sit below the entry. Entry is "
+                    f"{entry:.{digits}f}, stop is {float(stop_loss):.{digits}f}.",
+                )
+            elif float(take_profit) <= entry:
+                wrong_side = (
+                    "MANDATORY_TAKE_PROFIT",
+                    f"A BUY take profit must sit above the entry. Entry "
+                    f"is {entry:.{digits}f}, target is "
+                    f"{float(take_profit):.{digits}f}.",
+                )
+        else:
+            if float(stop_loss) <= entry:
+                wrong_side = (
+                    "MANDATORY_STOP_LOSS",
+                    f"A SELL stop must sit above the entry. Entry is "
+                    f"{entry:.{digits}f}, stop is {float(stop_loss):.{digits}f}.",
+                )
+            elif float(take_profit) >= entry:
+                wrong_side = (
+                    "MANDATORY_TAKE_PROFIT",
+                    f"A SELL take profit must sit below the entry. Entry "
+                    f"is {entry:.{digits}f}, target is "
+                    f"{float(take_profit):.{digits}f}.",
+                )
+
+        if wrong_side:
+            rule, reason = wrong_side
+
+            self.last_refusal = {
+                "canonical": canonical,
+                "direction": direction,
+                "blocking_rule": rule,
+                "reason": reason,
+                "checks": [{"name": rule, "pass": False, "detail": reason}],
+                "time": time.time(),
+            }
+
+            return None
 
         # The cap is enforced here as well as at plan time.
         #

@@ -2,20 +2,24 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-26 05:57 UTC: entries are OFF, the book is FLAT
-(open=0, balance/equity 10,609.59), and the engine is PID 10060/17268,
-started 05:51:49 UTC with `ALGOCORTEX_EXPLORER=1`. The risk feed fix (0h),
-Stage A news (0i), and the six follow-up fixes in 0k are LOADED and verified.
-The governor is HALTED on four consecutive losses and the halt has NOT been
-cleared; no entries are enabled. `RUN_HANDS_OFF_2026-10-26` is registered but
-NOT live: the governor does not allow trading, so it cannot sample yet.
-MANUAL_CLOSE in the run: **0**. See section 0l for the run register and the
-exact unblock condition; 0k for the opening-balance seed, the CLOSE ALL audit
-trail, the manual-vs-strategy split, journal isolation, the concurrent
+**Current state 2026-10-26 06:17 UTC: the book is FLAT (open=0,
+balance/equity 10,609.59) and the engine is PID 10060/17268, started
+05:51:49 UTC with `ALGOCORTEX_EXPLORER=1`. Entries read `enabled=true`
+(state WAITING) but the governor is HALTED on four consecutive losses, so
+every entry is still refused; I did not enable or disable them. The halt
+has NOT been cleared. `RUN_AUTOPROFIT_2026-10-26` is registered in 0m and
+is NOT live until the governor allows trading; MANUAL_CLOSE in it: **0**.
+The mandatory SL/TP, basket-reason and bar-cooldown fixes in 0m are
+committed but NOT yet loaded by the running process - restart before the
+00:00Z rollover if the run is to sample on them. `RUN_HANDS_OFF_2026-10-26`
+(0l) remains the comparison baseline and is also still not live. See 0m
+for the proofs and the new run register; 0l for the hands-off register;
+0k for the opening-balance seed, the CLOSE ALL audit trail, the
+manual-vs-strategy split, journal isolation, the concurrent
 `open_at_entry` fix and the SQLite report; 0j for the earlier restart
 verification, the CLOSE ALL forensics, the halt arithmetic, the corrected
-daily P/L and the explorer report; 0i for news and the FOMC coverage warning;
-0h for the risk feed.
+daily P/L and the explorer report; 0i for news and the FOMC coverage
+warning; 0h for the risk feed.
 
 > ## THE HEADLINE NUMBER IS NOW A LOSS. READ THIS BEFORE QUOTING ANYTHING.
 >
@@ -40,6 +44,225 @@ daily P/L and the explorer report; 0i for news and the FOMC coverage warning;
 >
 > Both figures are now on screen together, the honest one labelled as the one to
 > quote. **No profit figure from this ledger is a result of the strategy yet.**
+
+---
+
+## 0m. 2026-10-26 06:17 UTC - RUN_AUTOPROFIT_2026-10-26, and proof of mandatory protection, basket profit taking and the bar cooldown
+
+> ## RUN STATUS: **NOT LIVE - 0 TRADES SAMPLED**
+> ### MANUAL_CLOSE IN THIS RUN: **0**
+> The governor is still HALTED. Entries read `enabled=true` but every
+> entry is refused, so no position has opened and no per-trade statistic
+> may be quoted. Operator-close alert: **CLEAR**.
+
+### 1. GOVERNOR HALT - CONFIRMED, NOT CLEARED
+
+Read at 2026-10-26T06:15Z from `/api/governor`, `/api/control/paper-trading/status`,
+`/api/health`, `/api/mig/status` and `logs/governor.json`:
+
+| Field | Value |
+|---|---|
+| `allowed` | **false** |
+| `halted` | **true** |
+| `consecutive_losses` | 4 |
+| `trades_taken` | 14 |
+| `day` | 2026-10-26 |
+| `starting_balance` | 10,668.00 |
+| `realised_pnl` | +107.30 (ledger for the day is -134.95) |
+| `halt_reason` | "4 consecutive losses. Halting until you review the setup." |
+| Next automatic clear | **2026-10-27T00:00:00Z** (machine clock is GMT/UTC+0) |
+
+`resume()` was **not** called and `logs/governor.json` was **not** edited.
+The halt clears when the governor's local date rolls to 2026-10-27.
+
+### 2. ENTRIES - ALREADY ON, NOT TOGGLED
+
+Entries were observed as `enabled=true`, `state=WAITING` before this note.
+They were not re-enabled here (that would have been a no-op) and were not
+disabled. The governor is the reason nothing trades: every pass reports
+`1 signal(s) found, all blocked by the risk and spread filters`, and the
+named reason is the four-loss halt.
+
+Safety confirmed from the engine API at 06:15Z:
+
+| Check | Observed |
+|---|---|
+| `can_reach_broker` | **false** |
+| `mt5_enabled` | false |
+| `allow_live_account` | false |
+| Execution backend | `paper`; MT5 backend disabled (`MT5_DISABLED`) |
+| Open positions | 0 |
+| `MAX_DAILY_LOSS_PERCENT` | **3.0** |
+| Explorer caps | `MAX_OPEN_POSITIONS=8`, `SAME_DIRECTION_MAX_OPEN=4`, `OPEN_RISK_CAP=2.0%`, risk/trade 0.5%, min R:R 1.5 |
+| MiG | `engine_up=true`, `scanner_running=true`, `entries_enabled=true`, `state=WAITING`; no ERROR/red state |
+
+Because the halt does not allow trading, there is no enable moment to
+record. When it clears at 00:00Z the switch is already ON; the first
+EXPLORER entry after that is the run's `sampling_started_at`.
+
+### 3. MANDATORY STOP AND TARGET - PROVEN
+
+Enforced at **four** layers, each with a named refusal:
+
+| Layer | Missing stop | Missing target |
+|---|---|---|
+| `paper/broker.py::open_position` | `MANDATORY_STOP_LOSS` | `MANDATORY_TAKE_PROFIT` |
+| `core/manual.py::validate_order` | refused (existing) | refused (new) |
+| `execution/paper_backend.py::place` | refused (existing) | refused (new) |
+| `core/signals.py::open_position` | forwards `blocking_rule` instead of flattening to `RISK_GOVERNOR` | same |
+
+Both rules are declared `SAFETY` in `core/gate_policy.py`. The broker also
+refuses a leg on the wrong side of the **fill** (BUY stop above entry, BUY
+target below entry, and the mirrors), because presence alone is not
+protection. A refused order is rejected **before a ticket is issued**.
+
+Proof: `python tests/test_autoprofit_protection.py` -> **55 passed, 0 failed**.
+It asserts the `None` return, the named rule, the unchanged ticket
+counter, the manual and execution refusals, and the signal's forwarding.
+
+### 4. THE STOP IS NEVER MOVED
+
+The broker has no trailing or stop-modification path. Proven twice:
+runtime (stop and target unchanged across five re-prices and rescans) and
+by AST (no assignment to `position.stop_loss` or `position.take_profit`
+anywhere in `paper/broker.py` outside construction). Both checks are in
+the same 55-test file.
+
+### 5. BASKET PROFIT TAKING - THE EXISTING RULE, NOW ACTUALLY RUNNING
+
+The rule is unchanged: close at
+`max($0.40, 0.50 x basket dollar risk)`, pulled to **70%** within 1.0 ATR
+of a level, to **60%** after 2.0 ATR consumed, then a **12-bar cooldown**.
+Constants were not edited (`PROFIT_TAKE_MIN_FLOOR=0.40`,
+`PROFIT_TAKE_MIN_R=0.5`, `PROFIT_TAKE_LEVEL_PULLBACK=0.70`,
+`PROFIT_TAKE_MOMENTUM_PULLBACK=0.60`, `RESHOT_COOLDOWN_BARS=12`).
+
+Three defects were found while proving it, and fixed:
+
+1. **The close reason was `CLOSE ALL`.** A bot basket exit was
+   indistinguishable from a person pressing CLOSE ALL. It now closes with
+   `reason="BASKET_PROFIT"` and `closed_by=BOT`; `close_kind` classifies it
+   `STRATEGY_EXIT`, and `by_close_cause` counts it with the strategy
+   results rather than under "other".
+2. **The scanner passed the wrong shape to `evaluate()`.** It passed
+   `{analysis, signal}` envelopes, so `_atr()` saw no ATR and
+   `nearest_level()` saw no levels. The 70% and 60% pullbacks were
+   silently never applied live. The scanner now passes the analyses
+   themselves (`basket.evaluate(broker, analyses)`).
+3. **The momentum check divided dollars by ATR.** `abs(unrealised()) / atr`
+   mixed money with price, so almost any profit looked like more than
+   2 ATR and the 60% pull fired on trades that had barely moved. It now
+   measures `abs(current - entry) / atr`, in price.
+
+Proof: the same 55-test file covers the 70% level pull, a 0.4 ATR move
+that must **not** trigger the 60% pull, a 2.1 ATR move that must, the
+`BASKET_PROFIT`/BOT record and its `STRATEGY_EXIT` class, and the scanner's
+`close_all(reason="BASKET_PROFIT", closed_by=BOT)` call.
+
+### 6. THE COOLDOWN IS 12 BARS, NOT 12 SCAN PASSES
+
+`scanner.py` ran every 3 seconds and called `basket.tick()` once per pass,
+so the "12-bar" cooldown expired after about **36 seconds**, not 12 setup
+bars. That is fixed: `basket.observe()` now advances each instrument by
+the setup-timeframe bars that have actually closed, using
+`timeframe_health[setup]["last_close"]` and `["span_seconds"]`. Partial
+bars do not count, and a weekend with no printed bars does not advance it.
+`tick()` remains for callers that advance a bar count directly.
+
+No re-entry is allowed inside the cooldown: `core/decision.py` refuses with
+the named rule `BASKET_COOLDOWN` before any plan is built. When a re-entry
+is blocked the status shows the remaining bars in the refusal reason.
+Proof: 11 closed bars leave 1 bar and still block; the 12th clears it; a
+partial bar does not advance; the decision gate and scanner wiring are
+asserted.
+
+After the cooldown clears, a new entry still passes the **same** gates:
+mandatory SL/TP, the lot cap, the risk governor (daily loss, position
+count, loss streak), `GROUP_CAP` and the open-risk cap. The test forces
+each of those after a cleared cooldown and confirms they still refuse.
+
+### 7. RUN REGISTER - RUN_AUTOPROFIT_2026-10-26
+
+| Field | Value |
+|---|---|
+| Label | `RUN_AUTOPROFIT_2026-10-26` |
+| Declared | 2026-10-26T06:15:06Z (epoch 1792995306) |
+| Sampling started | **null - blocked by the governor halt** |
+| Mode | EXPLORER, hands-off; basket profit taking ON; no operator closes |
+| Baseline balance / equity | 10,609.59 / 10,609.59 |
+| Baseline open / closed | 0 / 34 (all 34 are PRE-RUN and excluded) |
+| Next ticket | 1000036 |
+| Journal lines at declaration | 238 |
+| Ledger P/L for 2026-10-26 before the run | -134.95 |
+| Pre-run close causes (by_close_cause) | 28 manual / 6 strategy / 0 other |
+
+The 34 pre-run trades are **not** part of this run. They are the
+contaminated sample the two runs exist to replace.
+
+### 8. PER-TRADE REPORT SCHEMA
+
+| ticket | opened | session | dir | entry | stop | target | close reason | net R | costs | cooldown before next entry | would_have_blocked_by |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+
+- **close reason** is one of `STOP`, `TARGET`, `BASKET_PROFIT`, `MANUAL`.
+- **net R** is `paper.metrics.records()`' recomputed R, not the broker's
+  1-decimal field.
+- **costs** is `exit_cost` on the closed record.
+- **cooldown before next entry** is the `BASKET_COOLDOWN` refusal (bars
+  remaining) if one applied, otherwise `none`. It is not inferred.
+- **would_have_blocked_by** is the record's own list, or `none`.
+
+No rows exist yet. Nothing from the 34 pre-run trades is reported here.
+
+### 9. OPERATOR-CLOSE ALERT
+
+**STATUS: CLEAR - 0 operator closes since the run was declared.**
+
+Detection: any closed record with `closed_at > 1792995306` and
+(`close_kind == "MANUAL_CLOSE"` or `closed_by == "operator"`). A match
+means:
+
+```
+RUN_AUTOPROFIT_2026-10-26: CONTAMINATED - N operator close(s), tickets ...
+```
+
+and the run must be restarted with a new date label. The current check is
+0; there are no open positions, so no close of any kind can occur while
+entries are refused.
+
+### 10. COMPARISON WITH RUN_HANDS_OFF_2026-10-26
+
+`RUN_HANDS_OFF_2026-10-26` (0l) leaves stops and targets alone and has no
+basket profit taking. `RUN_AUTOPROFIT_2026-10-26` leaves the same stops and
+targets alone but lets the existing basket rule close the whole basket at
+its adaptive profit target, then applies the 12-bar cooldown. Compare the
+two on: number of trades, stop/target R, `BASKET_PROFIT` R, total costs,
+and the count of operator closes (must be 0 in both). Neither run may be
+quoted until its `sampling_started_at` is non-null.
+
+### 11. DEPLOYMENT NOTE - RESTART REQUIRED BEFORE THE RUN CAN SAMPLE
+
+The running process (PID 10060/17268, started 05:51:49 UTC) still has the
+**old** modules loaded. The fixes above are committed and proven but take
+effect only on restart. The governor blocks entries until
+2026-10-27T00:00:00Z, so nothing can trade under the old code in the
+meantime; restart before that moment so the first sampled trade runs on
+the proven rules.
+
+### 12. TEST RESULTS
+
+- `python tests/test_autoprofit_protection.py` -> **55 passed, 0 failed**
+- `tests/test_paper.py` -> 92 passed
+- `tests/test_autopilot.py` -> 89 passed
+- `tests/test_rule_name_agreement.py` -> 26 passed
+- `tests/test_governor_feed.py` -> 26 passed
+- `tests/test_close_cause_report.py` -> all passed
+- `tests/test_close_attribution.py` -> 48 passed
+- `tests/test_rules.py` -> 73 passed, **4 failed**: the two `INTO_TREND`
+  refusal assertions and their two code-name assertions. `risk/entry.py`
+  and `tests/test_rules.py` are untouched by this change, so those four
+  are pre-existing at `ea3457a`. No full-suite run was performed, per the
+  brief.
 
 ---
 

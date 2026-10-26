@@ -603,9 +603,9 @@ def test_close_respects_breached_stop():
     broker.update_all({"BTCUSD": 84965.0})
 
     broker.open_position("BTCUSD", "BUY", 0.1, 84965.0,
-                         stop_loss=84940.0)
+                         stop_loss=84940.0, take_profit=85020.0)
     broker.open_position("ETHUSD", "BUY", 0.1, 3000.0,
-                         stop_loss=2990.0)
+                         stop_loss=2990.0, take_profit=3020.0)
 
     for open_position in broker.open_positions():
         open_position.current = (
@@ -622,11 +622,16 @@ def test_close_respects_breached_stop():
     check("close_all leaves an unbreached stop alone",
           reasons.get("ETHUSD") == "CLOSE ALL", str(reasons))
 
-    # No stop at all must not be treated as breached.
+    # No stop at all must not be treated as breached. Positions are no
+    # longer OPENED without one, so simulate the defensive case a
+    # restored or legacy record presents: a position that carries no
+    # stop.
     broker = PaperBroker(10000.0)
     broker.update_all({"BTCUSD": 84965.0})
 
-    naked = broker.open_position("BTCUSD", "BUY", 0.1, 84965.0)
+    naked = broker.open_position("BTCUSD", "BUY", 0.1, 84965.0,
+                                 stop_loss=84940.0, take_profit=85020.0)
+    naked.stop_loss = None
 
     check("a position without a stop is never 'breached'",
           broker.breached_stop(naked) is False)
@@ -664,7 +669,8 @@ def _breached():
     broker = PaperBroker(10000.0)
     broker.update_all({"BTCUSD": 84965.0})
     position = broker.open_position("BTCUSD", "BUY", 0.1, 84965.0,
-                                    stop_loss=84940.0)
+                                    stop_loss=84940.0,
+                                    take_profit=85020.0)
     position.current = 84910.0
 
     through = broker.breached_stop(position)

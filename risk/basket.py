@@ -73,6 +73,15 @@ class BasketManager:
         # instrument -> bar count remaining before re-entry is allowed
         self.cooldowns = {}
 
+        # instrument -> (bar_close_at_close, span_seconds, total_bars)
+        #
+        # The count in `cooldowns` is authoritative; this is the clock
+        # it advances against. A cooldown is 12 SETUP-TIMEFRAME BARS,
+        # not 12 scan passes. The scanner runs every 3 seconds and used
+        # to call tick() once per pass, which quietly turned a 3-hour
+        # M15 cooldown into 36 seconds. See observe().
+        self.cooldown_origin = {}
+
         # When the last basket was closed, and why.
         self.last_close = None
 
@@ -87,13 +96,59 @@ class BasketManager:
         """Bars remaining before this instrument may be traded again."""
         return max(0, int(self.cooldowns.get(canonical, 0)))
 
-    def start_cooldown(self, canonical, bars=None):
+    def start_cooldown(self, canonical, bars=None, bar_close=None,
+                       span_seconds=None):
         if bars is None:
             bars = config.RESHOT_COOLDOWN_BARS
 
         self.cooldowns[canonical] = bars
 
+        # When the caller knows which closed setup bar the basket was
+        # closed on, record it. observe() then measures elapsed bars
+        # from that bar, so the cooldown only ages when a new bar
+        # closes - not when a scan happens to run, and not over a
+        # weekend when no bars are printed.
+        if bar_close is not None and span_seconds:
+            self.cooldown_origin[canonical] = (
+                float(bar_close), float(span_seconds), int(bars),
+            )
+        else:
+            self.cooldown_origin.pop(canonical, None)
+
         return bars
+
+    def observe(self, canonical, bar_close, span_seconds):
+        """
+        Age a cooldown by the setup-timeframe bars that have closed.
+
+        `bar_close` is the timestamp of the newest CLOSED setup bar
+        (the same value the analysis already carries in
+        timeframe_health). Whole bars elapsed since the basket close
+        are subtracted; partial bars do not count. Returns the bars
+        remaining.
+
+        Instruments started with tick() rather than a bar clock are
+        left alone; their count is advanced by tick() as before.
+        """
+        origin = self.cooldown_origin.get(canonical)
+
+        if origin is None or bar_close is None or not span_seconds:
+            return self.in_cooldown(canonical)
+
+        started, span, total = origin
+        elapsed = int((float(bar_close) - started) // float(span_seconds))
+
+        if elapsed > 0:
+            self._set_remaining(canonical, total - elapsed)
+
+        return self.in_cooldown(canonical)
+
+    def _set_remaining(self, canonical, remaining):
+        if remaining <= 0:
+            self.cooldowns.pop(canonical, None)
+            self.cooldown_origin.pop(canonical, None)
+        else:
+            self.cooldowns[canonical] = remaining
 
     def tick(self, progress=1):
         """
@@ -103,14 +158,16 @@ class BasketManager:
         so a cooldown is measured in bars rather than in wall-clock
         time. A cooldown in seconds expires during a weekend; a
         cooldown in bars does not.
+
+        The live scanner no longer calls this: it calls observe() with
+        the setup timeframe's closed-bar clock, because one call per
+        3-second scan made "12 bars" mean 36 seconds. tick() remains
+        for callers that advance a bar count directly.
         """
         for canonical in list(self.cooldowns):
-            remaining = self.cooldowns[canonical] - progress
-
-            if remaining <= 0:
-                del self.cooldowns[canonical]
-            else:
-                self.cooldowns[canonical] = remaining
+            self._set_remaining(
+                canonical, self.cooldowns[canonical] - progress
+            )
 
     def blocked_reason(self, canonical):
         remaining = self.in_cooldown(canonical)
@@ -340,7 +397,17 @@ class BasketManager:
             if not atr or atr <= 0:
                 continue
 
-            consumed.append(abs(position.unrealised()) / atr)
+            # Price distance consumed, in ATR units. This used to divide
+            # the position's UNREALISED MONEY by the ATR, which mixed
+            # dollars with price and made almost any profit look like
+            # more than 2 ATR - so the 60% momentum pull fired on
+            # trades that had barely moved.
+            if position.current is None:
+                continue
+
+            consumed.append(
+                abs(position.current - position.entry) / atr
+            )
 
         if consumed:
             average_consumed = sum(consumed) / len(consumed)
@@ -368,10 +435,16 @@ class BasketManager:
     # CLOSING
     # -------------------------------------------------------
 
-    def record_close(self, broker, records, reason="BASKET"):
+    def record_close(self, broker, records, reason="BASKET",
+                     bar_clock=None):
         """
         Note a basket was closed, and start every involved
         instrument's cooldown.
+
+        `bar_clock` maps canonical -> (newest_closed_bar, span_seconds)
+        from the scan that closed the basket. When present the cooldown
+        runs on real setup bars; when absent it falls back to tick() so
+        callers that do not have candle data still work.
         """
         if not records:
             return None
@@ -382,7 +455,12 @@ class BasketManager:
 
         for canonical in instruments:
             if canonical:
-                self.start_cooldown(canonical)
+                bar_close, span = (bar_clock or {}).get(
+                    canonical, (None, None)
+                )
+                self.start_cooldown(
+                    canonical, bar_close=bar_close, span_seconds=span,
+                )
 
         self.closures += 1
         self.profits_locked += profit

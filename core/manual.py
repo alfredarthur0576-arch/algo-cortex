@@ -215,27 +215,33 @@ def validate_order(canonical, direction, lots, stop_loss, take_profit,
             f"and slippage would close this before it moves."
         ), None
 
-    if take_profit in (None, ""):
-        take_profit = None
-    else:
-        try:
-            take_profit = float(take_profit)
-        except (TypeError, ValueError):
-            return False, "Take profit must be a number.", None
+    # A take profit is not optional either. A trade is a plan with a
+    # defined risk AND a defined reward; without the reward leg the
+    # exit is whatever the market happens to do, which is not a plan.
+    if take_profit in (None, "", 0, 0.0):
+        return False, (
+            "A take profit is required. Every position must define "
+            "both its stop loss and its target before it opens."
+        ), None
 
-        if direction == "BUY" and take_profit <= price:
-            return False, (
-                f"A BUY take profit must sit above the entry. Entry is "
-                f"{price:.{digits}f}, your target is "
-                f"{take_profit:.{digits}f}."
-            ), None
+    try:
+        take_profit = float(take_profit)
+    except (TypeError, ValueError):
+        return False, "Take profit must be a number.", None
 
-        if direction == "SELL" and take_profit >= price:
-            return False, (
-                f"A SELL take profit must sit below the entry. Entry "
-                f"is {price:.{digits}f}, your target is "
-                f"{take_profit:.{digits}f}."
-            ), None
+    if direction == "BUY" and take_profit <= price:
+        return False, (
+            f"A BUY take profit must sit above the entry. Entry is "
+            f"{price:.{digits}f}, your target is "
+            f"{take_profit:.{digits}f}."
+        ), None
+
+    if direction == "SELL" and take_profit >= price:
+        return False, (
+            f"A SELL take profit must sit below the entry. Entry "
+            f"is {price:.{digits}f}, your target is "
+            f"{take_profit:.{digits}f}."
+        ), None
 
     # Reward:risk is checked but only warned about, not blocked.
     # A user placing a 0.3R scalping trade on purpose should not be

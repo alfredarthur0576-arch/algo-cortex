@@ -305,6 +305,7 @@ broker4.on_change = None
 
 broker4.open_position(
     "BTCUSD", "BUY", 0.1, 84900.0, stop_loss=84800.0,
+    take_profit=85100.0,
 )
 
 outcomes = persistence.remark_after_restart(broker4, {})
@@ -396,6 +397,7 @@ live.on_change = None
 
 live.open_position(
     "BTCUSD", "BUY", 0.1, 84900.0, stop_loss=84800.0,
+    take_profit=85100.0,
 )
 
 persistence.save(live, root())
@@ -620,6 +622,7 @@ detached.on_change = None
 try:
     detached.open_position(
         "EURUSD", "BUY", 0.1, 1.0850, stop_loss=1.0820,
+        take_profit=1.0880,
     )
 
     check("a broker with no hook still opens positions",
@@ -639,6 +642,7 @@ fragile.on_change = explode
 try:
     fragile.open_position(
         "EURUSD", "BUY", 0.1, 1.0850, stop_loss=1.0820,
+        take_profit=1.0880,
     )
 
     check("a storage failure does not stop a trade",

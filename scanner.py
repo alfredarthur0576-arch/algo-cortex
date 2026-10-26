@@ -1232,19 +1232,58 @@ class Scanner:
         # into the market it was just shaken out of.
         try:
             basket = get_basket_manager()
-            basket.tick()
+
+            # A cooldown is measured in SETUP-TIMEFRAME BARS, not scan
+            # passes. The scan runs every 3 seconds, so calling
+            # basket.tick() once per pass made a 12-bar M15 cooldown
+            # expire after 36 seconds. The analysis already carries the
+            # newest CLOSED bar and its span, so advance each cooldown
+            # by the bars that have actually printed.
+            setup_tf = config.TF_ROLES.get("setup", "M15")
+            bar_clock = {}
+            analyses = {}
+
+            for canonical, entry in (results or {}).items():
+                analysis = (entry or {}).get("analysis") or {}
+                health = (
+                    (analysis.get("timeframe_health") or {}).get(setup_tf)
+                    or {}
+                )
+                last_close = health.get("last_close")
+                span = health.get("span_seconds")
+
+                if analysis:
+                    analyses[canonical] = analysis
+
+                if last_close is not None and span:
+                    bar_clock[canonical] = (last_close, span)
+                    basket.observe(canonical, last_close, span)
 
             broker = get_broker()
 
             if broker.open_positions():
-                verdict = basket.evaluate(broker, results)
+                # The ANALYSES, not the {analysis, signal} envelopes.
+                # The adaptive target reads ATR and key levels out of
+                # each analysis, and an envelope has neither, so the
+                # 70%-near-a-level and 60%-after-2-ATR pullbacks were
+                # silently never applied in the live path.
+                verdict = basket.evaluate(broker, analyses)
 
                 self._basket = verdict
 
                 if verdict["action"] == "CLOSE_ALL":
-                    records = signal_engine.close_all(closed_by=BOT)
+                    # The reason names the rule that closed the basket,
+                    # and BOT names who decided. Without both, a basket
+                    # exit was indistinguishable from a person pressing
+                    # CLOSE ALL in the ledger.
+                    records = signal_engine.close_all(
+                        reason="BASKET_PROFIT", closed_by=BOT,
+                    )
 
-                    basket.record_close(broker, records, "PROFIT TARGET")
+                    basket.record_close(
+                        broker, records, "BASKET_PROFIT",
+                        bar_clock=bar_clock,
+                    )
 
         except Exception as error:
             # Take-profit failing must never stop the scanner or

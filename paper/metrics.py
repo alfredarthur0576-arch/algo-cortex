@@ -287,7 +287,7 @@ def close_kind(trade):
     if closer == OPERATOR or reason == MANUAL_CLOSE:
         return MANUAL_CLOSE
 
-    if closer == BOT and reason in ("STOP", "TARGET"):
+    if closer == BOT and reason in ("STOP", "TARGET", "BASKET_PROFIT"):
         return STRATEGY_EXIT
 
     return OTHER_EXIT
@@ -303,9 +303,11 @@ def by_close_cause(closed):
     They are reported as separate groups and are never pooled. A hand
     close is a decision about the trade, not an outcome the strategy
     produced; averaging the two answers a question about neither.
-    "other" is kept visible rather than dropped - a bot basket close is
-    neither of the two, and hiding it would make the groups look like
-    they sum to the whole book when they do not.
+    A basket profit close is the strategy's own exit and belongs with
+    STOP and TARGET. "other" is kept visible rather than dropped - an
+    order-path or unknown close is neither of the two, and hiding it
+    would make the groups look like they sum to the whole book when
+    they do not.
     """
     groups = {
         "strategy": [],
@@ -333,7 +335,7 @@ def by_close_cause(closed):
             **_stats(groups["manual"]),
         },
         "other": {
-            "label": "other exits (bot basket, order path, unknown)",
+            "label": "other exits (order path, unknown)",
             **_stats(groups["other"]),
         },
         "note": (

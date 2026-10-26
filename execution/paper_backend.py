@@ -64,6 +64,13 @@ class PaperBackend:
                        "without one.",
             )
 
+        if request.take_profit is None:
+            return OrderResult(
+                ok=False, backend=self.name,
+                reason="A take profit is required. No order is sent "
+                       "without one.",
+            )
+
         if request.lots <= 0:
             return OrderResult(
                 ok=False, backend=self.name,
@@ -139,19 +146,18 @@ class PaperBackend:
                        f"{request.stop_loss:.{digits}f}.",
             )
 
-        if request.take_profit:
-            if request.direction == "BUY" and request.take_profit <= mid:
-                return OrderResult(
-                    ok=False, backend=self.name,
-                    reason="A BUY take profit must sit above the market.",
-                )
+        if request.direction == "BUY" and request.take_profit <= mid:
+            return OrderResult(
+                ok=False, backend=self.name,
+                reason="A BUY take profit must sit above the market.",
+            )
 
-            if request.direction == "SELL" and request.take_profit >= mid:
-                return OrderResult(
-                    ok=False, backend=self.name,
-                    reason="A SELL take profit must sit below the "
-                           "market.",
-                )
+        if request.direction == "SELL" and request.take_profit >= mid:
+            return OrderResult(
+                ok=False, backend=self.name,
+                reason="A SELL take profit must sit below the "
+                       "market.",
+            )
 
         # Duplicate submission guard.
         #
