@@ -2,28 +2,37 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-27 07:45 UTC: MEASUREMENT/REPLAY COMPLETE, NO
-LIVE CHANGE, NO RESTART. The 07:44:20 snapshot of
-`RUN_AUTOPROFIT_2026-10-27` is flat: 0 open, 10 closed in the run
-(2 STOP, 8 OPERATOR), balance 10,545.78, run net -63.81. THE RUN IS
-CONTAMINATED: 8 of its 10 closes are operator/dashboard closes
-(7 `CLOSE ALL`, 1 `HUMAN CLOSE`), so its 70% win rate is not a strategy
-result. The only bot exits are 1000036/1000037, both STOP, -62.16. The
-honest strategy sample is 8 STOP losses across the run and the 34 earlier
-trades: **0/8 reached +0.25R and 0/8 reached +0.5R**, so the proposed
-+0.5R breakeven/trailing rules would never have fired. No
-`RUN_BREAKEVEN` is recommended. The engine was not stopped for this
-analysis and opened `1000046`/`1000047` at 07:57Z; they are outside the
-frozen 07:44:20Z sample. See 0o for the tick-level MFE/MAE,
-replay, path-recording proposal and live-engine proposal; 0n for the
-outage forensics, restart verification, governor rollover,
-data-freshness reconciliation and the run register; 0m for the proofs;
-0l for the hands-off register; 0k for the opening-balance seed, the
-CLOSE ALL audit trail, the manual-vs-strategy split, journal isolation,
-the concurrent `open_at_entry` fix and the SQLite report; 0j for the
-earlier restart verification, the CLOSE ALL forensics, the halt
-arithmetic, the corrected daily P/L and the explorer report; 0i for news
-and the FOMC coverage warning; 0h for the risk feed.
+**Current state 2026-10-27 08:25 UTC: MEASUREMENT/REPLAY COMPLETE, MANUAL-CLOSE
+COUNTER BUILT, NO LIVE CHANGE, NO RESTART. The book is FLAT: 0 open,
+50 closed, balance 10,560.12. `RUN_AUTOPROFIT_2026-10-27` closed 16
+trades, of which **14 were operator closes and 2 were bot stops** (87.5%
+contaminated); the operator flattened the last four (`1000048-1000051`)
+at 08:08:20-08:08:33Z with CLOSE ALL. The 46-trade replay in 0p finds **no
+variant that helps**: the 8 bot-resolved trades are identical under
+every threshold (-8.087R, PF 0.00, 0/8 wins) because their best
+excursion was 0.141R, below every trigger; the only variants that fire
+touch operator exits and make them worse. **No `RUN_BREAKEVEN` is
+recommended, and no threshold changed.** The activity report now reads
+`closed_by`/`close_kind` instead of pattern names, and shows a per-run
+MANUAL_CLOSE counter; that Python change takes effect at the next
+restart, so the running process still reports 50 bot / 0 manual. A
+record-only decision recorder is designed in 0p, **not built**. The
+recommendation is a STANDARD-profile run at the next flat restart,
+labelled separately from the explorer book. One side effect is
+disclosed in 0p section 9: three runs of a targeted test wrote **21
+fabricated rows into the live `outcomes` table** (ids 135-155), so the
+watcher's `closed_this_run` reads 37 for a 16-close run; the broker,
+the balance and this document's figures do not read that table, and the
+rows were not deleted without approval. See 0o for the tick-level
+MFE/MAE and the +0.5R replay; 0n for the outage forensics, restart
+verification, governor rollover, data-freshness reconciliation and the
+run register; 0m for the proofs; 0l for the hands-off register; 0k for
+the opening-balance seed, the CLOSE ALL audit trail, the
+manual-vs-strategy split, journal isolation, the concurrent
+`open_at_entry` fix and the SQLite report; 0j for the earlier restart
+verification, the CLOSE ALL forensics, the halt arithmetic, the
+corrected daily P/L and the explorer report; 0i for news and the FOMC
+coverage warning; 0h for the risk feed.
 
 > ## THE HEADLINE NUMBER IS NOW A LOSS. READ THIS BEFORE QUOTING ANYTHING.
 >
@@ -48,6 +57,431 @@ and the FOMC coverage warning; 0h for the risk feed.
 >
 > Both figures are now on screen together, the honest one labelled as the one to
 > quote. **No profit figure from this ledger is a result of the strategy yet.**
+
+---
+
+## 0p. 2026-10-27 08:25 UTC - low-threshold replay, the record-only design, and a per-run MANUAL_CLOSE counter
+
+> ## RUN STATUS: **NO LIVE CHANGE. NO RESTART. NO ORDER. NOTHING BUILT FROM ITEM 2.**
+> ### BOOK FLAT: 0 open, 50 closed, balance 10,560.12. `RUN_AUTOPROFIT_2026-10-27` = 16 closes, **14 OPERATOR / 2 BOT** (87.5% contaminated).
+> ### REPLAY VERDICT: **NO VARIANT HELPS. THE 8 BOT TRADES ARE UNCHANGED UNDER ALL FIVE. NO `RUN_BREAKEVEN`.**
+> ### ITEM 3 IS BUILT: `source` now reads `closed_by`/`close_kind`, and a per-run MANUAL_CLOSE counter is on the Control panel and in the watcher status line. **It activates at the next restart.**
+
+### 1. WHAT WAS REPLAYED, AND ON WHAT
+
+The user asked for the 46-trade sample, so the replay used the frozen
+08:00:34Z snapshot, not the live ledger. The ledger has since moved to
+50 closes; the four later tickets are reported in section 5, not in the
+replay.
+
+| Item | Value |
+|---|---|
+| Snapshot | `paper_account_rating_20261027_080153.json`, saved 2026-10-27T08:00:34Z |
+| Trades | 46 closed (1000002-1000035 = 34 earlier; 1000036-1000047 = 12 in the run) |
+| Split by closer | **8 bot (STOP) / 38 operator** |
+| Open at snapshot | 2 (`1000048`, `1000049`), balance 10,560.00 |
+| 1R | `abs(entry - stop) / pip * pip_value * lots`, the `paper/metrics.py` definition |
+| Path | read-only `mt5.copy_ticks_range(XAUUSDz, opened-5s, closed+5s, COPY_TICKS_ALL)`, mid = (bid+ask)/2 |
+| Resting cost | `(spread_pips/2 + slippage_pips) * pip_value * lots` = **0.455** on 0.07 lots, the same formula `_close(slip=False)` uses; about **0.015R** on a 31-dollar 1R |
+| Variants | BE at +0.20R/+0.25R/+0.30R; trailing 0.15R and 0.20R behind the best |
+| Not touched | no order, no close, no config change, no restart, no edit to `paper_account.json` |
+
+The rules, stated exactly because the results depend on them:
+
+* **Breakeven** arms once the best price is `t` beyond entry, then moves
+  the stop **once** to `entry ± cost_price`. It never moves back.
+* **Trailing** keeps the stop at `best ∓ d` and only arms once the best
+  is `d` beyond entry, so it starts at breakeven and is never tighter
+  than the original stop on the entry side.
+* A stop is resolved **before** a target on the same tick, which is the
+  broker's own pessimistic ordering.
+* When a variant does not fire, the trade keeps its booked result.
+  MFE/MAE are measured only to the actual close: for an operator close,
+  later movement is not counted, because the trade did not experience it.
+
+### 2. RESULTS - THE ONLY CLEAN READ IS THE 8 BOT TRADES
+
+**Bot-resolved, 8 trades (STOP only). Every variant is identical.**
+
+| Variant | Trades | Win rate | Avg win | Avg loss | Net R | PF | Net $ |
+|---|---|---|---|---|---|---|---|
+| Original | 8 | **0.0%** | — | -1.011R | **-8.087R** | **0.00** | -389.06 |
+| BE@0.20R | 8 | 0.0% | — | -1.011R | **-8.087R** | 0.00 | -389.05* |
+| BE@0.25R | 8 | 0.0% | — | -1.011R | **-8.087R** | 0.00 | -389.05* |
+| BE@0.30R | 8 | 0.0% | — | -1.011R | **-8.087R** | 0.00 | -389.05* |
+| TRAIL@0.15R | 8 | 0.0% | — | -1.011R | **-8.087R** | 0.00 | -389.05* |
+| TRAIL@0.20R | 8 | 0.0% | — | -1.011R | **-8.087R** | 0.00 | -389.05* |
+
+\* one cent of rounding on two tickets (`-1.006` filled at the stop in
+the simulation versus `-1.005` booked). **No variant fires on a bot
+trade.** The best bot excursion in the book is **0.141R**, below the
+lowest trigger (0.15R). The stops were reached before any threshold
+was, so no stop-management rule on this list can change these eight
+results at all.
+
+**Operator-closed, 38 trades.** These numbers describe a person's exit
+decisions, not the strategy. They are shown because the user asked for
+the split, not because they are evidence about entries.
+
+| Variant | Trades | Win rate | Avg win | Avg loss | Net R | PF | Net $ |
+|---|---|---|---|---|---|---|---|
+| Original | 38 | 81.6% | +0.177R | -0.185R | **+4.202R** | 4.24 | +221.30 |
+| BE@0.20R | 38 | 81.6% | +0.163R | -0.185R | **+3.758R** | 3.90 | +191.04 |
+| BE@0.25R | 38 | 81.6% | +0.177R | -0.185R | **+4.202R** | 4.24 | +221.30 |
+| BE@0.30R | 38 | 81.6% | +0.177R | -0.185R | **+4.202R** | 4.24 | +221.30 |
+| TRAIL@0.15R | 38 | 78.9% | +0.125R | -0.162R | **+2.442R** | 2.88 | +112.27 |
+| TRAIL@0.20R | 38 | 78.9% | +0.159R | -0.163R | **+3.459R** | 3.65 | +171.74 |
+
+**All 46 (mixed - included only so the arithmetic reconciles).**
+
+| Variant | Trades | Win rate | Avg win | Avg loss | Net R | PF | Net $ |
+|---|---|---|---|---|---|---|---|
+| Original | 46 | 67.4% | +0.177R | -0.626R | **-3.885R** | 0.59 | -167.76 |
+| BE@0.20R | 46 | 67.4% | +0.163R | -0.626R | **-4.328R** | 0.54 | -198.01 |
+| BE@0.25R | 46 | 67.4% | +0.177R | -0.626R | **-3.885R** | 0.59 | -167.75 |
+| BE@0.30R | 46 | 67.4% | +0.177R | -0.626R | **-3.885R** | 0.59 | -167.75 |
+| TRAIL@0.15R | 46 | 65.2% | +0.125R | -0.587R | **-5.645R** | 0.40 | -276.79 |
+| TRAIL@0.20R | 46 | 65.2% | +0.159R | -0.587R | **-4.628R** | 0.51 | -217.31 |
+
+### 3. WHAT FIRED, AND WHY IT MADE THINGS WORSE
+
+| Variant | Fires (real) | Improved | Worsened | Change |
+|---|---|---|---|---|
+| BE@0.20R | 2 | 0 | 2 | **-0.444R** |
+| BE@0.25R | 0 | 0 | 0 | 0.000R |
+| BE@0.30R | 0 | 0 | 0 | 0.000R |
+| TRAIL@0.15R | 15 | 4 | 11 | **-1.760R** |
+| TRAIL@0.20R | 5 | 0 | 5 | **-0.743R** |
+
+Every fire is on an **operator-closed** trade. None is on a bot trade.
+The individual cases, so the mechanism is visible:
+
+* **BE@0.20** converted two winners into scratches:
+  `1000012` +0.121R → 0.000R and `1000022` +0.323R → 0.000R.
+* **TRAIL@0.15** cut the two best trades in the book:
+  `1000011` +0.428R → +0.022R, and `1000028`/`1000029`
+  +0.347R → +0.010R each.
+* **TRAIL@0.20** still cut the leaders:
+  `1000022` +0.323R → +0.026R, `1000023` +0.344R → +0.061R,
+  `1000012` +0.121R → -0.005R.
+
+The reason is structural, not bad luck: these trades were flattened by
+the operator **before** they ran far, so their MFE is small and
+one-sided. A trailing stop at 0.15-0.20R sits inside normal noise at
+that size, and the book's median MFE is far below 0.5R. The thresholds
+the user asked for are not "tight"; relative to this sample's excursion
+distribution they are at the top of it.
+
+**Verdict: no breakeven or trailing rule from this list is worth a live
+change on this evidence. The bot-resolved sample is 8 losses, already
+resolved, and every variant leaves it untouched. Nothing was changed.**
+
+### 4. ITEM 2 - RECORD-ONLY DECISION CAPTURE (DESIGN ONLY, NOT BUILT)
+
+The goal is to make steps 2 and 3 of the rating study judgeable without
+changing a single decision. Everything below is a **persistence
+change**, off by default, and must not be read by any gate.
+
+**What is recorded, per trade**
+
+```jsonc
+{
+  "ticket": 1000052, "signal_id": 5896, "run_label": "RUN_STANDARD_...",
+  "decided_at": 1793084943.28, "direction": "SELL",
+  "trigger_candle": {
+    "M15": {"time": 1793084400, "open": 4001.2, "high": 4003.8,
+            "low": 3999.9, "close": 4000.4, "age": 0},
+    "M5":  {"...": "the bar the M5 pattern formed on, same shape"},
+    "M1":  {"...": "the bar the M1 pattern formed on, same shape"}
+  },
+  "zone": {
+    "level_id": "M15:FLIP:4000.119", "price": 4000.119, "type": "FLIP",
+    "side": "above", "distance_price": 0.212, "distance_atr": 0.033,
+    "touches": 2, "strength": 50, "source_timeframe": "M15"
+  },
+  "ltf": {
+    "M1": {"available": true, "swing_high": 4002.4, "swing_low": 3998.1,
+           "last_swing_high_time": 1793084340, "last_swing_low_time": 1793084280,
+           "structure": "CHoCH", "structure_direction": "BEARISH",
+           "broke": true, "trigger_close": 4000.4, "next_close": 3999.6},
+    "M5": {"available": true, "...": "same fields"}
+  },
+  "path": [
+    {"t": 1793084943.3, "mid": 4000.31, "r": 0.00, "mfe_r": 0.00, "mae_r": 0.00},
+    {"t": 1793084946.3, "mid": 3999.90, "r": 0.12, "mfe_r": 0.12, "mae_r": 0.00}
+  ],
+  "exit": {"t": 1793085120.0, "price": 3999.1, "reason": "STOP",
+           "closed_by": "bot", "r": -0.98},
+  "costs": {"spread_pips": 0.5, "slippage_pips": 0.4, "exit_cost": 0.46}
+}
+```
+
+Field notes that matter:
+
+* `age` already exists in the in-memory pattern dict (the detector
+  stamps it) and is thrown away when only the name is written. The
+  recorder keeps it **and** the candle it refers to.
+* `zone.level_id` must be minted (`"{source_timeframe}:{type}:{price:.3f}"`)
+  because `key_levels.all_levels` has **no id field**. Without one, two
+  tests of the same price cannot be told apart from two different
+  zones at the same price.
+* `ltf.broke` is `true` only for a BOS/CHoCH **in the trade's
+  direction**; a break the other way is recorded as `false` plus the
+  event, so the field cannot be read as "some break happened".
+* Missing data is `available: false` / `null`, never `false`. This is
+  the defect the current schema has: an absent M1 series would
+  otherwise look like "no break".
+* The top-level `analysis["structure"]` is built from **H1** candles
+  (`analysis/__init__.py:551-552`), not M1/M5. The LTF structure has to
+  be computed per timeframe and carried in `timeframes[tf]["structure"]`.
+
+**Files, and exactly what changes**
+
+| File | Change |
+|---|---|
+| `config.py` | `RECORD_DECISIONS = False`, `RECORDING_DIR = data/recording`, `RECORDING_MAX_POINTS = 5000` |
+| `analysis/__init__.py` | `analyse_timeframe()` (line 25) adds `last_candle` (OHLC+time) and `structure` (`structure.read_structure(candles)`) to every timeframe payload. No provider call, no gate reads it |
+| `patterns/engine.py` | `detect()` / `_pattern()` attach `candle` = the OHLC of the bar the pattern formed on, beside the existing `age` |
+| `paper/recording.py` | **new**: `mint_level_id()`, `pick_zone()`, `capture_entry(analysis, signal)`, `path_point()`, `append_path()`, `write_decision()`, `storage_report()`. Pure, no decisions |
+| `core/signals.py` | `open_position()` (line ~601) passes `decision_record=recording.capture_entry(...)` to the broker; `update_all()`/`enforce_exits()` pass the mark through |
+| `paper/broker.py` | `PaperPosition` gains `decision`/`path`; `update()` appends a point (cap enforced); `_close()` appends the exit point and flushes; `to_dict()` carries both |
+| `paper/persistence.py` | `position_to_dict()` whitelist adds `decision`/`path`; `position_from_dict()` defaults them for old snapshots |
+| `tests/test_decision_recording.py` | **new**, 11 checks, below |
+
+**Tests that can fail** (each names the defect it catches):
+
+1. `trigger candle matches the pattern bar` - OHLC at `age=a` equals
+   `candles[-1-a]`; fails if the wrong bar is stamped.
+2. `age survives to the record` - integer 0-5, not `None`; fails on
+   today's names-only path.
+3. `zone is the level on the trade side` - BUY picks the nearest
+   support at/below, SELL the nearest resistance at/above; distance in
+   ATR uses the same ATR the gate used; a wrong-side entry records a
+   negative distance and `side="wrong"` instead of being dropped.
+4. `no levels is recorded as none` - `zone=None` + a reason string, no
+   exception.
+5. `LTF break is directional` - synthetic M1 closes below the last
+   swing low: `broke=true` for a SELL, `false` for a BUY; fails if any
+   break counts.
+6. `missing LTF is unavailable, not false` - `available=false`,
+   `broke=null`.
+7. `path has every mark and the exit` - N updates produce N+1 points
+   (entry included), the last equals the close price and reason, and
+   stop-before-target ordering survives.
+8. `path cap truncates and says so` - 6,000 updates -> 5,000 points,
+   `truncated=true`, `dropped=1000`.
+9. `persistence round-trip keeps the record` - save/load preserves
+   `decision` and `len(path)`; a pre-recorder snapshot loads with
+   `{}`/`[]`.
+10. `recording does not change the decision` - with it on and off,
+    plan/lots/stop/target/decision are identical, and a deep-copy of
+    `analysis` before/after `capture_entry` proves no mutation.
+11. `recording off writes nothing` - no directory, no bytes.
+
+**Storage cost** (measured against the 46-trade durations)
+
+| Item | Size |
+|---|---|
+| Entry snapshot | ~1.1-1.4 KB (zone, three trigger candles, M1/M5 swings) |
+| Path point | ~90-140 B (`t`, `mid`, `r`, `mfe_r`, `mae_r`) |
+| Median trade, 174 s at the 3 s scan cadence | **58 points, ~8 KB** |
+| Mean trade, 501 s | 168 points, ~24 KB |
+| Longest trade, 3,556 s | 1,186 points, ~166 KB |
+| Whole 46-trade book | 7,713 points, **~1.05 MB** at 140 B |
+| 50-trade run | **~0.5-1.5 MB** |
+| Per-trade cap, 5,000 points | ~700 KB; truncation flagged |
+| A year at 20 trades/day | ~100-300 MB |
+
+JSONL, one `decisions.jsonl` per run plus `paths/<ticket>.jsonl`, so a
+crash loses at most the last line and nothing needs a migration. SQLite
+would add ~20% and a schema; the data is append-only, so JSONL is the
+cheaper shape.
+
+**Cost of the change, stated plainly:** it touches the analysis payload
+and the broker's update path, which are on the trading path. The
+mitigation is the purity test (#10), the default-off flag, and the rule
+that no gate may read any of these fields. It is still not free, and it
+is not approved.
+
+### 5. ITEM 3 - THE MANUAL_CLOSE COUNTER (BUILT, ACTIVATES AT RESTART)
+
+The defect, measured: the running server's `/api/paper/activity` says
+
+```
+OPEN=0 CLOSED=50 BOT=50 MANUAL=0
+```
+
+for a ledger whose own records say **42 operator closes and 8 bot
+stops**. The classifier inferred `source` from whether a pattern name
+contained `"MANUAL"`. A CLOSE ALL is `closed_by=operator` while every
+pattern name is a strategy pattern, so 42 hand closes were credited to
+the strategy and the panel's 67% win rate was an artefact.
+
+What changed:
+
+| File | Change |
+|---|---|
+| `server.py` | `_paper_close_source()` reads `closed_by`, then `close_kind`, then the reason list, then the old pattern-name test only for pre-`closed_by` rows. Returns `bot` / `manual` / `unknown`. Summary now carries `manual_closed`, `unknown_closed`, `run_label`, `run_closed`, `run_bot_closed`, `run_manual_closed`, `contaminated`. Rows carry `closed_by`/`close_kind` |
+| `server.py` | `_paper_run_marker()` / `_in_paper_run()` read `storage/session_run.json` - the same boundary the watcher uses for the 50-trade count, so the two cannot disagree. `first_ticket` is the boundary, with `started_at` as fallback |
+| `tools/autopilot_watch.py` | `manual=<n>` added to the one-line status and console summary; a `RUN CONTAMINATED: n operator close(s) of m` alert |
+| `frontend/src/views/Control.jsx` | `Operator closes (run)` stat, red when non-zero, **`-` when the server cannot report it** (a 0 would claim a clean run it never checked); note text corrected from "manual trades" to operator closes and points at the run |
+| `frontend/dist` | rebuilt (gitignored), so the panel change is live on refresh |
+| `tests/test_close_attribution.py` | section 7: 3 tests, 22 checks. **70 passed, 0 failed.** `tests/test_exposure.py` still **52 passed, 0 failed** |
+
+Correct classification of the live ledger, using the new function
+against the snapshot and the run marker:
+
+| Set | Closes | Bot | Operator | Contaminated |
+|---|---|---|---|---|
+| Frozen 08:00Z snapshot | 46 | 8 | 38 | run 10/12 |
+| Live 08:22Z | 50 | 8 | 42 | **run 14/16** |
+| Pre-run (1000002-1000035) | 34 | 6 | 28 | yes |
+| `RUN_AUTOPROFIT_2026-10-27` | 16 | 2 | **14** | **yes** |
+
+The Close-all button is untouched. No gate, threshold or risk setting
+was altered.
+
+**Activation:** the Python change is in the file, not in the running
+process. Until the next restart the API still returns `BOT=50
+MANUAL=0`, and the new panel shows `-` for the run counter rather than
+a false zero. The watcher line shows `manual=?` until that process is
+also restarted. **The book is flat now, so the restart is permitted -
+it was not performed, because it was not asked for.**
+
+The live run's 4 latest closes are all operator CLOSE ALL:
+`1000048` +0.79 (0.02R), `1000049` +0.15 (0.00R), `1000050` +0.08
+(0.00R), `1000051` -0.90 (-0.02R). They are outside the 46-trade
+replay, and they are four more operator exits.
+
+### 6. ITEM 4 - RECOMMENDATION: A STANDARD-PROFILE RUN, STARTED AT THE NEXT FLAT RESTART
+
+The 46 trades being rated are **all `profile=EXPLORER`**, and all 46
+carry a non-empty `would_have_blocked` list. `ENTRY_LOCATION` is in
+`explorer.RELAXED_GATES`, and `config.ENTRY_LOCATION_ATR = 0.35` - the
+exact threshold the rating study used. So the explorer book cannot
+answer the location question by construction: the gate that would
+refuse a far or wrong-side entry was computed and ignored.
+
+Recommendation, in this order, **only after approval**:
+
+1. Confirm 0 open positions (true at 08:22Z; re-check immediately
+   before acting).
+2. `python explorer.py off`; confirm `ALGOCORTEX_EXPLORER` is unset
+   and `data/explorer_state.json` is cleared. Explorer and experiment
+   must not both be active - the engine halts if they are.
+3. Write a new `storage/session_run.json`:
+   `run_label="RUN_STANDARD_2026-10-27"`, `first_ticket` = the next
+   ticket, `started_at`, `baseline_closed=50`, `baseline_balance`.
+4. Restart, then verify the first new trade is `profile=STANDARD` with
+   `would_have_blocked=[]`.
+5. Leave `RECORD_DECISIONS=False` until the recorder in section 4 is
+   approved.
+
+Labelling rules for every later report:
+
+* `profile=EXPLORER` (the 50 closes here, 16 of them in
+  `RUN_AUTOPROFIT_2026-10-27`) is **one book**;
+* `profile=STANDARD` is **another**;
+* the Version-1 50-trade sample excludes explorer trades by design
+  (`explorer.py` docstring), and the two must never be pooled;
+* within either book, only `bot` closes count for strategy statistics;
+  `manual` closes are counted and reported beside them.
+
+Set expectations honestly: on the last 46 entries, the 0.35 ATR rule
+would have refused **37 of 46** (27 farther than 0.35 ATR, 10 on the
+wrong side of the level). The 9 that passed were **-1.728R net with
+three full stops**, so "fewer trades" is not automatically "better".
+A standard run will take far longer to reach 50 closes, and the
+counter will show whether a person contaminated it.
+
+Keep `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, the stops, the
+3.0% daily loss limit and the sizing exactly as they are.
+
+### 7. LIMITS OF THIS ROUND - STATED, NOT BURIED
+
+* **46 trades, one instrument, one day, 5 distinct level pairs, 10
+  distinct ATR values.** Group sizes are 8 and 38. A single trade moves
+  a group's net R by a full point.
+* **38 of 46 exits were chosen by a person.** The operator-book results
+  measure exit behaviour as much as setup quality. The only clean
+  strategy sample is 8 stops.
+* **No fills between ticks.** The path is sampled from the tick
+  archive; a stop and a target inside one gap resolve stop-first, and
+  the stop is assumed filled at the level. Real slippage on a gap would
+  be worse.
+* **Breakeven is modelled once, to entry ± cost**, not trailed after
+  arming. A different BE implementation would produce different
+  numbers; this one is the conservative, standard reading.
+* **The 4 closes after 08:00Z are not in the replay.** The ledger is
+  now 50, not 46.
+* **The replay is measurement only.** No threshold, gate, stop, size or
+  risk setting was changed; no `RUN_BREAKEVEN` was created.
+
+### 8. WHAT WAS DONE TO THE REPO
+
+* `server.py`: `_paper_close_source`, `_paper_run_marker`,
+  `_in_paper_run`; activity rows and summary per section 5.
+* `tools/autopilot_watch.py`: `manual=` in the status line and console
+  summary; run-contamination alert.
+* `frontend/src/views/Control.jsx`: run operator-close stat and
+  corrected note; `frontend/dist` rebuilt.
+* `tests/test_close_attribution.py`: section 7 (3 tests, 22 checks) and
+  a `_fresh()` hygiene fix that drops a leaked `_risk_gate` override.
+* `docs/HANDOFF.md`: this section.
+* **Not done:** the recorder (item 2), any restart, any order, any
+  gate/threshold/risk change, any CLOSE ALL.
+
+### 9. SIDE EFFECT OF THIS ROUND - 21 TEST ROWS IN THE LIVE `outcomes` TABLE
+
+This is disclosed because it changes a figure the watcher prints, and
+because it was avoidable.
+
+`tests/_isolation.py` redirects `config.DATA_DIR`, the audit dir, the
+journal dir, the control dir and the governor state. It does **not**
+redirect `config.DATABASE_PATH`, which is a module constant bound when
+`config` is imported. Three executions of `tests/test_close_attribution.py`
+(sections 1-2 call `signals.close_position`, which calls
+`db.record_outcome`) therefore wrote fabricated rows into the LIVE
+`data/algo_cortex.db`:
+
+| Item | Value |
+|---|---|
+| Rows | **21**, ids **135-155** |
+| Written at | 08:17:30Z, 08:18:18Z, 08:18:32-33Z (three runs of the file) |
+| Tickets | `1000002`, `1000003` - pre-run tickets whose real closes are 2026-10-24..26 |
+| Profit | the test fixtures: -0.45, -56.91, 83.09 |
+| Origin | `bot` |
+
+**What it affects:** `tools/autopilot_watch.py` counts
+`outcomes WHERE closed_at >= run start`, so the 08:22 status line reads
+`closed_this_run=37` for a run that has 16 closes. 16 real + 21 test
+rows. **What it does not affect:** the broker, the balance, the ledger
+(`data/paper_account.json`) and the dashboard activity panel all read
+the snapshot, not `outcomes`; no strategy statistic in this document
+comes from `outcomes`. The engine's governor keeps its own state file,
+which was redirected during the tests.
+
+**Not cleaned up.** Deleting rows from a live database is a state
+change, so it needs the user's word even though the rows are known to be
+fabricated. If approved:
+
+```sql
+DELETE FROM outcomes
+ WHERE id BETWEEN 135 AND 155
+   AND ticket IN (1000002, 1000003)
+   AND closed_at >= 1793084943.27;   -- storage/session_run.json started_at
+```
+
+then `SELECT COUNT(*) FROM outcomes WHERE ticket IN (1000002,1000003)
+AND closed_at >= 1793084943.27` must return 0, and the watcher's next
+pass should report `closed_this_run=16`.
+
+**Prevention, also not done in this round:** `tests/_isolation.py`
+should point `config.DATABASE_PATH` at `Path(_TEMP)/"algo_cortex.db"`
+and drop any cached `storage.db` singleton, so a targeted test cannot
+write to the live database. That edit changes a helper shared by the
+whole suite, and this round was limited to targeted tests, so it is
+proposed rather than applied.
 
 ---
 

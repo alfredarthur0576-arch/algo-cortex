@@ -139,6 +139,32 @@ function TradeActivity({ activity }) {
               <span className="v">{summary.bot_closed ?? 0}</span>
             </div>
 
+            {/* MANUAL_CLOSE for the current run, not the lifetime.
+                A run a person flattened is not a strategy sample, and
+                a counter that has to be reconstructed from the ledger
+                afterwards is not a counter. Red the moment it is not
+                zero, because zero is the only clean value.
+
+                A dash, not a zero, when the field is missing: a server
+                process running the previous build cannot report this
+                count, and "0" would claim a clean run it never checked. */}
+            <div className="stat">
+              <span className="k">Operator closes (run)</span>
+              <span
+                className="v"
+                style={{
+                  color:
+                    (summary.run_manual_closed ?? 0) > 0
+                      ? 'var(--neg)'
+                      : undefined,
+                }}
+              >
+                {summary.run_manual_closed == null
+                  ? '—'
+                  : summary.run_manual_closed}
+              </span>
+            </div>
+
             <div className="stat">
               <span className="k">Win rate</span>
               <span className="v">
@@ -323,10 +349,15 @@ function TradeActivity({ activity }) {
 
           {summary.manual_closed > 0 && (
             <p className="tiny faint" style={{ marginTop: 8 }}>
-              {summary.manual_closed} manual trade
-              {summary.manual_closed === 1 ? '' : 's'} in the list above.
-              Placed by hand from the Trade screen, so they are left
-              out of the win rate.
+              {summary.manual_closed} closed trade
+              {summary.manual_closed === 1 ? '' : 's'} in the list above
+              ended by a person, not by a stop or a target
+              {summary.run_label && summary.run_manual_closed != null
+                ? ` - ${summary.run_manual_closed} of them in ${summary.run_label}. `
+                : '. '}
+              They are left out of the win rate, net and profit factor:
+              an operator exit is a decision about the trade, not a
+              result of the strategy.
             </p>
           )}
 

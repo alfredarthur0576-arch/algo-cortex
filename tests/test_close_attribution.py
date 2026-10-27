@@ -123,6 +123,11 @@ def _fresh():
     B.reset_broker(balance=10000.0)
     broker = B.get_broker()
     broker.governed = False
+    # A previous test may have replaced `_risk_gate` on the singleton
+    # (the forced-refusal contract test does). `reset_broker` reuses the
+    # instance, so the override would follow it here and refuse every
+    # open for a reason that belongs to another test.
+    broker.__dict__.pop("_risk_gate", None)
     return broker
 
 
@@ -603,6 +608,176 @@ def test_the_safety_relaxations_are_still_only_the_two_named_ones():
           "GROUP_CAP" not in relaxed_safety
           and "OPEN_RISK_CAP" not in relaxed_safety,
           str(relaxed_safety))
+
+
+# ============================================================
+# 7. THE ACTIVITY REPORT COUNTS OPERATOR CLOSES
+# ============================================================
+#
+# On 2026-10-27 the activity panel reported `manual_closed = 0` for a
+# run with ten operator closes. `source` was inferred from whether a
+# pattern name contained "MANUAL", which is a property of how a trade
+# was OPENED. Every CLOSE ALL therefore counted as a bot trade and the
+# panel showed a 67% win rate for a book a person had flattened.
+#
+# The ledger had the answer all along (`closed_by = operator`). These
+# tests pin the report to it, and pin the per-run counter that makes
+# contamination visible on the dashboard instead of having to be
+# reconstructed afterwards.
+
+@test
+def test_an_operator_close_is_not_counted_as_a_bot_trade():
+    from server import _paper_activity
+
+    bk = _fresh()
+
+    bot = _gold(bk, entry=4148.0, stop=4140.0, target=4160.0)
+    hand = _gold(bk, entry=4148.0, stop=4140.0, target=4160.0)
+
+    # The person flattens one before either target is reached. Closing
+    # first matters: a single mark-to-market at 4161 would have closed
+    # both as bot targets and proved nothing.
+    bk.close_position(hand.ticket, price=4150.0, reason="CLOSE ALL",
+                      closed_by=B.OPERATOR)
+
+    # The bot's trade is left alone and reaches its target.
+    bk.update("XAUUSD", 4161.0)
+
+    report = _paper_activity()
+    by_ticket = {r["ticket"]: r for r in report["closed"]}
+
+    check("activity: the CLOSE ALL is attributed to the operator",
+          by_ticket[hand.ticket]["source"] == "manual",
+          str(by_ticket[hand.ticket]["source"]))
+    check("activity: the target is attributed to the bot",
+          by_ticket[bot.ticket]["source"] == "bot",
+          str(by_ticket[bot.ticket]["source"]))
+
+    summary = report["summary"]
+    check("summary: one bot close", summary["bot_closed"] == 1,
+          str(summary["bot_closed"]))
+    check("summary: one manual close", summary["manual_closed"] == 1,
+          str(summary["manual_closed"]))
+    check("summary: the operator close is named in the note",
+          "manual" in report["note"].lower())
+
+    # The whole point: the statistics are the bot's alone. The hand
+    # close is not evidence for or against the strategy.
+    check("summary: net is the bot's result only",
+          abs(summary["net"] - by_ticket[bot.ticket]["profit"]) < 0.01,
+          "%s vs %s" % (summary["net"],
+                        by_ticket[bot.ticket]["profit"]))
+    check("summary: the manual trade's profit is excluded",
+          abs(summary["net"] - summary["gross_win"]) < 0.01)
+
+    B.reset_broker(balance=None)
+
+
+@test
+def test_the_run_counter_says_how_many_closes_a_person_made():
+    """
+    A lifetime count cannot answer "is THIS run contaminated?" - the 34
+    pre-run closes would swamp a run of ten trades. The marker's first
+    ticket is the boundary, and moving it by one must move the count.
+    """
+    import json
+    import tempfile
+
+    import server
+    from server import _paper_activity
+
+    bk = _fresh()
+    first = _gold(bk, entry=4148.0, stop=4140.0, target=4160.0)
+    second = _gold(bk, entry=4148.0, stop=4140.0, target=4160.0)
+
+    bk.close_position(second.ticket, price=4150.0, reason="CLOSE ALL",
+                      closed_by=B.OPERATOR)
+    bk.update("XAUUSD", 4161.0)          # the first reaches its target
+
+    marker = os.path.join(tempfile.mkdtemp(prefix="acortex_run_"),
+                          "session_run.json")
+    original = server._PAPER_RUN_MARKER
+    server._PAPER_RUN_MARKER = type(original)(marker)
+
+    try:
+        with open(marker, "w", encoding="utf-8") as fh:
+            json.dump({"run_label": "TEST_RUN",
+                       "first_ticket": first.ticket}, fh)
+
+        summary = _paper_activity()["summary"]
+        check("run: both closes are inside the run",
+              summary["run_closed"] == 2, str(summary["run_closed"]))
+        check("run: the operator close is counted",
+              summary["run_manual_closed"] == 1,
+              str(summary["run_manual_closed"]))
+        check("run: the run is marked contaminated",
+              summary["contaminated"] is True)
+        check("run: the label travels with the count",
+              summary["run_label"] == "TEST_RUN",
+              str(summary["run_label"]))
+
+        # Same account, same closes, a marker one ticket later: the
+        # contaminated run is behind us and the counter resets.
+        with open(marker, "w", encoding="utf-8") as fh:
+            json.dump({"run_label": "NEXT_RUN",
+                       "first_ticket": second.ticket + 1}, fh)
+
+        summary = _paper_activity()["summary"]
+        check("run: a later boundary reports no closes",
+              summary["run_closed"] == 0, str(summary["run_closed"]))
+        check("run: and no contamination",
+              summary["contaminated"] is False)
+        check("run: while the lifetime count still sees both",
+              summary["closed_count"] == 2, str(summary["closed_count"]))
+    finally:
+        server._PAPER_RUN_MARKER = original
+        B.reset_broker(balance=None)
+
+
+@test
+def test_the_classifier_reads_the_closer_not_the_pattern_names():
+    """
+    Each case asserts the opposite of the one before it, so a
+    classifier that always answers "bot" fails, and one that always
+    answers "manual" fails too.
+    """
+    from server import _paper_close_source
+
+    cases = [
+        # (description, record, expected)
+        ("operator + strategy patterns",
+         {"closed_by": B.OPERATOR, "close_reason": "CLOSE ALL",
+          "pattern_names": ["BULLISH PIN BAR", "BULLISH ENGULFING"]},
+         "manual"),
+        ("bot + STOP",
+         {"closed_by": B.BOT, "close_reason": "STOP",
+          "pattern_names": ["BULLISH PIN BAR"]},
+         "bot"),
+        ("legacy row, no closer, TARGET",
+         {"close_reason": "TARGET", "pattern_names": ["HAMMER"]},
+         "bot"),
+        ("legacy row, no closer, CLOSE ALL",
+         {"close_reason": "CLOSE ALL", "pattern_names": ["HAMMER"]},
+         "manual"),
+        ("legacy row, operator flat for restart",
+         {"close_reason": "OPERATOR FLAT FOR RESTART",
+          "pattern_names": ["HAMMER"]},
+         "manual"),
+        ("legacy manual order",
+         {"close_reason": "MANUAL", "pattern_names": ["MANUAL"]},
+         "manual"),
+        ("order path is neither",
+         {"closed_by": B.ORDER_PATH, "close_reason": "ORDER CLOSE"},
+         "unknown"),
+        ("restored stop is still the strategy's",
+         {"closed_by": "unknown", "close_reason": "STOP"},
+         "bot"),
+    ]
+
+    for label, record, expected in cases:
+        got = _paper_close_source(record)
+        check("classifier: %s -> %s" % (label, expected),
+              got == expected, "got %r" % got)
 
 
 def main():

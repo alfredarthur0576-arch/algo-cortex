@@ -2946,6 +2946,112 @@ def _external_paper_session():
     }
 
 
+# ============================================================
+# WHO CLOSED A PAPER TRADE
+# ============================================================
+#
+# `source` on an activity row answers "may this be counted as a
+# strategy result?" It used to be inferred from whether the pattern
+# list contained a name with MANUAL in it. That is a property of how
+# the trade was OPENED, not how it was CLOSED, and the ledger has
+# carried the real answer since `closed_by` was added to the broker:
+# a CLOSE ALL writes `closed_by=operator` while every pattern name
+# stays a strategy pattern.
+#
+# On 2026-10-27 the old inference counted 38 operator closes as bot
+# trades, `manual_closed` read 0, and the activity panel showed a 67%
+# win rate for a book a person had flattened 38 times.
+#
+# The classifier reads the closer first, keeps a reason list for rows
+# that carry no closer at all, and only falls back to the old
+# pattern-name test for rows that predate both.
+
+_OPERATOR_CLOSE_REASONS = (
+    "CLOSE ALL",
+    "HUMAN CLOSE",
+    "MANUAL",
+    "MANUAL_CLOSE",
+)
+
+_STRATEGY_CLOSE_REASONS = ("STOP", "TARGET", "BASKET_PROFIT")
+
+# Read at call time so a test can point it at a temp file. This is the
+# same marker tools/autopilot_watch.py uses for the 50-trade count, so
+# the dashboard and the watcher cannot disagree about where a run began.
+_PAPER_RUN_MARKER = Path("storage/session_run.json")
+
+
+def _paper_close_source(record):
+    """'bot', 'manual' or 'unknown' for one closed-record dict."""
+
+    closer = str(record.get("closed_by") or "").strip().lower()
+    kind = str(record.get("close_kind") or "").strip().upper()
+    reason = str(record.get("close_reason") or "").strip().upper()
+
+    if closer == "operator" or kind == "MANUAL_CLOSE":
+        return "manual"
+
+    if reason in _OPERATOR_CLOSE_REASONS or reason.startswith("OPERATOR "):
+        return "manual"
+
+    if reason in _STRATEGY_CLOSE_REASONS:
+        # `unknown` here is a stop restored while the server was down,
+        # or a row written before the closer field existed. The fill
+        # is still the strategy's exit.
+        return "bot"
+
+    if closer == "bot":
+        return "bot"
+
+    # Rows written before `closed_by` and `close_kind` existed. The
+    # old test was wrong far more often than right, but it is the only
+    # signal left for these, and an unknown row is reported as unknown
+    # rather than silently counted as a bot trade.
+    if any(
+        "MANUAL" in str(name or "").upper()
+        for name in (record.get("pattern_names") or [])
+    ):
+        return "manual"
+
+    return "unknown"
+
+
+def _paper_run_marker():
+    """The run boundary tools/autopilot_watch.py wrote, or {}."""
+    try:
+        marker = json.loads(
+            _PAPER_RUN_MARKER.read_text(encoding="utf-8")
+        )
+    except Exception:
+        return {}
+    return marker if isinstance(marker, dict) else {}
+
+
+def _in_paper_run(record, marker):
+    """
+    Is this close part of the run the marker describes?
+
+    Tickets are monotonic, so the first ticket of the run is the
+    boundary the operator can see in the list. `started_at` is the
+    fallback for a marker written before any ticket existed.
+    """
+    first_ticket = marker.get("first_ticket")
+    if first_ticket is not None:
+        try:
+            return int(record.get("ticket") or 0) >= int(first_ticket)
+        except (TypeError, ValueError):
+            pass
+
+    started_at = marker.get("started_at")
+    if started_at is not None:
+        try:
+            return float(record.get("closed_at") or 0) >= float(started_at)
+        except (TypeError, ValueError):
+            pass
+
+    return False
+
+
 def _paper_activity():
     """
     The bot's trading record: what it opened, and what it closed.
@@ -2963,6 +3069,14 @@ def _paper_activity():
     source is named on each row, because a manual EURJPY sell sitting
     in the same list as the bot's trades will otherwise look like a
     strategy result when it is not one.
+
+    For a closed trade the closer matters more than the opener: a bot
+    trade flattened with CLOSE ALL is an operator exit, not a strategy
+    result. `_paper_close_source` reads `closed_by`/`close_kind` and
+    the summary keeps operator closes out of the win rate, net and
+    profit factor. `run_manual_closed` counts them inside the current
+    run so a contaminated run is visible on the dashboard instead of
+    having to be reconstructed from the ledger later.
     """
     broker = get_broker()
     autopilot = get_autopilot()
@@ -3000,13 +3114,18 @@ def _paper_activity():
             "patterns": position.pattern_names or [],
             "opened_at": position.opened_at,
             "state": "OPEN",
+            # An open position has not been closed, so there is no
+            # `closed_by` yet. `origin` is the field the broker and the
+            # handover path actually maintain; the pattern-name test is
+            # kept only for records restored from before it existed.
             "source": (
-                "bot"
-                if not any(
-                    "MANUAL" in (name or "")
+                "manual"
+                if getattr(position, "origin", "bot") == "manual"
+                or any(
+                    "MANUAL" in str(name or "").upper()
                     for name in (position.pattern_names or [])
                 )
-                else "manual"
+                else "bot"
             ),
         })
 
@@ -3037,19 +3156,26 @@ def _paper_activity():
             "duration_seconds": record.get("duration_seconds"),
             "reason": record.get("close_reason"),
             "state": "CLOSED",
-            "source": (
-                "bot"
-                if not any(
-                    "MANUAL" in (name or "")
-                    for name in (record.get("pattern_names") or [])
-                )
-                else "manual"
-            ),
+            # WHO ended it, carried through so the row explains itself
+            # without re-deriving the rule from the free-text reason.
+            "closed_by": record.get("closed_by"),
+            "close_kind": record.get("close_kind"),
+            "source": _paper_close_source(record),
         })
 
     bot_closed = [r for r in closed if r["source"] == "bot"]
+    manual_closed = [r for r in closed if r["source"] == "manual"]
+    unknown_closed = [r for r in closed if r["source"] == "unknown"]
     wins = [r for r in bot_closed if (r["profit"] or 0) > 0]
     losses = [r for r in bot_closed if (r["profit"] or 0) < 0]
+
+    # The run boundary. One counter per run, because a lifetime total
+    # cannot answer "is THIS sample contaminated?" - 34 pre-run closes
+    # would swamp a run that took ten trades.
+    marker = _paper_run_marker()
+    run_closed = [r for r in closed if _in_paper_run(r, marker)]
+    run_bot = [r for r in run_closed if r["source"] == "bot"]
+    run_manual = [r for r in run_closed if r["source"] == "manual"]
 
     return {
         "open": opened,
@@ -3058,7 +3184,16 @@ def _paper_activity():
             "open_count": len(opened),
             "closed_count": len(closed),
             "bot_closed": len(bot_closed),
-            "manual_closed": len(closed) - len(bot_closed),
+            "manual_closed": len(manual_closed),
+            "unknown_closed": len(unknown_closed),
+            # Per-run contamination, beside the lifetime counts.
+            "run_label": marker.get("run_label"),
+            "run_first_ticket": marker.get("first_ticket"),
+            "run_started_at": marker.get("started_at"),
+            "run_closed": len(run_closed),
+            "run_bot_closed": len(run_bot),
+            "run_manual_closed": len(run_manual),
+            "contaminated": bool(run_manual),
             "wins": len(wins),
             "losses": len(losses),
             "breakeven": len(bot_closed) - len(wins) - len(losses),
@@ -3078,11 +3213,13 @@ def _paper_activity():
             "floating": broker.floating_profit(),
         },
         "note": (
-            "Bot rows are trades the autopilot opened by itself. "
-            "Manual rows were placed by hand from the Trade screen and "
-            "are listed separately so they are not mistaken for "
-            "strategy results. Closes happen when price reaches the "
-            "stop or the target, whichever comes first."
+            "Bot rows are trades the autopilot opened and resolved "
+            "itself. Manual rows were ended by a person - a close "
+            "button, CLOSE ALL, or a hand-placed order - and are kept "
+            "out of the win rate, net and profit factor, because an "
+            "operator exit is a decision about the trade, not a result "
+            "of the strategy. summary.run_manual_closed counts those "
+            "closes inside the current run."
         ),
         "autopilot": {
             "enabled": autopilot.enabled,

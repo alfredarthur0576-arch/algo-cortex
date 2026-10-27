@@ -120,7 +120,7 @@ def write_status(report, alerts):
     if engine == "UP":
         line = (
             "%s  ENGINE UP  balance=%s  equity=%s  open=%s  passes=%s  "
-            "opened=%s  closed_this_run=%s  loss=%s%%  alerts=%d"
+            "opened=%s  closed_this_run=%s  manual=%s  loss=%s%%  alerts=%d"
             % (
                 stamp,
                 report.get("balance"),
@@ -129,6 +129,11 @@ def write_status(report, alerts):
                 report.get("passes"),
                 report.get("opened"),
                 report.get("closed_this_run", 0),
+                (
+                    "?"
+                    if report.get("manual_this_run") is None
+                    else report.get("manual_this_run")
+                ),
                 report.get("daily_loss_pct", 0.0),
                 len(alerts),
             )
@@ -290,6 +295,27 @@ def check(autopilot=False):
         alerts.append("autopilot is not enabled: %s"
                       % status.get("label"))
 
+    # ---- operator closes this run --------------------------------
+    # A run flattened by hand is not a strategy sample. The count is
+    # read from the same report the dashboard shows and printed in the
+    # status line, so contamination is visible without opening a tab
+    # and without the ledger having to be reconstructed afterwards.
+    try:
+        activity = get("/api/paper/activity")
+    except Exception:
+        activity = {}
+
+    run_summary = activity.get("summary") or {}
+    report["manual_this_run"] = run_summary.get("run_manual_closed")
+    report["run_label"] = run_summary.get("run_label")
+
+    if report["manual_this_run"]:
+        alerts.append(
+            "RUN CONTAMINATED: %s operator close(s) of %s in %s."
+            % (report["manual_this_run"],
+               run_summary.get("run_closed"),
+               report["run_label"] or "this run"))
+
     # ---- trades against the 50 minimum --------------------------
     closed, lifetime = closed_count()
     report["closed_this_run"] = closed
@@ -412,13 +438,15 @@ def main():
             engine_state = "UP"
 
             summary = ("balance %.2f  equity %.2f  open %s  passes %s  "
-                       "opened %s  closed %d/%d  loss %.2f%%"
+                       "opened %s  closed %d/%d  manual %s  loss %.2f%%"
                        % (report.get("balance") or 0,
                           report.get("equity") or 0,
                           report.get("open"), report.get("passes"),
                           report.get("opened"),
                           report.get("closed_this_run", 0),
-                          TRADE_TARGET, report.get("daily_loss_pct") or 0.0))
+                          TRADE_TARGET,
+                          report.get("manual_this_run"),
+                          report.get("daily_loss_pct") or 0.0))
 
             if summary != last_line:
                 print("  " + summary, flush=True)
