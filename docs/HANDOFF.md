@@ -19,8 +19,11 @@ paths within 20 trades**, with median and both percentiles at 0.00
 because two losses exceed the balance. The MICRO_20 profile and a 25%
 `MIN_LOT_RISK` gate are designed in 0q, **not built**; at 25% of 20.00
 ($5.00) every recorded bot trade is refused, so the profile as
-specified would open nothing. **The finding is that 20.00 cannot carry
-0.02 lots on XAUUSD at these stops; it is not an edge question.** The
+specified would open nothing. On 08:45Z the user chose **0.01 lots, a
+0.30-4.00 USD profit band and the 25% gate**, and declined the build;
+0q.10 records that those four rules together still pass **zero** of
+the 54 recorded trades. **The finding is that 20.00 cannot carry this
+instrument at these stops; it is not an edge question.** The
 activity report still reads `closed_by`/`close_kind` and shows a per-run
 MANUAL_CLOSE counter; that Python change takes effect at the next
 restart, so the running process still reports 54 bot / 0 manual. One
@@ -481,6 +484,53 @@ and profit calls agree with the formulas to the cent.
   profile.** At 20.00 / 0.02 the arithmetic says the account is ruined
   on the 8th close, and the 25% gate says it should never open the
   first one.
+
+### 10. DECISION RECORDED 2026-10-27 08:45 UTC - 0.01 LOTS, A $0.30-$4.00 PROFIT BAND, 25% CAP, **NOT BUILT**
+
+The user chose **0.01 lots** (not 0.1, which cannot open: 79.92 margin
+against 20.00), a per-trade profit band of **0.30-4.00 USD**, and the
+**25% of balance** gate, and answered **"No, not yet"** to building.
+The parameters are recorded here; nothing was built. They still do not
+fit the recorded stops:
+
+| At 0.01 lots | Value |
+|---|---|
+| Money per 1.00 price move | **1.00** (0.10 per pip, 0.001 per tick) |
+| Margin at 3995.96 | **7.99** at 1:500; **39.96** at 1:100 |
+| Recorded stop risk | **3.71 / 7.62 / 11.87** (min/median/max) |
+| Recorded take-profit value | **5.56 / 11.44 / 17.80** |
+| Trades with TP inside 0.30-4.00 | **0 of 54** |
+| Trades with stop <= 5.00 (25% cap) | **9 of 54** (4 of the 10 bot) |
+| Break-even win rate | **77.2%** (unchanged; both sides halve) |
+
+`MIN_REWARD_RISK=1.5` makes TP exactly 1.5x the stop on every recorded
+trade. To keep TP at or below 4.00, the stop must be at or below
+**2.67**; **none of the 54 recorded stops is** (the smallest is 3.71).
+The four bot trades that pass the 25% cap have TPs of 5.56-6.59; capping
+them at 4.00 gives reward:risk of 0.91-1.08, so `REWARD_RISK` refuses
+them too. **All four rules together pass zero trades.**
+
+Two readings, both recorded rather than guessed:
+
+1. **If $0.30-$4.00 is a take-profit band**, it requires a new stop
+   policy of roughly 3-40 pips (0.20-2.67 at RR 1.5). The instruction
+   was that stops stay; this is a strategy change, not a gate tweak.
+2. **If it is the expected per-trade P/L**, the recorded 0.01-lot wins
+   are +1.84 and +2.27 (inside the band), but the losses are -4.43 to
+   -11.93 (outside it, on the loss side). The band is met by the wins
+   and missed by every stop.
+
+Replaying at 0.01 lots does not rescue the edge: bot 10 sums **-51.47**
+and is ruined on the **4th bot stop**; All 54 sums -20.08 and is ruined
+at close 26. The 5,000-path Monte Carlo at 0.01 gives bot **100% ruin**
+(median ruin trade 4) and All 54 **24.72% / 58.66% / 81.48%** within
+20/50/100. Halving the lot delays ruin; it does not change a 20% win
+rate against a 0.30 payoff.
+
+**No build. No gate, stop, threshold or config change. No restart.**
+The next decision is the stop/TP policy: accept the recorded 1.5R
+targets at 0.01 lots (wins of 5.56-17.80), or authorise a tighter-stop
+design that can produce a 0.30-4.00 band.
 
 ---
 
