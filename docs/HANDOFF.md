@@ -2,26 +2,28 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-27 07:16 UTC: the engine was RESTARTED at
-07:05:18 UTC on commit `edbfc2f` (launcher PID 11484, worker 26272) with
-`ALGOCORTEX_EXPLORER=1`, after an OS power transition killed the previous
-process at 2026-10-26 20:25:16Z. The governor rolled automatically to
-2026-10-27: `allowed=true`, `halted=false`, streak 0, opening balance
-10,609.59. Entries were enabled at 07:08Z (`enabled=true`,
-`state=WAITING`). `RUN_AUTOPROFIT_2026-10-27` is now sampling under the
-mandatory SL/TP, `BASKET_PROFIT` and 12-bar cooldown rules; the first two
-trades (1000036/1000037) stopped out, and 1000038/1000039 are open. The
-planned window is **07:10Z-11:10Z on 2026-10-27** (3-4 hours), MANUAL_CLOSE
-in it: **0 so far**. `RUN_AUTOPROFIT_2026-10-26` sampled 0 trades and is
-superseded; `RUN_HANDS_OFF_2026-10-26` (0l) remains the comparison
-baseline. See 0n for the outage forensics, restart verification, governor
-rollover, data-freshness reconciliation, the new run register and the live
-per-trade table; 0m for the proofs; 0l for the hands-off register; 0k for
-the opening-balance seed, the CLOSE ALL audit trail, the manual-vs-strategy
-split, journal isolation, the concurrent `open_at_entry` fix and the SQLite
-report; 0j for the earlier restart verification, the CLOSE ALL forensics,
-the halt arithmetic, the corrected daily P/L and the explorer report; 0i for
-news and the FOMC coverage warning; 0h for the risk feed.
+**Current state 2026-10-27 07:45 UTC: MEASUREMENT/REPLAY COMPLETE, NO
+LIVE CHANGE, NO RESTART. The 07:44:20 snapshot of
+`RUN_AUTOPROFIT_2026-10-27` is flat: 0 open, 10 closed in the run
+(2 STOP, 8 OPERATOR), balance 10,545.78, run net -63.81. THE RUN IS
+CONTAMINATED: 8 of its 10 closes are operator/dashboard closes
+(7 `CLOSE ALL`, 1 `HUMAN CLOSE`), so its 70% win rate is not a strategy
+result. The only bot exits are 1000036/1000037, both STOP, -62.16. The
+honest strategy sample is 8 STOP losses across the run and the 34 earlier
+trades: **0/8 reached +0.25R and 0/8 reached +0.5R**, so the proposed
++0.5R breakeven/trailing rules would never have fired. No
+`RUN_BREAKEVEN` is recommended. The engine was not stopped for this
+analysis and opened `1000046`/`1000047` at 07:57Z; they are outside the
+frozen 07:44:20Z sample. See 0o for the tick-level MFE/MAE,
+replay, path-recording proposal and live-engine proposal; 0n for the
+outage forensics, restart verification, governor rollover,
+data-freshness reconciliation and the run register; 0m for the proofs;
+0l for the hands-off register; 0k for the opening-balance seed, the
+CLOSE ALL audit trail, the manual-vs-strategy split, journal isolation,
+the concurrent `open_at_entry` fix and the SQLite report; 0j for the
+earlier restart verification, the CLOSE ALL forensics, the halt
+arithmetic, the corrected daily P/L and the explorer report; 0i for news
+and the FOMC coverage warning; 0h for the risk feed.
 
 > ## THE HEADLINE NUMBER IS NOW A LOSS. READ THIS BEFORE QUOTING ANYTHING.
 >
@@ -49,6 +51,458 @@ news and the FOMC coverage warning; 0h for the risk feed.
 
 ---
 
+## 0o. 2026-10-27 07:45 UTC - MFE/MAE, STOP-threshold reach, and the breakeven/trailing replay
+
+> ## RUN STATUS: **NO LIVE CHANGE. NO RESTART. NOTHING BUILT.**
+> ### RUN_AUTOPROFIT_2026-10-27 IS **CONTAMINATED**: 8 OF 10 CLOSES ARE OPERATOR CLOSES
+> ### REPLAY VERDICT: **INERT - 0/44 TRADES REACHED +0.5R. NO `RUN_BREAKEVEN` RECOMMENDED.**
+> The 07:44:20 snapshot is flat: 0 open, balance 10,545.78, 44 closed
+> (34 earlier + 10 in the run). The only strategy exits in the run are
+> `1000036` and `1000037`, both STOP. Everything else in the run was
+> closed by a person from the dashboard.
+
+### 1. WHAT WAS MEASURED, AND HOW
+
+Two questions only: how far each closed trade actually ran in its
+favour and against it, and whether moving the stop at +0.5R would have
+helped.
+
+| Item | Value |
+|---|---|
+| Sample frozen at | 2026-10-27T07:44:20Z, `paper_account.json` copied to a temp snapshot |
+| Trades | 44 closed (1000002-1000035 = 34 earlier; 1000036-1000045 = 10 in this run) |
+| Open | 0 - the book was flat when the snapshot was taken |
+| 1R | `abs(entry - stop) / pip * pip_value * lots`, the same definition `paper/metrics.py` uses |
+| Net R | booked `profit / 1R`. Entry cost already sits inside the entry price, so a clean stop-out is about **-1.01R**, not -1.00R |
+| Price path | read-only `mt5.copy_ticks_range(XAUUSDz, opened-5s, closed+5s, COPY_TICKS_ALL)`, mid = (bid+ask)/2 |
+| Coverage | **44/44 trades** had ticks spanning their whole life |
+| Protection | **44/44** carried a non-null `stop_loss` and `take_profit`; no trade was opened without them |
+| Costs | a resting exit is charged `(spread_pips/2 + slippage_pips) * pip_value * lots`, the same formula `_close()` uses when `slip=False`. The 36 operator closes show `exit_cost=0` because the cost is already inside the market exit price |
+| Not touched | no order, no close, no config change, no restart, no edit to `paper_account.json` |
+
+MFE and MAE are measured on the **mid** from the first tick at or after
+the open to the last tick at or before the close. That is the same
+price `enforce_exits()` feeds to `broker.update_all()`.
+
+### 2. PER-TRADE MFE / MAE, CLOSE AND COST
+
+`OP` = closed by a person from the dashboard; `BOT` = the bot's own
+protective order. `cost $` is the booked `exit_cost`; `in px` means the
+market close already paid the spread and the ledger records none
+separately. `(a)` and `(b)` are defined in section 5.
+
+| # | ticket | dir | close / by | entry | stop | target | cost $ | MFE R | MAE R | orig R | (a) BE R | (b) trail R |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 1000002 | BUY | CLOSE ALL / OP | 4000.263 | 3992.628 | 4011.717 | in px | 0.22 | 0.03 | 0.25 | 0.25 | 0.25 |
+| 2 | 1000003 | BUY | CLOSE ALL / OP | 4000.240 | 3992.628 | 4011.659 | in px | 0.22 | 0.03 | 0.25 | 0.25 | 0.25 |
+| 3 | 1000004 | BUY | CLOSE ALL / OP | 4002.106 | 3992.628 | 4016.324 | in px | 0.17 | 0.79 | 0.02 | 0.02 | 0.02 |
+| 4 | 1000005 | BUY | CLOSE ALL / OP | 4002.201 | 3992.628 | 4016.562 | in px | 0.16 | 0.80 | 0.01 | 0.01 | 0.01 |
+| 5 | 1000006 | BUY | OPERATOR FLAT FOR RESTART / OP | 4001.865 | 3992.699 | 4015.614 | in px | 0.03 | 0.25 | -0.37 | -0.37 | -0.37 |
+| 6 | 1000007 | BUY | OPERATOR FLAT FOR RESTART / OP | 4002.046 | 3992.699 | 4016.067 | in px | 0.01 | 0.27 | -0.38 | -0.38 | -0.38 |
+| 7 | 1000008 | BUY | STOP / BOT | 3998.694 | 3992.699 | 4007.687 | 0.46 | 0.14 | 0.97 | -1.01 | -1.01 | -1.01 |
+| 8 | 1000009 | BUY | STOP / BOT | 3998.667 | 3992.699 | 4007.619 | 0.46 | 0.14 | 0.97 | -1.01 | -1.01 | -1.01 |
+| 9 | 1000010 | BUY | CLOSE ALL / OP | 3991.718 | 3982.210 | 4005.981 | in px | 0.27 | 0.25 | 0.26 | 0.26 | 0.26 |
+| 10 | 1000011 | BUY | CLOSE ALL / OP | 3990.171 | 3980.663 | 4004.434 | in px | 0.43 | 0.08 | 0.43 | 0.43 | 0.43 |
+| 11 | 1000012 | BUY | OPERATOR FLAT FOR MIG RELOAD / OP | 3994.407 | 3984.899 | 4008.670 | in px | 0.20 | 0.07 | 0.12 | 0.12 | 0.12 |
+| 12 | 1000013 | BUY | OPERATOR FLAT FOR MIG RELOAD / OP | 3994.667 | 3985.159 | 4008.930 | in px | 0.18 | 0.10 | 0.09 | 0.09 | 0.09 |
+| 13 | 1000014 | BUY | CLOSE ALL / OP | 3995.356 | 3985.848 | 4009.619 | in px | 0.18 | 0.28 | 0.23 | 0.23 | 0.23 |
+| 14 | 1000015 | BUY | CLOSE ALL / OP | 3995.457 | 3985.949 | 4009.720 | in px | 0.17 | 0.29 | 0.22 | 0.22 | 0.22 |
+| 15 | 1000016 | BUY | CLOSE ALL / OP | 3996.498 | 3992.715 | 4002.174 | in px | 0.22 | 0.34 | 0.41 | 0.41 | 0.41 |
+| 16 | 1000017 | BUY | CLOSE ALL / OP | 3996.605 | 3992.715 | 4002.441 | in px | 0.19 | 0.35 | 0.37 | 0.37 | 0.37 |
+| 17 | 1000018 | BUY | CLOSE ALL / OP | 3997.615 | 3992.715 | 4004.966 | in px | 0.06 | 0.01 | 0.21 | 0.21 | 0.21 |
+| 18 | 1000019 | BUY | CLOSE ALL / OP | 3997.874 | 3992.715 | 4005.614 | in px | 0.01 | 0.04 | 0.08 | 0.08 | 0.08 |
+| 19 | 1000020 | BUY | STOP / BOT | 3998.318 | 3992.715 | 4006.724 | 0.46 | 0.07 | 0.99 | -1.01 | -1.01 | -1.01 |
+| 20 | 1000021 | BUY | STOP / BOT | 3997.916 | 3992.715 | 4005.719 | 0.46 | 0.12 | 0.99 | -1.01 | -1.01 | -1.01 |
+| 21 | 1000022 | BUY | CLOSE ALL / OP | 3990.811 | 3980.983 | 4005.554 | in px | 0.36 | 0.77 | 0.32 | 0.32 | 0.32 |
+| 22 | 1000023 | BUY | CLOSE ALL / OP | 3990.598 | 3980.770 | 4005.341 | in px | 0.38 | 0.75 | 0.34 | 0.34 | 0.34 |
+| 23 | 1000024 | BUY | CLOSE ALL / OP | 3993.768 | 3983.228 | 4009.578 | in px | 0.22 | 0.13 | 0.12 | 0.12 | 0.12 |
+| 24 | 1000025 | BUY | CLOSE ALL / OP | 3993.064 | 3983.228 | 4007.818 | in px | 0.31 | 0.03 | 0.20 | 0.20 | 0.20 |
+| 25 | 1000026 | BUY | STOP / BOT | 3995.094 | 3983.228 | 4012.893 | 0.46 | 0.06 | 1.10 | -1.01 | -1.01 | -1.01 |
+| 26 | 1000027 | BUY | STOP / BOT | 3994.904 | 3983.228 | 4012.418 | 0.46 | 0.07 | 1.10 | -1.01 | -1.01 | -1.01 |
+| 27 | 1000028 | BUY | CLOSE ALL / OP | 4012.733 | 4005.706 | 4023.274 | in px | 0.36 | 0.15 | 0.35 | 0.35 | 0.35 |
+| 28 | 1000029 | BUY | CLOSE ALL / OP | 4012.733 | 4005.706 | 4023.274 | in px | 0.36 | 0.15 | 0.35 | 0.35 | 0.35 |
+| 29 | 1000030 | BUY | CLOSE ALL / OP | 4015.133 | 4005.865 | 4029.036 | in px | 0.11 | 0.11 | 0.09 | 0.09 | 0.09 |
+| 30 | 1000031 | BUY | CLOSE ALL / OP | 4015.106 | 4005.865 | 4028.968 | in px | 0.11 | 0.11 | 0.06 | 0.06 | 0.06 |
+| 31 | 1000032 | BUY | CLOSE ALL / OP | 4015.777 | 4005.865 | 4030.646 | in px | 0.03 | 0.02 | -0.01 | -0.01 | -0.01 |
+| 32 | 1000033 | BUY | CLOSE ALL / OP | 4015.895 | 4005.865 | 4030.941 | in px | 0.02 | 0.03 | -0.02 | -0.02 | -0.02 |
+| 33 | 1000034 | BUY | CLOSE ALL / OP | 4015.780 | 4005.865 | 4030.653 | in px | 0.03 | 0.12 | -0.01 | -0.01 | -0.01 |
+| 34 | 1000035 | BUY | CLOSE ALL / OP | 4015.865 | 4005.865 | 4030.866 | in px | 0.02 | 0.12 | -0.02 | -0.02 | -0.02 |
+| | | | **RUN_AUTOPROFIT_2026-10-27** | | | | | | | | | |
+| 35 | 1000036 | SELL | STOP / BOT | 4000.331 | 4004.723 | 3993.743 | 0.46 | 0.01 | 0.97 | -1.01 | -1.01 | -1.01 |
+| 36 | 1000037 | SELL | STOP / BOT | 4000.365 | 4004.723 | 3993.828 | 0.46 | 0.02 | 0.97 | -1.01 | -1.01 | -1.01 |
+| 37 | 1000038 | SELL | CLOSE ALL / OP | 4004.790 | 4014.570 | 3990.120 | in px | 0.18 | 0.32 | 0.02 | 0.02 | 0.02 |
+| 38 | 1000039 | SELL | CLOSE ALL / OP | 4004.896 | 4014.676 | 3990.226 | in px | 0.19 | 0.31 | 0.03 | 0.03 | 0.03 |
+| 39 | 1000040 | SELL | CLOSE ALL / OP | 4004.153 | 4008.943 | 3996.968 | in px | 0.32 | 0.31 | 0.13 | 0.13 | 0.13 |
+| 40 | 1000041 | SELL | CLOSE ALL / OP | 4004.179 | 4008.943 | 3997.033 | in px | 0.33 | 0.31 | 0.13 | 0.13 | 0.13 |
+| 41 | 1000042 | SELL | CLOSE ALL / OP | 4003.099 | 4008.943 | 3994.333 | in px | 0.12 | 0.07 | 0.09 | 0.09 | 0.09 |
+| 42 | 1000043 | SELL | CLOSE ALL / OP | 4003.123 | 4008.943 | 3994.393 | in px | 0.13 | 0.05 | 0.10 | 0.10 | 0.10 |
+| 43 | 1000045 | SELL | HUMAN CLOSE / OP | 4002.605 | 4008.943 | 3993.098 | in px | 0.08 | 0.01 | 0.04 | 0.04 | 0.04 |
+| 44 | 1000044 | SELL | CLOSE ALL / OP | 4002.267 | 4008.943 | 3992.253 | in px | 0.03 | 0.53 | -0.49 | -0.49 | -0.49 |
+
+Note the run block: **8 of the 10 entries in
+`RUN_AUTOPROFIT_2026-10-27` were closed by a person**, 7 with the
+dashboard `CLOSE ALL` button and 1 with `HUMAN CLOSE`. Those eight rows
+are not strategy results and are excluded from every strategy claim
+below.
+
+The engine was **not** stopped for this analysis, so it kept trading: at
+07:56:58Z/07:57:01Z it opened `1000046` and `1000047` (SELL 0.07, stop
+4008.882). They are outside the frozen snapshot and are not in any figure
+here; a later reader should treat this section as "as at 07:44:20Z".
+
+### 3. THE STOP LOSSES: HOW FAR THEY EVER GOT
+
+There are **8 STOP exits** in the whole 44-trade book - six earlier
+(1000008/9/20/21/26/27) and two in this run (1000036/37).
+
+| Threshold | STOP losses that reached it | Trades (all 44) that reached it |
+|---|---|---|
+| +0.25R | **0 / 8** | 9 / 44 |
+| +0.50R | **0 / 8** | **0 / 44** |
+| +0.75R | **0 / 8** | **0 / 44** |
+| +1.00R | **0 / 8** | **0 / 44** |
+
+The nine trades that reached +0.25R were all closed by the operator, and
+every one of them stopped there: the largest is `1000011` at **0.43R**.
+The nearest a STOP loss ever came to the arm level was **0.14R**.
+
+Per STOP trade, tick-derived:
+
+| Ticket | MFE R | MAE R | Net R | Best favourable price |
+|---|---|---|---|---|
+| 1000008 | 0.136 | 0.966 | -1.01 | never got past +0.14R |
+| 1000009 | 0.141 | 0.966 | -1.01 | never got past +0.14R |
+| 1000020 | 0.067 | 0.991 | -1.01 | never got past +0.07R |
+| 1000021 | 0.123 | 0.991 | -1.01 | never got past +0.12R |
+| 1000026 | 0.057 | 1.100 | -1.01 | never got past +0.06R |
+| 1000027 | 0.074 | 1.102 | -1.01 | never got past +0.07R |
+| 1000036 | 0.009 | 0.974 | -1.01 | **one tick, then straight to the stop** |
+| 1000037 | 0.017 | 0.974 | -1.01 | one tick, then straight to the stop |
+
+The shape is the finding: **these trades did not go into profit and
+then give it back.** They went to the stop almost immediately, with a
+best favourable excursion of at most 0.14R and an adverse excursion of
+roughly a full 1R. A stop that moved to breakeven at +0.5R would not
+have been armed on a single one of them.
+
+Worst case in the other direction: the maximum MFE of *any* trade in
+the sample is **0.43R** (`1000011`, closed by the operator at 0.43R).
+No trade, stopped or not, ever reached +0.5R.
+
+### 4. THE PRICE PATH IS NOT STORED - WHAT IS MISSING, AND THE SMALLEST FIX
+
+What the ledger keeps per trade is `mfe` and `mae` in **pips, rounded
+to 0.1**, beside `opened_at`, `closed_at`, entry, exit, stop and
+target. What it does not keep:
+
+* **no timestamps on the excursion.** You cannot tell whether +0.3R came
+  before or after -0.8R, so "did it ever reach +0.25R *before* the stop?"
+  is unanswerable from our own data.
+* **no ordering and no path.** Two trades with the same MFE/MAE can have
+  opposite shapes: a grind up then a reversal, or a straight drop then a
+  bounce. Breakeven and trailing rules care about exactly that
+  difference.
+* **sampled only at the exit check.** The stored value moves only when
+  `update()` is called (~3s), so it misses intrabar spikes; the tick
+  replay found stored and tick MFE disagreeing by a mean of 0.03R and a
+  maximum of 0.20R (`1000016`: stored 0.42R, tick 0.22R). Neither
+  changes the verdict here, but it means the stored number is not a
+  substitute for a path.
+
+The replay above did **not** use our ledger for the path. It rebuilt the
+path from the terminal's tick archive, read-only. That archive is the
+broker's, not ours: it is pruned on the broker's schedule, it depends on
+the terminal being installed and logged in, and it is not available at
+all if the account is moved. Good enough to answer today's question, not
+good enough to be the record.
+
+**Smallest safe way to record it, proposed and not built:**
+
+* a JSONL file per ticket, `logs/paths/<ticket>.jsonl`, one line per
+  existing exit-check pass (the same ~3s cadence that already calls
+  `update()` - no new timer, no new thread):
+  `{"ts":..., "bid":..., "ask":..., "mid":..., "stop":..., "target":..., "mfe":..., "mae":...}`
+* appended and flushed as each line is written, so a crash loses at most
+  one line rather than the file;
+* hard cap ~5,000 lines (~4 hours at 3s) and the file closed on exit;
+* the closed record gains one string field, `path_file`, pointing at it -
+  a reference, not the samples, so `paper_account.json` does not grow;
+* a write failure is logged once per ticket and then the recorder
+  disables itself for that ticket. Recording must never raise into
+  `enforce_exits()`; a diagnostic that can block a stop-out is worse than
+  no diagnostic.
+
+Cost: ~120 bytes per line, ~80 lines for a four-minute trade, ~600KB
+worst case. No behaviour change, no new dependency.
+
+### 5. REPLAY - ORIGINAL, (a) BREAKEVEN, (b) TRAILING
+
+Rules, applied to the tick path with the real cost model:
+
+* **(a) breakeven**: when the trade first reaches **+0.5R**, set the stop
+  to **entry +/- the round-trip cost** (never to raw entry - that would
+  book a loss on a "breakeven" exit). One move only.
+* **(b) trailing**: when the trade first reaches **+0.5R**, set the stop
+  **0.5R behind the best price since entry**, and keep tightening it as
+  the best improves, never loosening.
+* pessimistic ordering on every tick: **stop before target**.
+* if neither rule fires before the real close, the real close stands.
+
+| Set | Rule | Trades | Win % | Avg win | Avg loss | Net R | PF (R) | Net money |
+|---|---|---|---|---|---|---|---|---|
+| earlier 34 | original | 34 | 64.7% | +0.217R | -0.572R | **-2.098R** | 0.69 | -118.16 |
+| earlier 34 | (a) BE | 34 | 64.7% | +0.217R | -0.572R | -2.098R | 0.69 | -118.15 |
+| earlier 34 | (b) trail | 34 | 64.7% | +0.217R | -0.572R | -2.098R | 0.69 | -118.15 |
+| run 10 | original | 10 | 70.0% | +0.076R | -0.839R | **-1.987R** | 0.21 | -63.81 |
+| run 10 | (a) BE | 10 | 70.0% | +0.076R | -0.839R | -1.987R | 0.21 | -63.81 |
+| run 10 | (b) trail | 10 | 70.0% | +0.076R | -0.839R | -1.987R | 0.21 | -63.81 |
+| combined 44 | original | 44 | 65.9% | +0.183R | -0.626R | **-4.085R** | 0.56 | -181.97 |
+| combined 44 | (a) BE | 44 | 65.9% | +0.183R | -0.626R | -4.085R | 0.56 | -181.96 |
+| combined 44 | (b) trail | 44 | 65.9% | +0.183R | -0.626R | -4.085R | 0.56 | -181.96 |
+| **strategy exits only** | original | **8** | **0.0%** | n/a | **-1.011R** | **-8.087R** | **0.00** | **-389.06** |
+| strategy exits only | (a) BE | 8 | 0.0% | n/a | -1.011R | -8.087R | 0.00 | -389.05 |
+| strategy exits only | (b) trail | 8 | 0.0% | n/a | -1.011R | -8.087R | 0.00 | -389.05 |
+
+The `+0.01` on (a)/(b) is rounding of the modelled resting exit cost,
+not an improvement.
+
+**The three columns are the same column.** Every one of the 44 replays
+exited at the same reason and price as the original, because the +0.5R
+arm condition was never satisfied. A rule with zero activations is
+neither supported nor refuted by this sample; it is simply **untested**.
+
+The 44-trade line is also not a strategy result: 36 of those trades were
+closed by a person. Split by who closed:
+
+| Closer | Trades | Money | Net R |
+|---|---|---|---|
+| operator | 36 | **+207.09** | +4.001R |
+| bot (all STOP) | 8 | **-389.06** | -8.087R |
+
+So the ledger's small overall loss is 36 discretionary closes that
+scratched small profits against 8 strategy stops that each lost a full
+R. The strategy sample is 0 wins from 8.
+
+**Limitations, stated plainly:**
+
+* **Tiny sample.** 8 real strategy exits, 0 wins. No exit rule can be
+  judged on that, with or without a replay.
+* **The arm condition never fires**, so (a) and (b) were evaluated on
+  zero trades. This is an absence of evidence, not evidence of absence.
+* **A replay cannot model fills between quotes.** The path is the
+  broker's tick stream, but our fills are hypothetical: a resting stop
+  needs the market to trade *through* the level, and a fast move can gap
+  past it. The replay assumes the stop fills exactly at the stop plus
+  the modelled cost. In a live engine a gap fills worse, never better.
+* **No spread widening, no slippage beyond the fixed model, no queue.**
+  Gold at 07:09Z is not the same book as gold at the London fix.
+* **MFE/MAE depend on the tick archive**, not on our record (section 4).
+* **36/44 "original" trades are operator decisions**, so the original
+  baseline is not a strategy baseline either.
+
+### 6. WHAT THE NUMBERS SAY
+
+1. **Exit management is not the problem in this sample.** Every loser had
+   already given up almost the whole R before any exit rule could arm.
+   The lever is entry selection, not the stop.
+2. **+0.5R is above the sample's ceiling.** The best trade of 44 reached
+   0.43R. A 0.5R arm can never be tested here; even a 0.25R arm would
+   have fired on 0 of the 8 stops.
+3. **The 70% win rate in the current run is an artifact of the
+   dashboard.** 8 of its 10 closes are human. Its honest strategy content
+   is two stop-outs for -62.16.
+4. **The daily loss limit was never approached** (worst run drawdown
+   -63.81 against a 3% limit of ~318), so nothing here argues for
+   loosening a safety.
+
+### 7. PROPOSAL ONLY - HOW BREAKEVEN / TRAILING WOULD WORK LIVE
+
+Not built. No code changed. This is the design I would implement after
+approval, with the parts that must not be got wrong called out.
+
+**7.1 Where it hooks.** In `core/signals.py::enforce_exits()`, immediately
+**before** `broker.update_all(prices)`:
+
+```python
+broker.manage_stops(prices)     # moves stops toward profit, never away
+broker.update_all(prices)       # unchanged: stop before target, BOT, slip=False
+```
+
+`manage_stops()` lives in `paper/broker.py` beside `update_all()`. It is
+a no-op unless `config.STOP_MANAGEMENT_ENABLED` is true, so the default
+build behaves exactly as today and the current run is unaffected.
+
+**7.2 State, per position, persisted.** `initial_stop_loss` (the stop at
+open, never changed), `stop_reason` (`None` = original stop,
+`"STOP_BREAKEVEN"`, `"STOP_TRAIL"`), `trail_best` (best price seen since
+open, in the trade's favour), `be_armed` (bool). There are **two**
+schemas and both must carry all four: `PaperPosition.to_dict()` for the
+closed record, and `position_to_dict()` in `paper/persistence.py` for
+the open book - that one is an explicit whitelist, and it has silently
+dropped new fields before (uid, profile, version, session). A reloaded
+position that forgets `initial_stop_loss` is the bug this section exists
+to prevent: it would make the basket target and the open-risk cap read a
+breakeven stop as zero risk.
+
+**7.3 Invariants - each one is a test.**
+
+* **One way only.** BUY: new stop > old stop. SELL: new stop < old stop.
+  Anything else is refused, logged at debug, and the old stop stays.
+  This applies across restarts too: the loaded stop is a floor, not a
+  suggestion.
+* **SL and TP always present.** A position never enters
+  `manage_stops()` without both; if either is missing it is skipped and
+  reported, exactly as `open()` already refuses a trade with no stop.
+* **No size change, no partial, no re-entry, no new order type.** The
+  stop is a field on the paper position, same as today. TP is untouched.
+* **`mark_to_market()` stays read-only.** It may re-price, it may never
+  move a stop; the dashboard's refresh path must not be able to tighten
+  a stop just by being viewed.
+* **Checked at the existing exit-check interval** (~3s, the scan
+  heartbeat), in the same pass that can close the position - not on a
+  new timer, and not in the heavy/600s path.
+* **Target wins over a moved stop on the same tick? No.** `update()`
+  already resolves stop before target pessimistically and that ordering
+  is not changed.
+
+**7.4 The two places that must keep using the ORIGINAL stop.** This is
+the part that would silently break the risk system:
+
+* `risk/basket.py::_adaptive_target()` sums `abs(entry - stop_loss)` to get
+  the basket's dollar risk, then sets the target to
+  `max($0.40, 0.5 * risk_total)`. Move one stop to breakeven and that
+  risk goes to ~0, the basket target collapses to the $0.40 floor, and
+  `unrealised()/dollar_risk` explodes as a denominator. The basket would
+  start flattening everything on the first uptick.
+* `explorer.py::_position_risk_money()` measures the 2.0% open-risk cap
+  the same way. A moved stop lowers measured open risk and **loosens the
+  cap**, admitting more positions than the cap allows.
+
+Both must read `initial_stop_loss` when present (a single
+`position.risk_stop` property is the smallest change). `initial_stop_loss`
+is therefore not bookkeeping; it is the number the safety limits depend
+on.
+
+**7.5 Ledger and reporting.** Extend `CLOSE_REASONS` with
+`STOP_BREAKEVEN` and `STOP_TRAIL`, and extend the `close_kind()` BOT arm
+to include them - otherwise they classify as `OTHER_EXIT` and vanish
+from strategy statistics. Close with `slip=False, closed_by=BOT` so the
+existing resting-exit cost is charged. `paper/metrics.py` and the
+dashboard should show the three stop kinds separately; `STOP` keeps its
+current meaning (the original stop was hit), so the comparison between
+runs stays meaningful.
+
+**7.6 Defaults.** Off. `STOP_MANAGEMENT_ENABLED = False`,
+`BREAKEVEN_AT_R = 0.5`, `TRAIL_DISTANCE_R = 0.5`, all in `config.py`
+beside the other paper settings, so a run is switched on by config and
+not by editing logic.
+
+**7.7 Tests that can fail.** Each is written to fail against a plausible
+buggy implementation, not to confirm the happy path:
+
+1. `test_stop_never_moves_away` - BUY, stop 3992, price 4004 (arms), then
+   price 3996; the stop must still be the armed level, not 3992.
+2. `test_be_arms_exactly_at_half_r` - at +0.49R unchanged; at +0.50R the
+   stop is `entry + cost` for a BUY (and `entry - cost` for a SELL, the
+   sign-error guard).
+3. `test_be_exit_is_not_a_full_loss` - arm, then trade back through the
+   stop: `close_reason == "STOP_BREAKEVEN"`, `close_kind == "STRATEGY_EXIT"`,
+   `closed_by == "BOT"`, `exit_cost > 0`, `-0.05 <= r_multiple <= 0.05`.
+4. `test_trail_locks_in_profit` - price to +2.0R then back 0.5R: closes
+   `STOP_TRAIL` at about +1.5R minus cost (`1.3 <= R <= 1.6`).
+5. `test_target_still_fires` - after the stop has moved, a target touch
+   still closes `TARGET` at the target price; TP was never altered.
+6. `test_basket_target_uses_initial_stop` - arm one position, then assert
+   `_adaptive_target()` risk and the basket target are unchanged from
+   before the move. This is the regression that stops the $0.40 collapse.
+7. `test_open_risk_cap_uses_initial_stop` - arm a position, assert
+   `_open_risk_check()["open_risk_money"]` is unchanged, i.e. the cap did
+   not loosen.
+8. `test_persistence_roundtrip` - save, reload, assert all four fields
+   survive and a reloaded position still refuses a loosening move.
+9. `test_flag_off_is_bit_for_bit_today` - with the flag off, the +0.5R
+   path then retrace closes `STOP` at the original stop with the same
+   money; this is the guard that the current run's semantics do not move
+   under it.
+10. `test_mark_to_market_never_moves_a_stop` - call only
+    `mark_to_market()` at a favourable price and assert the stop is
+    untouched (the read-only display path).
+11. `test_manage_stops_ignores_positions_without_sl_or_tp` - no crash,
+    no close, position reported as skipped.
+
+Targeted files only (`tests/test_stop_management.py`, plus the existing
+basket/explorer/persistence tests that must keep passing). No full suite.
+
+**7.8 Rollout, if approved.** Land the code with the flag off, run the
+targeted tests, then start a labelled `RUN_BREAKEVEN_<date>` at the next
+planned restart **with the book flat**, same caps, same 3% daily limit,
+same size, same basket rule. Compare on `STOP` vs `STOP_BREAKEVEN` vs
+`STOP_TRAIL` counts, net R and PF, over at least 20 strategy exits.
+
+### 8. RECOMMENDATION - **DO NOT START `RUN_BREAKEVEN` ON THIS EVIDENCE**
+
+The replay supports no run:
+
+* the arm never fired, so the rule is untested, not validated;
+* the honest strategy sample is 0 wins from 8, which cannot carry a
+  change;
+* the observed failure mode is entry quality (MAE ~1R with MFE ~0.1R),
+  which a stop rule cannot fix. A breakeven stop on these trades would
+  have changed nothing - they never got to breakeven.
+
+What would justify reconsidering: **at least 20 strategy exits, with
+either >= 30% reaching +0.5R before the stop, or >= 15 trades showing
+MFE >= 0.5R**. The cheapest path there is section 4's path recorder
+(no behaviour change), two or three hands-off sessions, then this same
+analysis on our own data instead of the broker's archive.
+
+If the entries improve and trades start reaching +0.5R, (b) trailing is
+the more interesting of the two: it is the only variant that can convert
+a give-back into a locked gain. (a) breakeven mostly converts a small
+win into a scratch, and on a 0.18R average win it would have to stop a
+lot of full-R losses to pay for itself - which this sample never lets us
+observe.
+
+### 9. OPERATOR CLOSES IN THIS RUN - CONTAMINATION, NOT PERFORMANCE
+
+The 8 human closes in `RUN_AUTOPROFIT_2026-10-27`:
+
+| Ticket | Reason | Via | Money | R |
+|---|---|---|---|---|
+| 1000038 | CLOSE ALL | dashboard button | +1.17 | +0.02 |
+| 1000039 | CLOSE ALL | dashboard button | +1.91 | +0.03 |
+| 1000040 | CLOSE ALL | dashboard button | +4.20 | +0.13 |
+| 1000041 | CLOSE ALL | dashboard button | +4.38 | +0.13 |
+| 1000042 | CLOSE ALL | dashboard button | +3.77 | +0.09 |
+| 1000043 | CLOSE ALL | dashboard button | +3.94 | +0.10 |
+| 1000044 | CLOSE ALL | dashboard button | -22.71 | -0.49 |
+| 1000045 | HUMAN CLOSE | - | +1.69 | +0.04 |
+
+No agent close and no agent trade was issued in this run. These eight
+are recorded as `closed_by=operator`, `close_kind=MANUAL_CLOSE`, and are
+excluded from every strategy figure above. The run's -63.81 is **seven
+scratches worth +21.06, one loss taken by hand of -22.71** (operator net
+-1.65), against **2 bot stops worth -62.16**.
+
+For the record: a labelled run is only comparable if nobody presses
+Close. An emergency flatten is legitimate; it needs a note in this file
+when it happens, because the ledger cannot tell an emergency from a
+scratch.
+
+### 10. WHAT WAS NOT DONE
+
+No engine restart, no config change, no live behaviour change, no code
+change, no order, no close, no edit to `data/paper_account.json` or the
+governor. The basket rule `max($0.40, 0.50 x basket dollar risk)` with
+70% near a level and 60% after 2.0 ATR, the 12-bar cooldown, the stops
+and the 3.0% daily loss limit are all unchanged. The only writes were the
+temp snapshot and the replay/tick
+reads, plus this document. No test suite was run because nothing was
+changed; the analysis itself is a read-only script
+(`replay_analysis.py`) whose output is frozen in `replay_results.json`.
+
+---
+
 ## 0n. 2026-10-27 07:05 UTC - ENGINE OUTAGE, ROLLOVER, RUN_AUTOPROFIT_2026-10-27
 
 > ## RUN STATUS: **LIVE - 2 CLOSED, 2 OPEN at 07:18Z**
@@ -56,6 +510,9 @@ news and the FOMC coverage warning; 0h for the risk feed.
 > The governor rolled to 2026-10-27 at the restart and allows trading.
 > Entries were enabled at 07:08Z. The first two trades hit their stops;
 > the second pair is open. Operator-close alert: **CLEAR**.
+>
+> **This box is the 07:18Z snapshot. By 07:44Z the same run had 8 operator
+> closes and is flat - the alert is no longer CLEAR. See 0o.**
 
 ### 1. WHY THE ENGINE WAS STOPPED - OS POWER TRANSITION, NOT A CRASH
 
