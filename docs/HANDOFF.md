@@ -2,32 +2,40 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-27 08:25 UTC: MEASUREMENT/REPLAY COMPLETE, MANUAL-CLOSE
-COUNTER BUILT, NO LIVE CHANGE, NO RESTART. The book is FLAT: 0 open,
-50 closed, balance 10,560.12. `RUN_AUTOPROFIT_2026-10-27` closed 16
-trades, of which **14 were operator closes and 2 were bot stops** (87.5%
-contaminated); the operator flattened the last four (`1000048-1000051`)
-at 08:08:20-08:08:33Z with CLOSE ALL. The 46-trade replay in 0p finds **no
-variant that helps**: the 8 bot-resolved trades are identical under
-every threshold (-8.087R, PF 0.00, 0/8 wins) because their best
-excursion was 0.141R, below every trigger; the only variants that fire
-touch operator exits and make them worse. **No `RUN_BREAKEVEN` is
-recommended, and no threshold changed.** The activity report now reads
-`closed_by`/`close_kind` instead of pattern names, and shows a per-run
+**Current state 2026-10-27 08:38 UTC: 20.00-USD / 0.02-LOT REPLAY AND
+MONTE CARLO COMPLETE, MICRO_20 DESIGNED, NOT BUILT. NO LIVE CHANGE, NO
+RESTART. The book is FLAT: 0 open, 54 closed, balance 10,587.21. The 8
+closes after the 0p snapshot (`1000048-1000055`) are included in the new
+replay and split 6 operator / 2 bot. At 20.00 and fixed 0.02 lots,
+replaying all 54 closes ruins the account on the 8th close
+(`1000009`): the balance path is 20.00 -> 23.77 -> 27.59 -> 27.99 ->
+28.21 -> 21.50 -> 14.43 -> 2.31 -> **-9.76** on real costs (harsh
+-11.44). A margin-feasible replay at 1:500 opens only 4 of the 54
+closes and then cannot open another 0.02 lot ($15.98 margin against a
+$5.35 balance); at 1:100 no trade opens at all ($79.92 margin against
+$20.00). All 8 bot stops risked 44-119% of the 20.00 start (median
+58.5%), and the 5,000-path Monte Carlo ruins the account in **100% of
+paths within 20 trades**, with median and both percentiles at 0.00
+because two losses exceed the balance. The MICRO_20 profile and a 25%
+`MIN_LOT_RISK` gate are designed in 0q, **not built**; at 25% of 20.00
+($5.00) every recorded bot trade is refused, so the profile as
+specified would open nothing. **The finding is that 20.00 cannot carry
+0.02 lots on XAUUSD at these stops; it is not an edge question.** The
+activity report still reads `closed_by`/`close_kind` and shows a per-run
 MANUAL_CLOSE counter; that Python change takes effect at the next
-restart, so the running process still reports 50 bot / 0 manual. A
-record-only decision recorder is designed in 0p, **not built**. The
-recommendation is a STANDARD-profile run at the next flat restart,
-labelled separately from the explorer book. One side effect is
-disclosed in 0p section 9: three runs of a targeted test wrote **21
-fabricated rows into the live `outcomes` table** (ids 135-155), so the
-watcher's `closed_this_run` reads 37 for a 16-close run; the broker,
-the balance and this document's figures do not read that table, and the
-rows were not deleted without approval. See 0o for the tick-level
-MFE/MAE and the +0.5R replay; 0n for the outage forensics, restart
-verification, governor rollover, data-freshness reconciliation and the
-run register; 0m for the proofs; 0l for the hands-off register; 0k for
-the opening-balance seed, the CLOSE ALL audit trail, the
+restart, so the running process still reports 54 bot / 0 manual. One
+side effect is disclosed in 0p section 9: three runs of a targeted test
+wrote **21 fabricated rows into the live `outcomes` table** (ids
+135-155), so the watcher's `closed_this_run` reads 37 for a 16-close
+run; the broker, the balance and this document's figures do not read
+that table, and the rows were not deleted without approval. See 0q for
+the 20.00 replay, the Monte Carlo, the MICRO_20 design and the sizing
+arithmetic; 0p for the low-threshold replay, the MANUAL_CLOSE counter
+and the test-database disclosure; 0o for the tick-level MFE/MAE and the
++0.5R replay; 0n for the outage forensics, restart verification,
+governor rollover, data-freshness reconciliation and the run register;
+0m for the proofs; 0l for the hands-off register; 0k for the
+opening-balance seed, the CLOSE ALL audit trail, the
 manual-vs-strategy split, journal isolation, the concurrent
 `open_at_entry` fix and the SQLite report; 0j for the earlier restart
 verification, the CLOSE ALL forensics, the halt arithmetic, the
@@ -57,6 +65,422 @@ coverage warning; 0h for the risk feed.
 >
 > Both figures are now on screen together, the honest one labelled as the one to
 > quote. **No profit figure from this ledger is a result of the strategy yet.**
+
+---
+
+## 0q. 2026-10-27 08:38 UTC - 20.00 USD at 0.02 lots: replay, 5,000-path Monte Carlo, MICRO_20 design, sizing arithmetic
+
+> ## RUN STATUS: **MEASUREMENT ONLY. NO LEDGER, DATABASE, CONFIG OR ORDER WAS TOUCHED. NO RESTART. NOTHING FROM STEP 3 WAS BUILT.**
+> ### START 20.00 / FIXED 0.02 LOTS / XAUUSD: **RUINED ON THE 8TH CLOSE** (`1000009`). RAW PATH ENDS AT **-9.76** (REAL) / **-11.44** (HARSH).
+> ### MARGIN AT 1:500: **$15.98 PER 0.02 LOT**, so only one position fits and only 4 of 54 closes are reachable; at 1:100 the margin is **$79.92**, so no trade opens at all.
+> ### MONTE CARLO: **P(HIT ZERO) = 100% WITHIN 20, 50 AND 100 TRADES**; median and p10/p90 ending balance are all **0.00**.
+> ### THE BOT'S 8 STOPS RISK **44%-119% OF THE 20.00 ACCOUNT** EACH. THE 40% CHECK FAILS ON EVERY ONE.
+> ### MICRO_20 + `MIN_LOT_RISK` AT 25% OF BALANCE IS DESIGNED BELOW AND WOULD **REFUSE ALL 10 RECORDED BOT TRADES AT $20.00**. THAT IS THE GATE WORKING, NOT A BUG.
+
+### 1. WHAT WAS REPLAYED, AND HOW
+
+The user asked for the earlier set, the current run, and the operator
+closes kept separate. The replay uses two frozen snapshots and touches
+no live file:
+
+| Item | Value |
+|---|---|
+| Earlier set | `paper_account_rating_20261027_080153.json`, saved 2026-10-27T08:00:34Z, 46 closed (`1000002-1000047`) |
+| Current run | the 8 closes after that snapshot, `1000048-1000055`, read from `data/paper_account.json` at 08:38Z |
+| Total replayed | **54 closes**, ordered by `closed_at`; split **10 bot / 44 operator**; earlier 8 bot / 38 operator, current 2 bot / 6 operator |
+| Start / size | 20.00 USD, fixed **0.02 lots** on every trade, no compounding of size |
+| Contract / pip | 100 oz, pip 0.10, `pip_value` 10.00/lot -> **2.00 USD per 1.00 of price**, 0.20 per pip, 0.002 per tick |
+| Real costs | recorded `profit` scaled by `0.02 / 0.07`; the recorded entry and exit already carry the spread and slippage. The eight bot stop fills (six `STOP`, two `STRATEGY_EXIT` at the stop) calibrate the exit leg at **0.13 USD** per 0.02 lot (implied 0.126-0.131) |
+| Harsh costs | spread 0.75 pips (was 0.50) and slippage 0.8 pips (was 0.4) per leg -> **0.21 USD extra per trade** at 0.02 lots |
+| 1R | `abs(entry - stop) / 0.10 * 10.00 * 0.02` = `stop_dist * 2.00`, plus the 0.13 exit leg for a stop |
+| Margin | `lots * contract * price / leverage`, and `mt5.order_calc_margin` as the check |
+| Terminal | login 81753474, `Exness-MT5Trial10`, leverage **500**, margin mode 2, USD, contract **100**, tick value **0.1**, tick size **0.001**, min lot **0.01**, step **0.01** |
+| Stop-out | the terminal reports `margin_so_call=30.0%`, `margin_so_so=0.0%`; treated as a 30% margin call and **no forced stop-out**. These are account-reported values, not confirmed Exness policy |
+| Not modelled | swap, commission, requotes, and the real account's leverage (all items for the user to check) |
+
+The values above are the module's own: `config.INSTRUMENTS["XAUUSD"]`
+sets `pip=0.10`, `pip_value=10.0`, `contract=100`, `point=0.001`,
+`tick_size=0.001`, `tick_value=0.1`, and `risk/margin.py` computes
+`lots * contract * price / leverage`. The platform agrees with both the
+margin and the P/L formulas to the cent (section 8).
+
+### 2. PER-TRADE REPLAY AT 20.00 / 0.02 LOTS
+
+Ordered by close time. `stop risk` is the full stop loss at 0.02 lots,
+including the 0.13 exit leg; `% of 20` is that loss against the starting
+account. `bal real` / `bal harsh` are the arithmetic account paths, not
+a broker balance.
+
+| # | ticket | set | who | exit | stop dist | stop risk | % of 20 | net real | net harsh | bal real | bal harsh |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 1000002 | earlier | operator | CLOSE ALL | 7.63 | 15.40 | 77% | +3.77 | +3.56 | 23.77 | 23.56 |
+| 2 | 1000003 | earlier | operator | CLOSE ALL | 7.61 | 15.35 | 77% | +3.82 | +3.61 | 27.59 | 27.17 |
+| 3 | 1000004 | earlier | operator | CLOSE ALL | 9.48 | 19.09 | 95% | +0.40 | +0.19 | 27.99 | 27.36 |
+| 4 | 1000005 | earlier | operator | CLOSE ALL | 9.57 | 19.28 | 96% | +0.21 | +0.00 | 28.21 | 27.37 |
+| 5 | 1000006 | earlier | operator | OPERATOR FLAT FOR RESTART | 9.17 | 18.46 | 92% | -6.71 | -6.92 | 21.50 | 20.45 |
+| 6 | 1000007 | earlier | operator | OPERATOR FLAT FOR RESTART | 9.35 | 18.82 | 94% | -7.07 | -7.28 | 14.43 | 13.17 |
+| 7 | 1000008 | earlier | bot | STOP | 5.99 | 12.12 | 61% | -12.12 | -12.33 | 2.31 | 0.84 |
+| 8 | 1000009 | earlier | bot | STOP | 5.97 | 12.07 | 60% | -12.07 | -12.28 | **-9.76** | **-11.44** |
+| 9 | 1000010 | earlier | operator | CLOSE ALL | 9.51 | 19.15 | 96% | +5.04 | +4.83 | -4.72 | -6.61 |
+| 10 | 1000011 | earlier | operator | CLOSE ALL | 9.51 | 19.15 | 96% | +8.13 | +7.92 | 3.41 | 1.31 |
+| 11 | 1000012 | earlier | operator | OPERATOR FLAT FOR MIG RELOAD | 9.51 | 19.15 | 96% | +2.30 | +2.09 | 5.71 | 3.40 |
+| 12 | 1000013 | earlier | operator | OPERATOR FLAT FOR MIG RELOAD | 9.51 | 19.15 | 96% | +1.78 | +1.57 | 7.49 | 4.97 |
+| 13 | 1000014 | earlier | operator | CLOSE ALL | 9.51 | 19.15 | 96% | +4.38 | +4.17 | 11.87 | 9.14 |
+| 14 | 1000015 | earlier | operator | CLOSE ALL | 9.51 | 19.15 | 96% | +4.17 | +3.96 | 16.05 | 13.11 |
+| 15 | 1000016 | earlier | operator | CLOSE ALL | 3.78 | 7.70 | 38% | +3.07 | +2.86 | 19.12 | 15.97 |
+| 16 | 1000017 | earlier | operator | CLOSE ALL | 3.89 | 7.91 | 40% | +2.86 | +2.65 | 21.97 | 18.61 |
+| 17 | 1000018 | earlier | operator | CLOSE ALL | 4.90 | 9.93 | 50% | +2.02 | +1.81 | 24.00 | 20.43 |
+| 18 | 1000019 | earlier | operator | CLOSE ALL | 5.16 | 10.45 | 52% | +0.80 | +0.59 | 24.80 | 21.02 |
+| 19 | 1000020 | earlier | bot | STOP | 5.60 | 11.34 | 57% | -11.34 | -11.55 | 13.46 | 9.47 |
+| 20 | 1000021 | earlier | bot | STOP | 5.20 | 10.53 | 53% | -10.53 | -10.74 | 2.93 | -1.27 |
+| 21 | 1000022 | earlier | operator | CLOSE ALL | 9.83 | 19.79 | 99% | +6.34 | +6.13 | 9.27 | 4.86 |
+| 22 | 1000023 | earlier | operator | CLOSE ALL | 9.83 | 19.79 | 99% | +6.77 | +6.56 | 16.04 | 11.42 |
+| 23 | 1000024 | earlier | operator | CLOSE ALL | 10.54 | 21.21 | 106% | +2.49 | +2.28 | 18.53 | 13.70 |
+| 24 | 1000025 | earlier | operator | CLOSE ALL | 9.84 | 19.80 | 99% | +3.89 | +3.68 | 22.42 | 17.38 |
+| 25 | 1000026 | earlier | bot | STOP | 11.87 | 23.86 | 119% | -23.86 | -24.07 | -1.44 | -6.69 |
+| 26 | 1000027 | earlier | bot | STOP | 11.68 | 23.48 | 117% | -23.48 | -23.69 | -24.92 | -30.38 |
+| 27 | 1000028 | earlier | operator | CLOSE ALL | 7.03 | 14.18 | 71% | +4.88 | +4.67 | -20.04 | -25.71 |
+| 28 | 1000029 | earlier | operator | CLOSE ALL | 7.03 | 14.18 | 71% | +4.88 | +4.67 | -15.16 | -21.04 |
+| 29 | 1000030 | earlier | operator | CLOSE ALL | 9.27 | 18.67 | 93% | +1.62 | +1.41 | -13.53 | -19.62 |
+| 30 | 1000031 | earlier | operator | CLOSE ALL | 9.24 | 18.61 | 93% | +1.12 | +0.91 | -12.41 | -18.71 |
+| 31 | 1000032 | earlier | operator | CLOSE ALL | 9.91 | 19.95 | 100% | -0.25 | -0.46 | -12.66 | -19.17 |
+| 32 | 1000033 | earlier | operator | CLOSE ALL | 10.03 | 20.19 | 101% | -0.48 | -0.69 | -13.14 | -19.86 |
+| 33 | 1000034 | earlier | operator | CLOSE ALL | 9.92 | 19.96 | 100% | -0.22 | -0.43 | -13.37 | -20.30 |
+| 34 | 1000035 | earlier | operator | CLOSE ALL | 10.00 | 20.13 | 101% | -0.39 | -0.60 | -13.76 | -20.90 |
+| 35 | 1000036 | earlier | bot | STRATEGY_EXIT (stop) | 4.39 | 8.91 | 45% | -8.91 | -9.12 | -22.67 | -30.02 |
+| 36 | 1000037 | earlier | bot | STRATEGY_EXIT (stop) | 4.36 | 8.85 | 44% | -8.85 | -9.06 | -31.52 | -39.08 |
+| 37 | 1000038 | earlier | operator | MANUAL_CLOSE | 9.78 | 19.69 | 98% | +0.33 | +0.12 | -31.19 | -38.96 |
+| 38 | 1000039 | earlier | operator | MANUAL_CLOSE | 9.78 | 19.69 | 98% | +0.55 | +0.34 | -30.64 | -38.62 |
+| 39 | 1000040 | earlier | operator | MANUAL_CLOSE | 4.79 | 9.71 | 49% | +1.20 | +0.99 | -29.44 | -37.63 |
+| 40 | 1000041 | earlier | operator | MANUAL_CLOSE | 4.76 | 9.66 | 48% | +1.25 | +1.04 | -28.19 | -36.59 |
+| 41 | 1000042 | earlier | operator | MANUAL_CLOSE | 5.84 | 11.82 | 59% | +1.08 | +0.87 | -27.11 | -35.72 |
+| 42 | 1000043 | earlier | operator | MANUAL_CLOSE | 5.82 | 11.77 | 59% | +1.13 | +0.92 | -25.99 | -34.81 |
+| 43 | 1000045 | earlier | operator | MANUAL_CLOSE | 6.34 | 12.81 | 64% | +0.48 | +0.27 | -25.50 | -34.53 |
+| 44 | 1000044 | earlier | operator | MANUAL_CLOSE | 6.68 | 13.48 | 67% | -6.49 | -6.70 | -31.99 | -41.23 |
+| 45 | 1000046 | earlier | operator | MANUAL_CLOSE | 9.99 | 20.11 | 101% | +2.33 | +2.12 | -29.66 | -39.11 |
+| 46 | 1000047 | earlier | operator | MANUAL_CLOSE | 10.29 | 20.71 | 104% | +1.73 | +1.52 | -27.93 | -37.59 |
+| 47 | 1000048 | current | operator | MANUAL_CLOSE | 5.49 | 11.11 | 56% | +0.23 | +0.02 | -27.71 | -37.58 |
+| 48 | 1000049 | current | operator | MANUAL_CLOSE | 5.58 | 11.29 | 56% | +0.04 | -0.17 | -27.66 | -37.74 |
+| 49 | 1000050 | current | operator | MANUAL_CLOSE | 5.45 | 11.04 | 55% | +0.02 | -0.19 | -27.64 | -37.93 |
+| 50 | 1000051 | current | operator | MANUAL_CLOSE | 5.59 | 11.32 | 57% | -0.26 | -0.47 | -27.90 | -38.40 |
+| 51 | 1000052 | current | bot | STRATEGY_EXIT (basket) | 4.14 | 8.41 | 42% | +3.68 | +3.47 | -24.22 | -34.93 |
+| 52 | 1000053 | current | bot | STRATEGY_EXIT (basket) | 3.71 | 7.55 | 38% | +4.54 | +4.33 | -19.68 | -30.60 |
+| 53 | 1000054 | current | operator | MANUAL_CLOSE | 5.90 | 11.93 | 60% | -0.50 | -0.71 | -20.18 | -31.31 |
+| 54 | 1000055 | current | operator | MANUAL_CLOSE | 5.61 | 11.35 | 57% | +0.02 | -0.19 | -20.16 | -31.50 |
+
+Rows 9-54 are arithmetic after the account is already negative. A real
+broker would not have accepted them; section 4 shows what margin does.
+
+### 3. TOTALS BY GROUP
+
+Real costs:
+
+| Group | n | W/L | win % | avg win | avg loss | net | PF | break-even win % | path end | lowest |
+|---|---|---|---|---|---|---|---|---|---|---|
+| All 54 | 54 | 37/17 | 68.5 | +2.52 | -7.86 | **-40.16** | 0.70 | 75.7% | -20.16 | -31.99 |
+| Earlier 46 | 46 | 31/15 | 67.4 | +2.74 | -8.85 | **-47.93** | 0.64 | 76.4% | -27.93 | -31.99 |
+| Current 8 | 8 | 6/2 | 75.0 | +1.42 | -0.38 | +7.77 | 11.23 | 21.1% | 27.77 | 20.00 |
+| **Bot 10** | 10 | **2/8** | **20.0** | **+4.11** | **-13.89** | **-102.94** | **0.07** | **77.2%** | -82.94 | -91.16 |
+| Earlier bot 8 | 8 | 0/8 | 0.0 | - | -13.89 | -111.16 | 0.00 | n/a (no wins) | -91.16 | -91.16 |
+| Operator 44 | 44 | 35/9 | 79.5 | +2.43 | -2.49 | +62.78 | 3.81 | 50.5% | 82.78 | 14.43 |
+
+Harsh costs (spread +50%, slippage doubled):
+
+| Group | net | PF | break-even win % | path end | lowest |
+|---|---|---|---|---|---|
+| All 54 | **-51.50** | 0.63 | 73.1% | -31.50 | -41.23 |
+| Earlier 46 | -57.59 | 0.58 | 78.2% | -37.59 | -41.23 |
+| Current 8 | +6.09 | 4.54 | 11.7% | 26.09 | 19.19 |
+| Bot 10 | -105.04 | 0.07 | 78.3% | -85.04 | -92.84 |
+| Operator 44 | +53.54 | 3.16 | 45.8% | 73.54 | 13.17 |
+
+Notes:
+
+* The current 8 flip from 6W/2L to 3W/5L under harsh costs: three
+  operator scalps (+0.23, +0.04, +0.02) become losses at 0.21 extra.
+  That is the whole "edge" of those three.
+* The operator group is profitable because the operator closes early
+  and often. It is **not** the bot's edge, and it is not tradable
+  without the person.
+* The bot's two wins are +0.44R and +0.60R, not +1R. At a 0.30
+  payoff ratio, the break-even win rate is 77%, not 50%.
+
+### 4. RUIN, MARGIN, MARGIN CALL AND THE 40% CHECK
+
+**Raw arithmetic path (all 54 closes, no margin constraint):**
+
+```
+20.00 -> 23.77 -> 27.59 -> 27.99 -> 28.21 -> 21.50 -> 14.43 -> 2.31 -> -9.76
+                                                                        ^ close #8, 1000009
+lowest -31.99 at close #44 (1000044); harsh: ruin at #8, ends -31.50, lowest -41.23
+```
+
+If only the bot trades are taken from 20.00, the account is ruined on
+the **second** bot stop: 20.00 - 12.12 - 12.07 = -4.19.
+
+**Margin at 0.02 lots (verified, not assumed):**
+
+| Leverage | Margin per 0.02 lot | Free margin at 20.00 | Can a trade open? |
+|---|---|---|---|
+| 1:500 (this demo) | **15.98** | 4.02 | one position only |
+| 1:100 | **79.92** | -59.92 | **no; not even one** |
+
+`mt5.order_calc_margin(BUY, XAUUSDz, 0.02, 3995.96)` returned **15.98**,
+and the formula `0.02 * 100 * 3995.96 / 500` gives 15.98. Peak recorded
+concurrency is **2 positions**, which needs 31.96 of margin: more than
+the whole account. The recorded baskets cannot be reproduced at $20.
+
+**Margin-feasible replay** (free-margin check at each open, 1:500,
+closes applied in recorded order):
+
+* Accepted: **4 of 54** (`1000002`, `1000004`, `1000006`, `1000008`);
+  refused: **50** for insufficient free margin.
+* End: **5.35** real / **4.51** harsh. The account is not negative, but
+  after `1000008` its balance is below the 15.98 margin for one 0.02
+  lot, so **it can never open another trade**. That is a dead account,
+  not a surviving one.
+* The tie-break matters little: `1000002` and `1000003` are concurrent
+  and nearly identical (+3.77 / +3.82).
+
+**Margin call / stop-out.** The terminal reports `margin_so_call=30%`
+and `margin_so_so=0.0%`. On the first trade the stop loss is 15.40, so
+equity at the stop is 4.60 against a 30% call level of 4.79: **the first
+stop is already a margin-call event**. With stop-out at 0% there is no
+forced liquidation on these prices; the loss is taken at the stop and
+the account is left below one position's margin. If the real account
+enforces a 50% stop-out instead, the forced close comes earlier and the
+account is smaller still. **Confirm the real account's margin call and
+stop-out levels; the 30% / 0% pair is what this terminal reports, not a
+policy this document can verify.**
+
+**The 40% check.** 51 of 54 stops risked more than 40% of the 20.00
+start. All 8 bot stops did:
+
+| | min | median | max |
+|---|---|---|---|
+| Bot stop risk, USD | 8.85 | 11.71 | 23.86 |
+| % of 20.00 | **44.2%** | **58.5%** | **119.3%** |
+| Bot all 10 (including the two wins' stops) | 7.55 (37.7%) | 10.94 (54.7%) | 23.86 (119.3%) |
+
+At the broker's **minimum** 0.01 lots the same stops risk **3.71-11.87
+USD = 18.5%-59.3% of 20.00** (median 38.1%). There is no lot size the
+broker will accept that makes a typical stop small against $20.
+
+**The 3% daily cap.** `MAX_DAILY_LOSS_PERCENT=3.0` at 20.00 is
+**0.60 USD**. A median bot stop is 11.71 (19.5x the cap), the smallest
+is 8.85 (14.8x) and the widest is 23.86 (39.8x). The cap is a halt
+after a realised loss, not a per-trade stop, so it cannot bound that
+loss: the first losing trade takes 44-119% of the account, then the day
+stops. The risk framework and the position size are arithmetically
+incompatible at $20.
+
+### 5. MONTE CARLO, 5,000 PATHS PER CELL
+
+Each path draws N trades with replacement from the pool, applying that
+trade's recorded dollar result at 0.02 lots (the R multiple and the stop
+risk come from the same trade, so this is a resample of net dollars).
+Ruin means the balance reached zero or below; the path stops there.
+Real costs shown; harsh costs in the note.
+
+| Pool | N | P(hit zero) | median end | p10 | p90 | median ruin trade |
+|---|---|---|---|---|---|---|
+| Bot 10 | 20 | **100.00%** | 0.00 | 0.00 | 0.00 | 2 |
+| Bot 10 | 50 | **100.00%** | 0.00 | 0.00 | 0.00 | 2 |
+| Bot 10 | 100 | **100.00%** | 0.00 | 0.00 | 0.00 | 2 |
+| Earlier bot 8 | 20/50/100 | **100.00%** | 0.00 | 0.00 | 0.00 | 2 |
+| All 54 | 20 | 55.72% | 0.00 | 0.00 | 40.48 | 8 |
+| All 54 | 50 | 80.74% | 0.00 | 0.00 | 33.49 | 13 |
+| All 54 | 100 | 92.92% | 0.00 | 0.00 | 0.00 | 15 |
+| Operator 44 | 20 | 0.28% | 48.75 | 30.20 | 65.54 | 11 |
+| Operator 44 | 50 | 0.52% | 91.43 | 62.88 | 118.69 | 12 |
+| Operator 44 | 100 | 0.46% | 162.43 | 122.08 | 199.71 | 11 |
+
+Harsh costs do not change the bot result (still 100% at all three
+horizons) and move All 54 to 59.88% / 86.06% / 95.84%.
+
+**How to read this.** The 100% is not an estimate of the bot's edge. It
+is a statement about size: 8 of 10 bot draws are -1R, the dollar risk
+per draw is 7.55-23.86 against a 20.00 balance, and two losses exceed
+the account. Any losing trade above roughly 30% of the account makes
+ruin the base case regardless of win rate. The sample is **10 bot
+closes, 8 of them losses**, and the 44 operator closes are the
+operator's decisions, not the strategy's: resampling All 54 or the
+operator set produces paths that survive and grow, and that is the
+contamination, not a second opinion about the bot.
+
+### 6. BREAK-EVEN WIN RATE
+
+| Pool | avg win | avg loss | break-even win % | actual win % |
+|---|---|---|---|---|
+| Bot 10 | +4.11 | -13.89 | **77.2%** | 20.0% |
+| Earlier bot 8 | no wins | -13.89 | n/a; 77% at the recorded 0.30 payoff | 0.0% |
+| All 54 | +2.52 | -7.86 | **75.7%** | 68.5% |
+| Operator 44 | +2.43 | -2.49 | 50.5% | 79.5% |
+
+At a 1:1 payoff the bot would need 50%; at its recorded 0.30 payoff
+(avg win 30% of avg loss) it needs 77%. It delivered 20%. The gap is
+the result, and it is larger than any cost assumption in this replay.
+
+### 7. MICRO_20 AND `MIN_LOT_RISK` - DESIGN ONLY, NOT BUILT
+
+The user asked for a design, not an implementation. Nothing below is
+built, and **nothing should be built until the balance/lot question in
+7.4 is settled**, because the profile as specified opens no trades.
+
+#### 7.1 The profile
+
+| Property | Design |
+|---|---|
+| Name / tag | `MICRO_20` (uppercase, stamped at open, never re-stamped) |
+| Balance | 20.00 USD, its own starting balance; never mixed with the 10,587.21 book |
+| Size | fixed **0.02 lots** on every trade, TP and SL mandatory (the broker already refuses a position without either) |
+| Run label | `MICRO_20_<YYYY-MM-DD>`, stamped at open (not close, so a midnight-spanning trade keeps its opening day) and persisted |
+| Own data files | `data/micro20/paper_account.json`, `data/micro20/micro20_state.json`, `data/micro20/algo_cortex.db`; selected by `ALGOCORTEX_PROFILE=MICRO_20` + `ALGOCORTEX_DATA_ROOT=data/micro20` at process start, so it is a **separate process**, not a flag on the live one |
+| Sample exclusion | `paper.metrics.EXCLUDED_PROFILES += ("MICRO_20",)` and a `run_label` filter; the Version 1 counter, the explorer report and the dashboard never include it |
+| No Close all | the server's CLOSE ALL handler and `tools/autopilot_watch.py` refuse with 409 when the profile is `MICRO_20`; the dashboard hides the button; the guard is server-side, not cosmetic |
+| Unchanged | `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, stops, 3% daily cap, every gate threshold. No strategy relaxation |
+| Safety fence | process refuses to start if `MT5_ENABLED` or `ALLOW_LIVE_ACCOUNT` is true, if leverage is below 1:500, or if the data root is the live `data/` |
+
+#### 7.2 `MIN_LOT_RISK`
+
+* **Placement:** new gate 5b in `core/decision.py`, immediately after
+  `PLAN_OR_SIZING` has produced entry, stop and lots, before
+  `REWARD_RISK`. It needs no market data beyond the plan.
+* **Formula:** `risk_usd = abs(plan["entry"] - plan["stop_loss"]) /
+  economics["pip_size"] * economics["pip_value"] * plan["lots"]`; refund
+  if `risk_usd > config.MICRO20_RISK_CAP_PERCENT / 100 * equity`.
+* **Limit proposed:** **25% of equity** (`5.00` at the 20.00 start).
+* **Refusal name:** `MIN_LOT_RISK`, class **SAFETY** in
+  `core/gate_policy.py` (it is a position-size ceiling, not a market
+  opinion), added to `GATE_ORDER` and `GATE_CLASSES`.
+* **Refuse, never shrink:** resizing to fit would create a position the
+  sizing never approved, the same rule `OPEN_RISK_CAP` follows.
+* **Record:** the verdict carries `risk_usd`, `risk_percent` and the
+  limit, so a refusal is auditable.
+
+#### 7.3 Files (planned)
+
+| File | Change |
+|---|---|
+| `micro20.py` (new) | profile module: `active()`, `run_label()`, `fixed_lots()`, `risk_cap_percent()`, `startup_reconcile()`, env flag, state file |
+| `config.py` | `MICRO20_STARTING_BALANCE=20.00`, `MICRO20_FIXED_LOTS=0.02`, `MICRO20_RISK_CAP_PERCENT=25.0`; `DATA_DIR`/`DB_DIR` env override |
+| `paper/broker.py` | `MICRO_20` profile tag, run label stamp, CLOSE ALL refusal hook |
+| `paper/persistence.py` | `run_label` in the position schema and the round trip |
+| `paper/metrics.py` | `MICRO_20` in `EXCLUDED_PROFILES`; `run_label` filter; `micro20_report()` |
+| `paper/autopilot.py` | separate `micro20` status block; never added to `sample` |
+| `core/decision.py` | gate 5b `MIN_LOT_RISK` |
+| `core/gate_policy.py` | `MIN_LOT_RISK` in `GATE_ORDER` and as `SAFETY` |
+| `server.py` | CLOSE ALL 409 in MICRO_20; status fields |
+| `tools/autopilot_watch.py` | show profile/run label; no CLOSE ALL for MICRO_20 |
+| `tests/test_micro20_profile.py` (new) | isolation, fixed lots, run label, no CLOSE ALL, leverage fence |
+| `tests/test_min_lot_risk_gate.py` (new) | formula, boundary at exactly 25%, refusal, no resize |
+| `tests/test_sample_wall.py` | new excluded profile and run label |
+| `tests/test_rule_name_agreement.py` | the new gate name is classified |
+| `tests/test_persistence_roundtrip.py` | `run_label` survives save/load |
+| `tests/test_close_attribution.py` | CLOSE ALL refused in MICRO_20 |
+| `tests/test_dashboard_figures.py` | the new block does not enter the standard figures |
+
+#### 7.4 The arithmetic that decides the design
+
+25% of 20.00 is **5.00**. The recorded bot trades risk **7.55-23.86**,
+so **all 10 are refused**. The gate would be doing exactly its job, and
+the profile would sit idle.
+
+| To pass the 25% gate at... | smallest bot stop | median bot stop | largest bot stop |
+|---|---|---|---|
+| 0.02 lots | 30.18 | **43.74** | **95.45** |
+| 0.01 lots (broker minimum) | 14.84 | 30.48 | 47.46 |
+
+So the options are:
+
+1. **Fund the profile at ~100.00** with 0.02 lots and the 25% gate: the
+   largest recorded stop (23.86) fits, margin is 15.98, and the profile
+   can actually trade. This is the only option that preserves the
+   user's lot size *and* a meaningful risk cap.
+2. **Keep 20.00 and drop to 0.01 lots**: margin falls to 7.99, but the
+   median stop is still 38.1% of the account, so the 25% gate refuses
+   most trades. A 60% cap would pass them, which is not a risk profile
+   worth running: two stops still end the account.
+3. **Keep 20.00 and 0.02 with a cap above 120%**: the gate stops
+   meaning anything.
+4. **Change the instrument or the stop policy**: out of scope and
+   against the instruction that stops stay.
+
+**Recommendation: do not build MICRO_20 at 20.00 / 0.02. If it is
+built, fund it at 100.00 or set the cap and lot size to a combination
+that can pass; do not lower the gate to make the account "work".**
+
+### 8. SIZING ARITHMETIC, FROM THE MODULES
+
+`risk/sizing.py` derives the per-lot money values:
+`pip_value = tick_value * (pip_size / tick_size) = 0.1 * (0.1 / 0.001)
+= 10.00` per lot. `risk/margin.py` computes
+`margin = lots * contract * price / leverage`.
+
+| Quantity | Formula | 0.02 lots | Check |
+|---|---|---|---|
+| Money per 1.00 price move | `100 * lots` | **2.00** | `order_calc_profit(..., +1.00)` = 2.00 |
+| Money per 5.00 move | `500 * lots` | **10.00** | `order_calc_profit(..., +5.00)` = 10.00 |
+| Money per pip (0.10) | `pip_value * lots` | **0.20** | 1.00 / 0.10 * 0.20 = 2.00 |
+| Money per tick (0.001) | `tick_value * lots` | **0.002** | 1000 ticks = 2.00 |
+| Stop 1000008 | `5.995 / 0.10 * 10 * 0.02` | **11.99** | + 0.13 exit = 12.12 actual |
+| Margin, price 3995.96, 1:500 | `0.02 * 100 * 3995.96 / 500` | **15.98** | `order_calc_margin` = 15.98 |
+| Margin, same price, 1:100 | `0.02 * 100 * 3995.96 / 100` | **79.92** | formula only; leverage is account-level |
+
+What each input does:
+
+* **Contract size (100 oz)** sets the P/L. `0.02 lots = 2 oz`, so a
+  $1 move is $2. If the real account's contract were 10 oz, every
+  dollar figure above would be one tenth and the account would look
+  ten times safer. This is the single value most worth confirming.
+* **Leverage** sets the **margin only**. 1:500 -> 15.98; 1:100 ->
+  79.92. It does not change the P/L of a given price move, and it does
+  not change the stop loss. Lower leverage does not make a trade
+  safer; it makes the same trade unaffordable.
+* **Fixed lots** bypass `RISK_PER_TRADE_PERCENT` in
+  `risk/sizing.fixed_lots()`. The stop alone then decides the loss, so
+  a wider stop is a proportionally larger dollar loss. That is the
+  mechanism behind the 44-119% figures.
+
+**Verified from the terminal** (login 81753474, Exness-MT5Trial10):
+contract 100.0, tick value 0.1, tick size 0.001, digits 3, volume min
+0.01, step 0.01, currency USD, leverage 500, margin mode 2. The margin
+and profit calls agree with the formulas to the cent.
+
+**Items to check in the Exness account (not assumed):**
+
+1. Contract size on the **real** XAUUSD symbol (100 oz here; confirm
+   the suffix the real account uses, e.g. XAUUSD vs XAUUSDz).
+2. Account leverage on the real account (500 here; 1:100 would make
+   0.02 lots impossible).
+3. Margin call and stop-out levels: this terminal reports 30% / 0.0%.
+   Confirm what Exness enforces and whether 0.0% means "no forced
+   stop-out" or "not reported".
+4. Whether margin is charged on bid or ask (immaterial at 0.02 lots but
+   state it).
+5. Commission and swap on gold, especially for positions held over
+   rollover; neither is in this replay.
+6. Whether the account is hedging or netting (`margin_mode=2` here);
+   it decides whether two concurrent positions each need full margin.
+7. Minimum lot and step on the real symbol (0.01 / 0.01 here).
+
+### 9. WHAT WAS NOT DONE, AND THE NEXT DECISION
+
+* No ledger, database, config, gate, threshold or order was changed.
+  No restart while flat or otherwise. No CLOSE ALL. No manual trade.
+* The 8 closes after the 0p snapshot are reported here; they were not
+  edited, and the live balance (10,587.21) is untouched.
+* Nothing from step 3 was built. `micro20.py` and the gate do not exist.
+* The 21 fabricated `outcomes` rows (ids 135-155) from the earlier test
+  runs are still in the live database; the isolation defect that let
+  `config.DATABASE_PATH` escape `tests/_isolation.py` is still open.
+  **Do not run tests that call `signals.close_position` until that is
+  fixed**, or a MICRO_20 sample will inherit the same contamination.
+* The decision the user owes: **fund ~100.00 at 0.02 lots, or keep
+  20.00 and accept 0.01 lots (and a cap above 25%), or drop the
+  profile.** At 20.00 / 0.02 the arithmetic says the account is ruined
+  on the 8th close, and the 25% gate says it should never open the
+  first one.
 
 ---
 
