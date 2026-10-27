@@ -2,22 +2,22 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-26 06:26 UTC: the book is FLAT (open=0,
-balance/equity 10,609.59) and the engine was RESTARTED at 06:19:56 UTC on
-commit `bd07730` (launcher PID 12788, worker 1492), launched with
-`ALGOCORTEX_EXPLORER=1`. The mandatory SL/TP, `BASKET_PROFIT` and
-bar-cooldown fixes in 0m are now LOADED and verified. Entries were
-**pre-armed at 06:25:52Z** (`enabled=true`, `state=WAITING`) at the
-operator's request. The governor is still HALTED on four consecutive
-losses, so every entry is still refused: 0 opened, 0 open, journal
-unchanged at 238 lines. The halt has NOT been cleared and clears
-automatically at **2026-10-27T00:00:00Z**. `RUN_AUTOPROFIT_2026-10-26` is
-registered in 0m and is set to sample automatically from the rollover; the
-planned window is **00:00Z-04:00Z on 2026-10-27** (3-4 hours), MANUAL_CLOSE
-in it: **0**. `RUN_HANDS_OFF_2026-10-26` (0l) remains the comparison
-baseline and is also still not live. See 0m for the proofs and the new run
-register; 0l for the hands-off register; 0k for the
-opening-balance seed, the CLOSE ALL audit trail, the manual-vs-strategy
+**Current state 2026-10-27 07:16 UTC: the engine was RESTARTED at
+07:05:18 UTC on commit `edbfc2f` (launcher PID 11484, worker 26272) with
+`ALGOCORTEX_EXPLORER=1`, after an OS power transition killed the previous
+process at 2026-10-26 20:25:16Z. The governor rolled automatically to
+2026-10-27: `allowed=true`, `halted=false`, streak 0, opening balance
+10,609.59. Entries were enabled at 07:08Z (`enabled=true`,
+`state=WAITING`). `RUN_AUTOPROFIT_2026-10-27` is now sampling under the
+mandatory SL/TP, `BASKET_PROFIT` and 12-bar cooldown rules; the first two
+trades (1000036/1000037) stopped out, and 1000038/1000039 are open. The
+planned window is **07:10Z-11:10Z on 2026-10-27** (3-4 hours), MANUAL_CLOSE
+in it: **0 so far**. `RUN_AUTOPROFIT_2026-10-26` sampled 0 trades and is
+superseded; `RUN_HANDS_OFF_2026-10-26` (0l) remains the comparison
+baseline. See 0n for the outage forensics, restart verification, governor
+rollover, data-freshness reconciliation, the new run register and the live
+per-trade table; 0m for the proofs; 0l for the hands-off register; 0k for
+the opening-balance seed, the CLOSE ALL audit trail, the manual-vs-strategy
 split, journal isolation, the concurrent `open_at_entry` fix and the SQLite
 report; 0j for the earlier restart verification, the CLOSE ALL forensics,
 the halt arithmetic, the corrected daily P/L and the explorer report; 0i for
@@ -46,6 +46,213 @@ news and the FOMC coverage warning; 0h for the risk feed.
 >
 > Both figures are now on screen together, the honest one labelled as the one to
 > quote. **No profit figure from this ledger is a result of the strategy yet.**
+
+---
+
+## 0n. 2026-10-27 07:05 UTC - ENGINE OUTAGE, ROLLOVER, RUN_AUTOPROFIT_2026-10-27
+
+> ## RUN STATUS: **LIVE - 2 CLOSED, 2 OPEN at 07:18Z**
+> ### MANUAL_CLOSE IN THIS RUN: **0**
+> The governor rolled to 2026-10-27 at the restart and allows trading.
+> Entries were enabled at 07:08Z. The first two trades hit their stops;
+> the second pair is open. Operator-close alert: **CLEAR**.
+
+### 1. WHY THE ENGINE WAS STOPPED - OS POWER TRANSITION, NOT A CRASH
+
+The previous process was last seen at 2026-10-26 20:25Z. The Windows
+System log shows the cause:
+
+| Time (UTC) | Event | Meaning |
+|---|---|---|
+| 2026-10-26 20:25:16 | User32 **1074** | `Explorer.EXE` initiated a **power off** of DESKTOP-4S8SBCF, reason Other (Unplanned), type `power off` |
+| 20:25:18 | Application Popup | `SystemSettingsBroker.exe - Application Error` |
+| 20:25:30 | Kernel-Power **105** | power source change |
+| 20:25:33 | Winlogon **7002** | user log-off notification |
+| 20:25:34 | Kernel-Power **187** | a user-mode process called `SetSuspendState`/`SetSystemPowerState` |
+| 20:25:36 | Kernel-Power **42** | system entering sleep |
+| next | Kernel-Power **107** | system resumed |
+
+`LastBootUpTime` is still **2026-10-24T08:59:04Z**, so the machine did
+**not** reboot. Nothing restarted the engine after the power transition.
+The engine's error log contains only client `ConnectionResetError` noise;
+there is no Python traceback at the moment the process disappeared. The
+engine was terminated by the OS transition, not by a code defect.
+
+### 2. BOOK FLAT BEFORE THE RESTART
+
+From `data/paper_account.json` (saved 2026-10-26 06:19:58):
+
+| Field | Value |
+|---|---|
+| Open positions | **0** |
+| Closed | 34 |
+| Balance | 10,609.59 |
+| Starting balance | 10,727.75 |
+| `next_ticket` | 1000032 (live next ticket after the 34th close: 1000036) |
+
+### 3. RESTART AND SAFETY VERIFICATION
+
+Restarted **once** at **2026-10-27T07:05:18Z** with
+`ALGOCORTEX_EXPLORER=1`:
+
+| Check | Observed |
+|---|---|
+| Launcher / worker PID | **11484 / 26272** |
+| Logs | `logs/engine_20261027_070518.{out,err}.log` |
+| `can_reach_broker` | **false** |
+| `mt5_enabled` | **false** |
+| `allow_live_account` | **false** |
+| Account mode | **DEMO**, `mode_ok=true` |
+| Scanner | running, passes rising |
+| Open positions | 0 |
+| MiG heartbeat | `engine_up=true`, `scanner_running=true` |
+| News | **OK 3/4** sources (FRED unconfigured, no key); `blocks_trading=false` |
+| Caps | 8 open / 4 same-direction / 2.0% open risk / 0.5% risk per trade / **3.0% daily loss** / min R:R 1.5 |
+| Execution | `paper`; MT5 backend disabled |
+
+### 4. GOVERNOR ROLLOVER - CLEARED AUTOMATICALLY, NOT BY HAND
+
+Before the restart, `logs/governor.json` still held 2026-10-26:
+`halted=true`, 4 consecutive losses, 14 trades. `Governor.__init__`
+calls `_roll_day_if_needed()` (risk/governor.py line 172), so the new
+process rolled the day on start. After the restart:
+
+| Field | Value |
+|---|---|
+| `allowed` | **true** |
+| `halted` | **false** |
+| `day` | **2026-10-27** |
+| `consecutive_losses` | 0 |
+| `trades_taken` | 0 |
+| `realised_pnl` | 0.0 |
+| `starting_balance` | **10,609.59** |
+| `halt_reason` | null |
+
+`resume()` was **not** called and `logs/governor.json` was **not**
+edited. The halt cleared because the local date rolled, which is the
+designed path.
+
+### 5. DATA FRESHNESS - HEALTH SAYS DEGRADED, THE DECISION PATH IS FRESH
+
+`/api/health` reports `status=degraded`, `stale=true`, `age_hours=586.4`,
+"market is open but the newest bar is 586h old". That block is built
+by `server.py::_data_freshness_payload()` from the **backtest CSV store**
+`data/history/XAUUSD/*.csv`:
+
+| Series | Bars | Last bar | Last file write |
+|---|---|---|---|
+| M15 | 6,504 | 2026-10-02 20:45 (`1790973900`) | 2026-10-04 00:41 |
+| H1 | 1,627 | 2026-10-02 20:00 | 2026-10-04 00:41 |
+| H4 | 440 | 2026-10-02 20:00 | 2026-10-04 00:41 |
+
+The live decision path does **not** read that store. The scanner calls
+`analysis.analyse_instrument()` -> `data.fetcher.full_instrument()` ->
+the assigned provider's live `candles()` call. At 07:08Z
+`/api/analyze/XAUUSD` returned:
+
+| Timeframe | Bars | Newest open | Age | `stale` |
+|---|---|---|---|---|
+| D1 | 300 | 1792972800 | 427.9 min | false |
+| H4 | 300 | 1793059200 | 187.9 min | false |
+| H1 | 300 | 1793080800 | 7.9 min | false |
+| M15 | 300 | 1793083500 | 7.9 min | false |
+| M5 | 300 | 1793084400 | 2.9 min | false |
+| M1 | 300 | 1793084760 | 0.9 min | false |
+
+`/api/candles/XAUUSD?timeframe=M15` also returned fresh bars through
+`1793083500`. **Conclusion: the decision data is sound; the `degraded`
+flag is a reporting gap in `/api/health` (it reads the stale backtest
+store, not the live feed). No trading defect was found and no engine
+code was changed for it.** It is recorded here so the flag is not
+mistaken for a reason to stop the run.
+
+### 6. RUN REGISTER - RUN_AUTOPROFIT_2026-10-27
+
+| Field | Value |
+|---|---|
+| Label | `RUN_AUTOPROFIT_2026-10-27` |
+| Declared / sampling started | **2026-10-27T07:08Z** (entries enabled) |
+| Mode | EXPLORER, hands-off; basket profit taking ON; no operator closes |
+| Baseline balance / equity | 10,609.59 / 10,609.59 |
+| Baseline open / closed | **0 / 34** (all 34 are PRE-RUN and excluded) |
+| First ticket / next ticket | **1000036** / 1000036 |
+| Journal lines | Today's file 0 at declaration; 26th file 982 |
+| Engine restart | 2026-10-27T07:05:18Z, commit `edbfc2f`, PIDs 11484/26272 |
+| Entries enabled | **2026-10-27T07:08Z** (`enabled=true`, `state=WAITING`) |
+| Planned sampling window | **2026-10-27T07:10Z - 11:10Z** (3-4 h) |
+| Ledger P/L before the run | **-118.16** (34 pre-run trades) |
+| Pre-run close causes | **28 manual / 6 strategy / 0 other** |
+| Pre-run win/loss | 22 wins +261.69 / 12 losses -379.85; costs 2.76 |
+| Largest pre-run win / loss | 1000011 +28.46 / 1000026 -83.52 |
+
+`RUN_AUTOPROFIT_2026-10-26` sampled **0** trades (the halt never cleared
+while that process was alive) and is **superseded**. The 34 pre-run
+trades are not part of this run.
+
+### 7. PER-TRADE REPORT - FIRST TRADES
+
+| ticket | opened | session | dir | entry | stop | target | close reason | net R | costs | cooldown before next entry | would_have_blocked_by |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1000036 | 2026-10-27 07:09:03Z | asia | SELL | 4000.331 | 4004.723 | 3993.743 | **STOP** | -1.01 | 0.46 | none (stop, not basket) | ENTRY_LOCATION, INTO_TREND, QUALITY_CHECKLIST, SESSION_TIME |
+| 1000037 | 2026-10-27 07:09:06Z | asia | SELL | 4000.365 | 4004.723 | 3993.828 | **STOP** | -1.02 | 0.46 | none (stop, not basket) | ENTRY_LOCATION, INTO_TREND, QUALITY_CHECKLIST, SESSION_TIME |
+| 1000038 | 2026-10-27 07:13:06Z | asia | SELL | 4004.790 | 4014.570 | 3990.120 | **OPEN** | — | — | — | INTO_TREND, QUALITY_CHECKLIST, SESSION_TIME |
+| 1000039 | 2026-10-27 07:13:09Z | asia | SELL | 4004.896 | 4014.676 | 3990.226 | **OPEN** | — | — | — | INTO_TREND, QUALITY_CHECKLIST, SESSION_TIME |
+
+Both closed trades hit their **stop**, not a target: the stop was
+4.392 / 4.358 away and the target 6.588 / 6.537 away, a 1.50 R:R.
+`close_reason=STOP`, `closed_by=bot`, `close_kind=STRATEGY_EXIT`,
+`exit_cost=0.46` each. No operator close has occurred.
+
+### 8. RUNNING STATISTICS AT 07:18Z
+
+| Metric | Value |
+|---|---|
+| Closed in this run | **2** |
+| Wins / losses | 0 / 2 |
+| Gross win / gross loss | 0.00 / -61.25 |
+| Net | **-62.16** |
+| Net R | **-2.03** |
+| Average win | **undefined (0 wins)** |
+| Average loss | **31.08** |
+| Break-even win rate at the 1.5R target | **40.0%** |
+| Costs | **0.92** |
+| Balance / equity | 10,547.43 / ~10,553 at 07:18Z (2 open) |
+| MANUAL_CLOSE contamination | **0** |
+
+The break-even rate is the arithmetic floor at a 1.5R target: a 40%
+win rate is required before costs. Two losses cannot estimate the
+strategy's win rate; this table is a running scorecard, not a verdict.
+
+### 9. WATCHER STATUS LINE
+
+`tools/autopilot_watch.py` now rewrites **`logs/watcher_status.txt`**
+every 60 seconds, healthy or not:
+
+```
+2026-10-27T07:18:05Z  ENGINE UP  balance=10547.43  equity=10566.47  open=2  passes=253  opened=4  closed_this_run=2  loss=-0.18%  alerts=0
+```
+
+When the dashboard is unreachable the same line becomes
+`ENGINE DOWN reason=...`. The UTC timestamp is the freshness proof: a
+line that stops advancing means the **watcher** died, which is a
+different failure and is visible for the same reason. The dashboard is
+served by the engine, so it cannot show its own death; this file is the
+surviving record. Alerts still append to `logs/session_alerts.log`.
+
+Watcher started 2026-10-27T07:10:04Z, PID **14104**, `--minutes 240
+--interval 60` (runs to ~11:10Z). `RUN_AUTOPROFIT_2026-10-27` is
+registered in the watcher's run marker with baseline 10,609.59 and
+first ticket 1000036; the stale 2026-10-12 marker was replaced so
+`closed_this_run` counts only this run.
+
+### 10. CODE CHANGES AND TESTS
+
+- Only the requested watcher status line was added
+  (`tools/autopilot_watch.py`), committed as `f3d23f2`.
+- `python -m py_compile tools/autopilot_watch.py` -> OK.
+- `python tools/autopilot_watch.py --once` -> healthy, 0 alerts.
+- No engine, broker, basket or governor code was changed. No full suite
+  was run.
 
 ---
 
