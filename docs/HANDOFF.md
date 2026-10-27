@@ -22,8 +22,13 @@ because two losses exceed the balance. The MICRO_20 profile and a 25%
 specified would open nothing. On 08:45Z the user chose **0.01 lots, a
 0.30-4.00 USD profit band and the 25% gate**, and declined the build;
 0q.10 records that those four rules together still pass **zero** of
-the 54 recorded trades. **The finding is that 20.00 cannot carry this
-instrument at these stops; it is not an edge question.** The
+the 54 recorded trades. The follow-up requirement that the loss be
+"very low" is quantified in 0q.11: at 20.00 / 0.01 lots even the
+smallest recorded stop is 18.5% of the account, fitting one stop inside
+the existing 3% daily cap needs **124-396 of balance**, and a 10-pip
+stop caps the bot's loss at 1.07 but still nets **-5.65 over 10
+trades**. **The finding is that 20.00 cannot carry this instrument at
+these stops; it is not an edge question.** The
 activity report still reads `closed_by`/`close_kind` and shows a per-run
 MANUAL_CLOSE counter; that Python change takes effect at the next
 restart, so the running process still reports 54 bot / 0 manual. One
@@ -531,6 +536,61 @@ rate against a 0.30 payoff.
 The next decision is the stop/TP policy: accept the recorded 1.5R
 targets at 0.01 lots (wins of 5.56-17.80), or authorise a tighter-stop
 design that can produce a 0.30-4.00 band.
+
+### 11. "ITS LOSS SHOULD BE VERY LOW" - WHAT THAT REQUIRES
+
+At 0.01 lots the recorded stops lose **3.71-11.87 USD**, which is
+**18.5%-59.3%** of 20.00 (median 38.1%). That is not low by any
+reading. There is no smaller lot: 0.01 is the broker minimum. So a
+lower loss needs one of two levers, and only one of them is a sizing
+decision rather than a strategy change.
+
+**Lever 1 - a bigger balance, same stops.** The dollar loss stays the
+same; the fraction falls.
+
+| One stop should be... | Balance needed at 0.01 lots (min / median / max stop) |
+|---|---|
+| within the existing 3% daily cap (0.60 at 20.00) | **123.67 / 254.00 / 395.67** |
+| at most 5% of the account | 74.20 / 152.40 / 237.40 |
+| at most 2% of the account | 185.50 / 381.00 / 593.50 |
+
+At 0.02 lots every figure doubles. The 3% daily cap is the binding
+constraint, and it is **8.3x stricter than the 25% gate**: at 20.00 it
+allows a 0.60 loss, which at 0.01 lots is a **5.3-pip stop** after the
+0.65 pips of spread and slippage. The recorded stops are 37-119 pips,
+so the existing risk rule and the broker's minimum lot are 7-22x
+apart. **Keeping the 3% cap and getting a low loss means funding
+roughly 124-396 USD at 0.01 lots**, not changing the strategy.
+
+**Lever 2 - a tighter stop at 20.00.** This is a stop-policy change,
+which the original instruction said not to make. The MAE/MFE data
+shows what it would have done, at 0.01 lots with the TP kept at 1.5x
+the new stop (pessimistic order: stop first when both were touched):
+
+| Stop | Loss per trade | Bot 10 net | Bot end | All 54 net | All 54 end |
+|---|---|---|---|---|---|
+| 10 pips (1.00) | **1.07 (5.3%)** | -5.65 | 14.35 | -12.51 | 7.49 |
+| 20 pips (2.00) | 2.07 (10.3%) | -12.41 | 7.59 | -15.16 | 4.84 |
+| 30 pips (3.00) | 3.07 (15.3%) | -20.41 | **-0.41 (ruin @7)** | -16.70 | 3.30 |
+| 40 pips (4.00) | 4.07 (20.3%) | -28.41 | **-8.41 (ruin @5)** | -24.23 | -4.23 |
+
+The 10-pip row is the best case: all **8 bot losses had MAE 42-117
+pips**, so a 10-pip stop caps them at 1.07; the two wins had MFE 19.9
+and 24.2 pips, so a 15-pip target still wins 1.43 each. Net is still
+**-5.65 over 10 trades** (2 wins at +1.43, 8 losses at -1.07). The
+break-even win rate is **42.6%**, and the bot delivered **20%**.
+
+**The conclusion does not depend on size.** The bot's expectancy is
+`(2 x 0.44R + 2 x 0.60R - 8 x 1R) / 10 = -0.696R` per trade. A smaller
+lot, a tighter stop or a bigger balance changes how fast that is
+realised; none of them changes its sign. "Very low loss" is achievable
+as a **dollar or percentage** target, but not as a **positive
+expectancy** target with this sample.
+
+**No build. The missing definition is whether "very low" means a
+percentage of the account (then fund 124-396 at 0.01) or the lowest
+possible dollar loss at 20.00 (then authorise a 10-pip stop, which
+still loses on the sample).**
 
 ---
 
