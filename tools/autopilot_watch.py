@@ -62,6 +62,14 @@ BASE = "http://127.0.0.1:8000"
 LOGS = Path("logs")
 ALERTS = LOGS / "session_alerts.log"
 
+# One line, rewritten every pass, so a person can check whether the
+# engine is alive without reading a log for alerts. The dashboard is
+# served BY the engine, so when the engine dies the dashboard dies with
+# it; this file is the record that survives. Its own timestamp is the
+# second half of the check: a stale line means the WATCHER died, which
+# is a different failure and equally worth seeing.
+STATUS = LOGS / "watcher_status.txt"
+
 # Warn before the governor fires, not at it. 3.0% stops trading;
 # hearing about it at 2.5% leaves time to decide whether that is the
 # strategy working or the strategy failing.
@@ -95,6 +103,48 @@ def say(line):
 def get(path, timeout=12):
     with urllib.request.urlopen(BASE + path, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
+
+
+def write_status(report, alerts):
+    """
+    Overwrite the one-line watcher status.
+
+    Written on every pass, healthy or not. A status file that is only
+    written when something is wrong cannot answer "is the engine up?"
+    and a file that is never rewritten looks identical to a dead
+    watcher. The UTC timestamp is the freshness proof.
+    """
+    engine = report.get("engine") or "DOWN"
+    stamp = utcnow().strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if engine == "UP":
+        line = (
+            "%s  ENGINE UP  balance=%s  equity=%s  open=%s  passes=%s  "
+            "opened=%s  closed_this_run=%s  loss=%s%%  alerts=%d"
+            % (
+                stamp,
+                report.get("balance"),
+                report.get("equity"),
+                report.get("open"),
+                report.get("passes"),
+                report.get("opened"),
+                report.get("closed_this_run", 0),
+                report.get("daily_loss_pct", 0.0),
+                len(alerts),
+            )
+        )
+    else:
+        line = (
+            "%s  ENGINE DOWN  reason=%s  alerts=%d"
+            % (stamp, report.get("error") or "dashboard is not answering",
+               len(alerts))
+        )
+
+    try:
+        LOGS.mkdir(exist_ok=True)
+        STATUS.write_text(line + "\n", encoding="utf-8")
+    except Exception:
+        pass
 
 
 def snapshot_path():
@@ -196,8 +246,12 @@ def check(autopilot=False):
     try:
         account = get("/api/account")
     except (urllib.error.URLError, OSError, ValueError) as exc:
-        return ["dashboard is not answering on :8000 (%s)" % exc], {}
+        return (
+            ["dashboard is not answering on :8000 (%s)" % exc],
+            {"engine": "DOWN", "error": str(exc)},
+        )
 
+    report["engine"] = "UP"
     report["balance"] = account.get("balance")
     report["equity"] = account.get("equity")
     report["open"] = account.get("open_positions")
@@ -341,20 +395,34 @@ def main():
 
     deadline = time.time() + args.minutes * 60
     raised, last_line = set(), None
+    engine_state = None
 
     while True:
         alerts, report = check()
+        write_status(report, alerts)
 
-        summary = ("balance %.2f  equity %.2f  open %s  passes %s  "
-                   "opened %s  closed %d/%d  loss %.2f%%"
-                   % (report.get("balance") or 0, report.get("equity") or 0,
-                      report.get("open"), report.get("passes"),
-                      report.get("opened"), report.get("closed_this_run", 0),
-                      TRADE_TARGET, report.get("daily_loss_pct") or 0.0))
+        if report.get("engine") == "DOWN":
+            if engine_state != "DOWN":
+                print("  ENGINE DOWN  %s" % (report.get("error") or ""),
+                      flush=True)
+            engine_state = "DOWN"
+        else:
+            if engine_state == "DOWN":
+                print("  ENGINE BACK UP", flush=True)
+            engine_state = "UP"
 
-        if summary != last_line:
-            print("  " + summary, flush=True)
-            last_line = summary
+            summary = ("balance %.2f  equity %.2f  open %s  passes %s  "
+                       "opened %s  closed %d/%d  loss %.2f%%"
+                       % (report.get("balance") or 0,
+                          report.get("equity") or 0,
+                          report.get("open"), report.get("passes"),
+                          report.get("opened"),
+                          report.get("closed_this_run", 0),
+                          TRADE_TARGET, report.get("daily_loss_pct") or 0.0))
+
+            if summary != last_line:
+                print("  " + summary, flush=True)
+                last_line = summary
 
         for alert in alerts:
             # Once per condition, not once per minute.
