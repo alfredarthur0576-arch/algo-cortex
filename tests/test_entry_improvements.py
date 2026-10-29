@@ -70,6 +70,19 @@ def test(fn):
 # 1. GATE POLICY
 # ============================================================
 
+# Gates that OTHER layers refuse with, not core/decision.py. They are
+# classified so a report about them is not forced through the
+# fail-closed default. Listing them here means a new gate still has to
+# be added deliberately rather than hiding in a count.
+OTHER_GATES = (
+    "GROUP_CAP",
+    "OPEN_RISK_CAP",
+    "LEARNING_ADJUSTMENT",
+    "MANDATORY_STOP_LOSS",
+    "MANDATORY_TAKE_PROFIT",
+)
+
+
 @test
 def test_every_gate_decision_can_name_is_classified():
     """
@@ -91,8 +104,8 @@ def test_every_gate_decision_can_name_is_classified():
     check("gate_policy: every gate decision.py names is classified",
           not missing, "missing: %s" % missing)
 
-    extra = sorted(set(gp.GATE_CLASSES) - named)
-    check("gate_policy: nothing classified is unused",
+    extra = sorted(set(gp.GATE_CLASSES) - named - set(OTHER_GATES))
+    check("gate_policy: nothing classified is unused by a listed layer",
           not extra, "extra: %s" % extra)
 
 
@@ -427,18 +440,18 @@ def test_config_fallback_is_labelled_not_hidden():
 
 
 # ============================================================
-# 5. ALL SIXTEEN GATE CLASSIFICATIONS
+# 5. ALL EIGHTEEN GATE CLASSIFICATIONS
 # ============================================================
 #
 # One check per gate, not one check over the table. A single assertion
-# over a dict passes while one entry is wrong; sixteen named checks
+# over a dict passes while one entry is wrong; eighteen named checks
 # name the one that is wrong.
 
 ALL_GATES = (
     "STATE_CONSISTENCY", "QUOTE_MISMATCH", "PROVENANCE", "NO_BIAS",
     "SCORE_GATE", "CONFLICT", "SESSION_FILTER", "BASKET_COOLDOWN",
-    "NO_QUOTE", "PLAN_OR_SIZING", "REWARD_RISK", "ENTRY_LOCATION",
-    "INTO_TREND", "REGIME_GATE", "QUALITY_CHECKLIST",
+    "NO_QUOTE", "PLAN_OR_SIZING", "MIN_LOT_RISK", "REWARD_RISK",
+    "ENTRY_LOCATION", "INTO_TREND", "REGIME_GATE", "QUALITY_CHECKLIST",
     "SAME_DIRECTION_MAX_OPEN", "SESSION_TIME",
 )
 
@@ -448,6 +461,9 @@ EXPECTED = {
     "PROVENANCE": gp.SAFETY,
     "NO_QUOTE": gp.SAFETY,
     "PLAN_OR_SIZING": gp.SAFETY,
+    # MICRO_20's ceiling on one plan's stop-loss risk. SAFETY on its
+    # merits, and scoped to that profile in core/decision.py.
+    "MIN_LOT_RISK": gp.SAFETY,
     "SESSION_FILTER": gp.SAFETY,
     "SESSION_TIME": gp.SAFETY,
     "NO_BIAS": gp.STRATEGY,
@@ -465,8 +481,8 @@ EXPECTED = {
 
 @test
 def test_all_sixteen_gates_are_classified_as_specified():
-    check("gate_policy: the list really is seventeen gates",
-          len(ALL_GATES) == 17, "got %d" % len(ALL_GATES))
+    check("gate_policy: the list really is eighteen gates",
+          len(ALL_GATES) == 18, "got %d" % len(ALL_GATES))
     for rule in ALL_GATES:
         check("gate_policy: %s is %s" % (rule, EXPECTED[rule]),
               gp.classify(rule) == EXPECTED[rule],
@@ -476,10 +492,15 @@ def test_all_sixteen_gates_are_classified_as_specified():
 @test
 def test_every_expected_gate_is_present_in_the_table():
     missing = sorted(set(EXPECTED) - set(gp.GATE_CLASSES))
-    check("gate_policy: all sixteen are in the table", not missing,
+    check("gate_policy: all eighteen are in the table", not missing,
           "missing %s" % missing)
-    check("gate_policy: the table holds exactly seventeen",
-          len(gp.GATE_CLASSES) == 17, "got %d" % len(gp.GATE_CLASSES))
+    check("gate_policy: the table holds the eighteen decision gates "
+          "plus the five other-layer gates",
+          set(gp.GATE_CLASSES) == set(EXPECTED) | set(OTHER_GATES),
+          "got %s" % sorted(set(gp.GATE_CLASSES)
+                            - set(EXPECTED) - set(OTHER_GATES)))
+    check("gate_policy: the table holds twenty-three names",
+          len(gp.GATE_CLASSES) == 23, "got %d" % len(gp.GATE_CLASSES))
 
 
 # ============================================================

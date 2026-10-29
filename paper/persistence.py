@@ -117,6 +117,10 @@ def position_to_dict(position):
         # silently starts including trades it is meant to hold out.
         "profile": getattr(position, "profile", None),
         "version": getattr(position, "version", None),
+        # MICRO_20's run label. Losing it on restart would put an open
+        # position in no run at all, and the label is the only thing
+        # that distinguishes one MICRO_20 run from the next.
+        "run_label": getattr(position, "run_label", None),
         # Explorer attribution, captured at open.
         #
         # session and would_have_blocked are the entire reason the
@@ -427,6 +431,7 @@ def _rebuild(broker, row):
         # not be overwritten with STANDARD.
         profile=row.get("profile") or None,
         version=row.get("version") or None,
+        run_label=row.get("run_label") or None,
         session=row.get("session") or None,
         open_at_entry=optional("open_at_entry"),
         would_have_blocked=list(row.get("would_have_blocked") or []),

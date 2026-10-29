@@ -139,6 +139,9 @@ def records(closed, canonical=None):
             "close_kind": _get(position, "close_kind"),
             "origin": _get(position, "origin"),
             "profile": _get(position, "profile"),
+            # MICRO_20's run label, so a report can separate one run
+            # from the next without inferring it from dates.
+            "run_label": _get(position, "run_label"),
             "spread_pips": _get(position, "spread_pips"),
             "slippage_pips": _get(position, "slippage_pips"),
             "exit_cost": _get(position, "exit_cost"),
@@ -158,6 +161,7 @@ def records(closed, canonical=None):
 SAMPLE_PROFILE = "STANDARD"
 SAMPLE_ORIGIN = "bot"
 EXPLORER_PROFILE = "EXPLORER"
+MICRO20_PROFILE = "MICRO_20"
 
 # Opened by the bot on the shipped strategy, but before the explorer
 # profile existed and before explorer attribution had been proven to
@@ -171,7 +175,14 @@ EXPLORER_PROFILE = "EXPLORER"
 PRE_EXPLORER_PROFILE = "PRE_EXPLORER"
 
 # Profiles that are NOT evidence about the shipped strategy.
-EXCLUDED_PROFILES = (EXPLORER_PROFILE, "EXPERIMENT")
+#
+# MICRO_20 is a separate 20.00 paper book with a fixed 0.01 lot size
+# and a 10-pip stop. It runs as its own process with its own data root
+# and database, so it should never appear in this ledger at all; the
+# name is listed so that a copy, a restore or a mistaken restart that
+# did bring one across is still excluded by attribution rather than
+# only by file path.
+EXCLUDED_PROFILES = (EXPLORER_PROFILE, "EXPERIMENT", MICRO20_PROFILE)
 
 
 def in_sample(position):
@@ -432,6 +443,75 @@ def explorer_report(closed):
     }
 
 
+def micro20_trades(closed):
+    """Every closed MICRO_20 trade, whatever run it belongs to."""
+    return [p for p in (closed or [])
+            if str(_get(p, "profile", None) or "").upper()
+            == MICRO20_PROFILE]
+
+
+def micro20_report(closed):
+    """
+    The MICRO_20 section, in its own report.
+
+    MICRO_20 is a 20.00 paper book, fixed at 0.01 lots, with a 10-pip
+    stop and a 25% ceiling on the risk of any one plan. It runs as its
+    own process with its own data root and database, so this section is
+    normally EMPTY in the live ledger. It is reported rather than
+    assumed, because a trade that did reach this ledger has to stay
+    visible instead of being dropped by a filter.
+
+    Grouped by run_label, which is stamped at OPEN and never re-derived
+    from the close date. Two runs on the same UTC day share a label;
+    the note says so rather than implying a precision the label does
+    not have.
+    """
+    rows = micro20_trades(closed)
+
+    settings = {}
+
+    try:
+        import micro20 as _micro
+
+        settings = {
+            "starting_balance": _micro.starting_balance(),
+            "fixed_lots": _micro.fixed_lots(),
+            "stop_pips": _micro.stop_pips(),
+            "risk_cap_percent": _micro.risk_cap_percent(),
+            "profit_band": list(getattr(_micro, "PROFIT_BAND", ()) or ()),
+        }
+
+    except Exception:
+        settings = {}
+
+    by_run = {}
+
+    for trade in rows:
+        key = _get(trade, "run_label", None) or "unlabelled"
+        by_run.setdefault(str(key), []).append(trade)
+
+    if not rows:
+        return {
+            "trades": 0,
+            "settings": settings,
+            "by_run": {},
+            "note": ("No closed MICRO_20 trades in this ledger. The "
+                     "profile runs as its own process with its own data "
+                     "root and database, so this is the expected state."),
+        }
+
+    return {
+        "trades": len(rows),
+        "settings": settings,
+        "overall": _stats(rows),
+        "by_run": {k: _stats(v) for k, v in sorted(by_run.items())},
+        "note": ("run_label is stamped at OPEN and carries that open's "
+                 "UTC date, so two runs on the same day share one label. "
+                 "A position spanning midnight stays in the run that "
+                 "opened it."),
+    }
+
+
 def version_breakdown(closed):
     """
     The sample split by gate chain, for the heartbeat.
@@ -472,6 +552,9 @@ def excluded(closed):
                   if str(profile).upper() == EXPLORER_PROFILE
                   else "opened under the EXPERIMENT profile"
                   if str(profile).upper() == "EXPERIMENT"
+                  else "opened on the separate MICRO_20 book, which is "
+                       "not evidence about the shipped strategy"
+                  if str(profile).upper() == MICRO20_PROFILE
                   else "opened manually, not by the bot")
         out.append({
             "ticket": _get(position, "ticket"),

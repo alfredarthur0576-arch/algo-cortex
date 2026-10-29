@@ -85,6 +85,7 @@ def _reissue_ticket(broker, position):
 STANDARD = "STANDARD"
 EXPERIMENT = "EXPERIMENT"
 EXPLORER = "EXPLORER"
+MICRO_20 = "MICRO_20"
 
 # ============================================================
 # WHO CLOSED A POSITION
@@ -158,6 +159,36 @@ def explorer_active():
     except Exception:
         return False
 
+
+def micro20_active():
+    """Is the MICRO_20 profile in force right now?"""
+    try:
+        import micro20
+    except Exception:
+        return False
+    try:
+        return bool(micro20.active())
+    except Exception:
+        return False
+
+
+def micro20_run_label():
+    """
+    The MICRO_20 run label to stamp at open, or None.
+
+    None for every other profile, so the field stays absent rather
+    than carrying a label from another run.
+    """
+    if not micro20_active():
+        return None
+    try:
+        import micro20
+
+        return micro20.run_label()
+    except Exception:
+        return None
+
+
 # Which set of decision gates produced a trade.
 #
 # The sample is a count toward a claim about ONE strategy. The gate
@@ -208,6 +239,8 @@ def experiment_active():
 
 def current_profile():
     """The profile tag for a position opened right now."""
+    if micro20_active():
+        return MICRO_20
     return EXPERIMENT if experiment_active() else STANDARD
 
 
@@ -215,11 +248,14 @@ def current_profile_or_explorer():
     """
     The profile tag for a position opened right now.
 
-    The explorer takes precedence over the experiment, and cannot in
-    fact be active alongside it - explorer.startup_reconcile() halts the
-    process when both records claim to be active. The order here is
-    belt and braces, not policy.
+    MICRO_20 first, then the explorer, then the experiment. Those
+    three cannot share a book in practice: MICRO_20 runs as its own
+    process with its own data root and database, and the explorer
+    halts the process if both profile records claim to be active.
+    The order here is belt and braces, not policy.
     """
+    if micro20_active():
+        return MICRO_20
     if explorer_active():
         return EXPLORER
     return current_profile()
@@ -238,7 +274,7 @@ class PaperPosition:
                  profile=None, version=None,
                  session=None, open_at_entry=None,
                  would_have_blocked=None, position_uid=None,
-                 closed_by=None, closed_via=None):
+                 closed_by=None, closed_via=None, run_label=None):
         self.ticket = ticket
         # WHO closed this position, as distinct from WHAT happened to it.
         #
@@ -319,6 +355,12 @@ class PaperPosition:
         # by today's gates would credit the current strategy with 9
         # trades it did not take.
         self.version = version or STRATEGY_VERSION
+
+        # The MICRO_20 run this trade belongs to, stamped at OPEN and
+        # carried to the closed record. None on every other profile.
+        # The label is the run's date, not the close date, so a
+        # position spanning midnight stays in the run that opened it.
+        self.run_label = run_label
 
         # Explorer attribution, captured at open. None for every
         # non-explorer trade, which is what keeps them out of the
@@ -590,6 +632,11 @@ class PaperPosition:
             # stopped existing at close would vanish from broker.closed
             # - the only list the counter reads.
             "version": self.version,
+            # MICRO_20's run label, carried here for the same reason as
+            # profile: _close() builds the closed record from to_dict(),
+            # so a label that lived only on the object would be lost at
+            # the moment the trade closed.
+            "run_label": self.run_label,
             # The link back to the signal that authorised this trade.
             #
             # PaperPosition stored signal_id from the start and
@@ -991,7 +1038,7 @@ class PaperBroker:
                       pattern_names=None, signal_id=None, origin="bot",
                       spread_pips=None, profile=None, version=None,
                       session=None, open_at_entry=None,
-                      would_have_blocked=None):
+                      would_have_blocked=None, run_label=None):
         """
         Fill a position at the modelled spread plus slippage.
 
@@ -1204,6 +1251,7 @@ class PaperBroker:
                            if open_at_entry is None
                            else open_at_entry),
             would_have_blocked=would_have_blocked,
+            run_label=run_label or micro20_run_label(),
         )
 
         position.current = position.entry

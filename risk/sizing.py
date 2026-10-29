@@ -751,6 +751,31 @@ def build_trade_plan(canonical, instrument=None, direction="BUY",
         direction, fill_entry, support, resistance, atr, pip_size
     )
 
+    # ---- MICRO_20: the profile's fixed 10-pip stop ---------------
+    #
+    # The recorded structural stops risk 18.5%-59.3% of a 20.00
+    # account at the broker's minimum size, so that profile was
+    # approved with a fixed ten-pip stop instead. The override is
+    # explicit and applies ONLY while micro20 is in force; every other
+    # profile keeps the structural stop. The target below is still
+    # built from MIN_REWARD_RISK, so this stop gets a 15-pip target.
+    try:
+        import micro20 as _micro20
+
+        if _micro20.active():
+            _fixed = _micro20.force_stop(
+                direction, fill_entry, pip_size, digits)
+
+            if _fixed:
+                stop = _fixed
+
+    except Exception:
+        # A profile that cannot state its stop must not silently fall
+        # back to a wider one. Leaving the structural stop here is safe
+        # only because MIN_LOT_RISK then measures it and refuses a
+        # plan above 25% of equity.
+        pass
+
     target = suggested_target(
         direction, fill_entry, stop["price"], pip_size=pip_size
     )

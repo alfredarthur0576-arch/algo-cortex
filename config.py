@@ -35,20 +35,46 @@ from pathlib import Path
 # ============================================================
 
 BASE_DIR = Path(__file__).resolve().parent
-DB_DIR = BASE_DIR / "db"
-LOG_DIR = BASE_DIR / "logs"
 ASSET_DIR = BASE_DIR / "assets"
+
+
+def _root_env(name, default):
+    """
+    A writable root, or the shipped one.
+
+    A profile that runs as a separate process gets its own book by
+    pointing these somewhere else BEFORE config is imported. The
+    default is unchanged, so a process that sets nothing keeps the
+    live paths beside this file.
+    """
+    value = os.environ.get(name)
+
+    return Path(value).expanduser().resolve() if value else default
+
+
+# The live book. A separate profile overrides all of them:
+#
+#   ALGOCORTEX_DATA_ROOT   paper account, trade log, profile state
+#   ALGOCORTEX_DB_ROOT     directory holding the sqlite file
+#   ALGOCORTEX_DB_PATH     the sqlite file itself (full path)
+#   ALGOCORTEX_LOG_DIR     governor state, journals, order audit
+#
+# A profile that shares any of these shares its money, its loss limit
+# or its ledger with the live book.
+DB_DIR = _root_env("ALGOCORTEX_DB_ROOT", BASE_DIR / "db")
+LOG_DIR = _root_env("ALGOCORTEX_LOG_DIR", BASE_DIR / "logs")
 
 # Cached historical candles. One CSV per instrument per timeframe.
 # Kept out of the database because it is bulk, read-mostly, and
 # benefits far more from being a plain file than from being a table.
-DATA_DIR = BASE_DIR / "data"
+DATA_DIR = _root_env("ALGOCORTEX_DATA_ROOT", BASE_DIR / "data")
 
-DB_DIR.mkdir(exist_ok=True)
-LOG_DIR.mkdir(exist_ok=True)
-DATA_DIR.mkdir(exist_ok=True)
+DB_DIR.mkdir(parents=True, exist_ok=True)
+LOG_DIR.mkdir(parents=True, exist_ok=True)
+DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-DATABASE_PATH = DB_DIR / "algo_cortex.db"
+DATABASE_PATH = _root_env(
+    "ALGOCORTEX_DB_PATH", DB_DIR / "algo_cortex.db")
 GOVERNOR_PATH = LOG_DIR / "governor.json"
 
 APP_NAME = "ALgO-CORTEX"
@@ -2066,7 +2092,9 @@ BACKTEST_MAX_CANDLES = 150000
 # ============================================================
 
 API_HOST = "127.0.0.1"
-API_PORT = 8000
+# Port 8000 is the live engine. A separate profile must serve its own
+# dashboard somewhere else rather than colliding with it.
+API_PORT = int(os.environ.get("ALGOCORTEX_API_PORT") or 8000)
 
 # The built React app. Serving it directly avoids a CORS boundary
 # and a second dev server.

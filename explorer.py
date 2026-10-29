@@ -76,8 +76,27 @@ _ROOT = os.path.dirname(os.path.abspath(__file__))
 os.chdir(_ROOT)
 sys.path.insert(0, ".")
 
-RECORD = os.path.join("data", "explorer_state.json")
+RECORD_NAME = "explorer_state.json"
 ENV_FLAG = "ALGOCORTEX_EXPLORER"
+
+
+def record_path():
+    """
+    Where the explorer's disk record lives.
+
+    Resolved at CALL time from config.DATA_DIR, not bound at import.
+
+    It used to be the literal "data/explorer_state.json". That is the
+    live book's path whatever data root the process was started with,
+    so a process that had been given its own book still read the live
+    explorer's intent and raised a bogus "STATE DISAGREEMENT" halt.
+    test isolation could not redirect it either.
+
+    With the default config.DATA_DIR the path is unchanged.
+    """
+    import config
+
+    return os.path.join(str(config.DATA_DIR), RECORD_NAME)
 
 # Gates this profile ignores. Computed and recorded, never skipped
 # silently - see the module docstring.
@@ -116,6 +135,10 @@ KEPT_GATES = (
     "PROVENANCE",              # whose data is this
     "SPREAD",                  # unknown or zero spread
     "PLAN_OR_SIZING",          # no plan, or sizing failed
+    # MICRO_20's 25%-of-equity ceiling on one plan's stop-loss risk.
+    # Listed so a future gate added to the explorer cannot make this
+    # one look relaxable by omission; it is SAFETY by declaration.
+    "MIN_LOT_RISK",
     "MIN_REWARD_RISK",         # below 1.5
     # Combined stop-loss risk across all open positions, against 2.0% of
     # balance. KEPT, and SAFETY by declaration in core/gate_policy.py.
@@ -259,7 +282,7 @@ def startup_reconcile():
         TRADING_HALT = (
             "EXPLORER STATE DISAGREEMENT - TRADING HALTED. Disk record: "
             "%s (%s). This process: %s %s. %s"
-            % (RECORD, "ACTIVE" if want else "OFF/absent",
+            % (record_path(), "ACTIVE" if want else "OFF/absent",
                "has" if have else "does NOT have", ENV_FLAG, remedy)
         )
         STARTUP_OUTCOME = "halted"
@@ -325,26 +348,28 @@ def cap_for(name):
 
 
 def _load():
-    if not os.path.exists(RECORD):
+    path = record_path()
+    if not os.path.exists(path):
         return None
     try:
-        with open(RECORD, encoding="utf-8") as handle:
+        with open(path, encoding="utf-8") as handle:
             return json.load(handle)
     except (OSError, ValueError):
         return None
 
 
 def _save(state):
-    directory = os.path.dirname(RECORD)
+    path = record_path()
+    directory = os.path.dirname(path)
     if directory:
         os.makedirs(directory, exist_ok=True)
-    with open(RECORD, "w", encoding="utf-8") as handle:
+    with open(path, "w", encoding="utf-8") as handle:
         json.dump(state, handle, indent=2, default=str)
 
 
 def _clear():
     try:
-        os.remove(RECORD)
+        os.remove(record_path())
     except OSError:
         pass
 
@@ -359,7 +384,7 @@ def on():
         "position_caps": POSITION_CAPS,
         "relaxed_gates": list(RELAXED_GATES),
     }
-    if os.path.exists(RECORD):
+    if os.path.exists(record_path()):
         print("Explorer already recorded as active. Run `off` first.")
         return _load()
     _save(state)
@@ -388,7 +413,7 @@ def off():
         print("No explorer is active. Nothing to clear.")
         return None
     _clear()
-    print("Explorer cleared. Record removed: %s" % RECORD)
+    print("Explorer cleared. Record removed: %s" % record_path())
     print("Restart the engine WITHOUT %s=1." % ENV_FLAG)
     return state
 

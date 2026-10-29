@@ -1508,6 +1508,49 @@ class Handler(BaseHTTPRequestHandler):
                     else "api_call"
                 )
 
+                # MICRO_20 HAS NO CLOSE ALL.
+                #
+                # Its book is deliberately small and every close is a
+                # decision about a 20.00 account. The dashboard hides
+                # the button, and this route refuses anyway: a control
+                # that exists only in the UI is not a control, and a
+                # script posting here would otherwise flatten the book
+                # and be told it succeeded.
+                try:
+                    import micro20 as _micro20
+
+                    _close_all_blocked = _micro20.close_all_blocked()
+                except Exception:
+                    _close_all_blocked = False
+
+                if _close_all_blocked:
+                    from paper import control_audit as _audit
+
+                    _audit.record(
+                        action="close_all",
+                        source=closed_via,
+                        client_address=(
+                            self.client_address[0]
+                            if self.client_address else None
+                        ),
+                        user_agent=self.headers.get("User-Agent"),
+                        phase="refused",
+                        detail={
+                            "path": path,
+                            "reason": "MICRO_20 has no CLOSE ALL.",
+                        },
+                    )
+
+                    self._json({
+                        "ok": False,
+                        "code": "CLOSE_ALL_BLOCKED",
+                        "reason": (
+                            "MICRO_20 has no CLOSE ALL. Close individual "
+                            "positions from the book instead."
+                        ),
+                    }, 409)
+                    return
+
                 from paper import control_audit
 
                 detail = {
@@ -1623,7 +1666,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if path == "/api/execution/close-all":
-                self._json(self._execution_close_all(body))
+                result = self._execution_close_all(body)
+                self._json(
+                    result,
+                    409 if result.get("code") == "CLOSE_ALL_BLOCKED" else 200,
+                )
                 return
 
             if path == "/api/tuning":
@@ -2227,6 +2274,26 @@ class Handler(BaseHTTPRequestHandler):
     def _execution_close_all(self, body):
         from execution import selector
         from execution.contract import ExecutionError, LiveTradingBlocked
+
+        # MICRO_20 has no CLOSE ALL, on either route. See the guard on
+        # /api/control/close-all for why this is enforced here and not
+        # only by hiding the button.
+        try:
+            import micro20 as _micro20
+
+            blocked = _micro20.close_all_blocked()
+        except Exception:
+            blocked = False
+
+        if blocked:
+            return {
+                "ok": False,
+                "code": "CLOSE_ALL_BLOCKED",
+                "reason": (
+                    "MICRO_20 has no CLOSE ALL. Close individual "
+                    "positions instead."
+                ),
+            }
 
         # Not gated on TRADING_ENABLED, for the same reason close() is not:
         # the kill switch must not be able to strand open exposure.

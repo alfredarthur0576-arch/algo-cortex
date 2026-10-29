@@ -827,6 +827,37 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
     verdict["lots"] = plan.get("lots")
     verdict["risk_reward"] = plan.get("risk_reward")
 
+    # ---- 5b. MIN_LOT_RISK (MICRO_20 only) -----------------------
+    #
+    # A position-size ceiling, not a market opinion, and therefore
+    # SAFETY. It runs as soon as the plan exists because it needs no
+    # market data beyond entry, stop and lots - and because a plan that
+    # risks more than the profile allows should be refused before any
+    # strategy gate is consulted.
+    #
+    # 25% of equity: at the 20.00 start that is 5.00, while a 10-pip
+    # stop at 0.01 lots risks about 1.00. It refuses outright and never
+    # resizes, the same rule OPEN_RISK_CAP follows.
+    #
+    # Only the MICRO_20 profile is subject to it. The shipped chain is
+    # unchanged, which is why the gate is scoped rather than global.
+    try:
+        import micro20 as _micro20
+
+        if _micro20.active():
+            _money = _micro20.min_lot_risk_check(plan)
+            verdict["min_lot_risk"] = _money
+
+            if not _money["pass"]:
+                return refuse("MIN_LOT_RISK", _money["reason"])
+
+    except Exception:
+        # The module cannot be active if it cannot be imported; the
+        # standard chain then applies. Nothing is granted a pass: the
+        # MICRO_20 book does not exist without this module's startup
+        # reconcile.
+        pass
+
     # ---- 6. REWARD_RISK ----------------------------------------
     if (plan.get("risk_reward") or 0) < config.MIN_REWARD_RISK:
         return refuse(

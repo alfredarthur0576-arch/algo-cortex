@@ -54,6 +54,7 @@ GATE_ORDER = (
     "BASKET_COOLDOWN",
     "NO_QUOTE",
     "PLAN_OR_SIZING",
+    "MIN_LOT_RISK",
     "REWARD_RISK",
     "ENTRY_LOCATION",
     "INTO_TREND",
@@ -124,6 +125,12 @@ GATE_CLASSES = {
     # The stop, the target and the lot size are computed in one place
     # and refused together. No stop, no trade.
     "PLAN_OR_SIZING": SAFETY,
+    # MICRO_20's ceiling on a single plan's stop-loss risk, against 25%
+    # of equity. Declared SAFETY on its merits: it is a money control,
+    # and it refuses rather than shrinking the position. It is SCOPED
+    # to that profile in core/decision.py, so the shipped chain does
+    # not consult it.
+    "MIN_LOT_RISK": SAFETY,
     # The two legs are enforced again at the broker, which is the last
     # point before a position exists. A plan can be complete in the
     # caller and still reach the broker without one of them, so the
