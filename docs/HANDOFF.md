@@ -18,7 +18,9 @@ rather than resizing, and CLOSE ALL returns **409** on both routes. The
 3.0% daily cap is **0.60** at 20.00, so the first 10-pip loss (~1.00)
 halts the governor for the rest of the UTC day - disclosed in 0r. Build
 committed `bfba443`. See 0r for the build, the fence, the tests and the
-live checks; 0q for the 20.00 / 0.02-lot replay, the 5,000-path Monte
+live checks; 0s for the **pre-registered success criteria** written at
+10:49 UTC before any counterfactual data existed, and the R0-R4 order of
+work; 0q for the 20.00 / 0.02-lot replay, the 5,000-path Monte
 Carlo, the MICRO_20 design and the sizing arithmetic; 0p for the
 low-threshold replay, the MANUAL_CLOSE counter and the test-database
 disclosure; 0o for the tick-level MFE/MAE and the +0.5R replay; 0n for
@@ -54,6 +56,111 @@ and the FOMC coverage warning; 0h for the risk feed.
 >
 > Both figures are now on screen together, the honest one labelled as the one to
 > quote. **No profit figure from this ledger is a result of the strategy yet.**
+
+---
+
+## 0s. 2026-10-29 10:49 UTC - PRE-REGISTERED SUCCESS CRITERIA (R0)
+
+> ## WRITTEN BEFORE ANY COUNTERFACTUAL DATA EXISTS.
+> ### No shadow observation has been recorded, no first-passage table has been computed, and no replay has been run at the time of this writing. These thresholds are therefore not fitted to a result. They are the bars the later work has to clear, and they may not be moved afterwards without a new dated section saying so and why.
+
+### 1. WHY THIS SECTION EXISTS
+
+The previous four weeks produced one measured result per week and, each
+time, a new explanation for it. The purpose of writing the bar down first
+is to make "the result was disappointing" a finding rather than a reason
+to change the question.
+
+The failure mode being guarded against: a study is run, the number is
+disappointing, a threshold is relaxed, the study is run again, and the
+second number is reported as the result.
+
+### 2. THE CRITERIA
+
+**A. Duplicate entries**
+
+| criterion | threshold |
+|---|---|
+| Paired tickets opening inside one 15-minute window on the same symbol, one direction, one level | **0** |
+| Every opened position carries a setup identity | **100%** |
+
+**B. Entry quality**
+
+| criterion | threshold |
+|---|---|
+| Entries on the wrong side of the level the setup claims | **0** |
+| Entries on the right side | **>= 95%** |
+| Clearance: target distance divided by distance to the first opposing level | **<= 0.50 on >= 80% of entries** |
+
+**C. Ledger completeness**
+
+| criterion | threshold |
+|---|---|
+| Scanner passes with a usable record (plan + refusing gate) | **>= 99%** |
+| Unparseable or incomplete records | **< 0.5%** |
+| Writes that raise into the trading path | **0** |
+
+**D. Promoting an exit rule**
+
+An exit variant is promoted only if **all** of these hold on the held-out
+final 20%:
+
+- mean improvement over baseline **>= +0.15R**;
+- 95% confidence interval lower bound **> 0**;
+- **>= 90** independent (de-duplicated) trades;
+- the improvement sits on a **contiguous plateau**, not a single cell;
+- costs charged at **1.5x** the measured spread and slippage.
+
+**E. Promoting an entry rule or a stop/target geometry**
+
+- expectancy **>= +0.10R after 1.5x costs** on the held-out set;
+- maximum drawdown **<= 10R** over the same set;
+- same sample, interval and plateau requirements as D.
+
+**F. How much evidence is enough**
+
+| claim | minimum |
+|---|---|
+| Anything is said about a cell at all | 30 independent trades |
+| Any live behaviour is changed | 90 independent trades |
+| A pair of variants is compared | 90 per arm, bootstrapped by **day**, not by trade |
+
+The 30 floor matches `analysis/setups.py MIN_TRADES`; the 90 figure comes
+from the observed dispersion in R (SD near 0.48R, which needs 90
+observations to resolve +0.10R at 95% confidence). If the dispersion turns
+out larger, the floor rises, not falls.
+
+**G. Kill criteria - stated now so they cannot be renegotiated later**
+
+- After **90 de-duplicated out-of-sample trades**, a mean below **+0.05R**
+  ends the strategy. It is not re-tuned, re-sliced or re-labelled.
+- If the entry filter leaves fewer than **3 unique setups per day**, the
+  20.00 book cannot reach 90 trades inside a quarter. That is reported as
+  the finding: at this size the instrument is uneconomic, regardless of
+  edge.
+- If the de-duplicated sample shows the same-direction cap was doing no
+  work at all, that is reported too, not quietly kept.
+
+### 3. WHAT IS *NOT* A SUCCESS
+
+- A higher win rate with a lower expectancy.
+- A positive number on the full sample that is negative on the held-out
+  slice.
+- Any result whose confidence interval includes zero being described as
+  "promising".
+- Any cell with fewer than 30 trades being ranked at all.
+
+### 4. THE ORDER THE WORK RUNS IN
+
+    R0  these criteria                       done, this section
+    R1  setup identity, DUPLICATE_SETUP, cap 1
+    R2  record-only counterfactual ledger, offline replay
+    --> STOP and report observation count, first-passage tables,
+        and whether the flattened trades would have reached target
+    R3  target/stop fit from forward first-passage      (after R2 data)
+    R4  entry quality: side, confirmation, clearance    (only after review)
+
+R3 and R4 are gated on review. They are not started by R2 finishing.
 
 ---
 
