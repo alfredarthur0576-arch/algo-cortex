@@ -2,53 +2,34 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
-**Current state 2026-10-27 08:38 UTC: 20.00-USD / 0.02-LOT REPLAY AND
-MONTE CARLO COMPLETE, MICRO_20 DESIGNED, NOT BUILT. NO LIVE CHANGE, NO
-RESTART. The book is FLAT: 0 open, 54 closed, balance 10,587.21. The 8
-closes after the 0p snapshot (`1000048-1000055`) are included in the new
-replay and split 6 operator / 2 bot. At 20.00 and fixed 0.02 lots,
-replaying all 54 closes ruins the account on the 8th close
-(`1000009`): the balance path is 20.00 -> 23.77 -> 27.59 -> 27.99 ->
-28.21 -> 21.50 -> 14.43 -> 2.31 -> **-9.76** on real costs (harsh
--11.44). A margin-feasible replay at 1:500 opens only 4 of the 54
-closes and then cannot open another 0.02 lot ($15.98 margin against a
-$5.35 balance); at 1:100 no trade opens at all ($79.92 margin against
-$20.00). All 8 bot stops risked 44-119% of the 20.00 start (median
-58.5%), and the 5,000-path Monte Carlo ruins the account in **100% of
-paths within 20 trades**, with median and both percentiles at 0.00
-because two losses exceed the balance. The MICRO_20 profile and a 25%
-`MIN_LOT_RISK` gate are designed in 0q, **not built**; at 25% of 20.00
-($5.00) every recorded bot trade is refused, so the profile as
-specified would open nothing. On 08:45Z the user chose **0.01 lots, a
-0.30-4.00 USD profit band and the 25% gate**, and declined the build;
-0q.10 records that those four rules together still pass **zero** of
-the 54 recorded trades. The follow-up requirement that the loss be
-"very low" is quantified in 0q.11: at 20.00 / 0.01 lots even the
-smallest recorded stop is 18.5% of the account, fitting one stop inside
-the existing 3% daily cap needs **124-396 of balance**, and a 10-pip
-stop caps the bot's loss at 1.07 but still nets **-5.65 over 10
-trades**. **The finding is that 20.00 cannot carry this instrument at
-these stops; it is not an edge question.** The
-activity report still reads `closed_by`/`close_kind` and shows a per-run
-MANUAL_CLOSE counter; that Python change takes effect at the next
-restart, so the running process still reports 54 bot / 0 manual. One
-side effect is disclosed in 0p section 9: three runs of a targeted test
-wrote **21 fabricated rows into the live `outcomes` table** (ids
-135-155), so the watcher's `closed_this_run` reads 37 for a 16-close
-run; the broker, the balance and this document's figures do not read
-that table, and the rows were not deleted without approval. See 0q for
-the 20.00 replay, the Monte Carlo, the MICRO_20 design and the sizing
-arithmetic; 0p for the low-threshold replay, the MANUAL_CLOSE counter
-and the test-database disclosure; 0o for the tick-level MFE/MAE and the
-+0.5R replay; 0n for the outage forensics, restart verification,
-governor rollover, data-freshness reconciliation and the run register;
-0m for the proofs; 0l for the hands-off register; 0k for the
-opening-balance seed, the CLOSE ALL audit trail, the
-manual-vs-strategy split, journal isolation, the concurrent
-`open_at_entry` fix and the SQLite report; 0j for the earlier restart
-verification, the CLOSE ALL forensics, the halt arithmetic, the
-corrected daily P/L and the explorer report; 0i for news and the FOMC
-coverage warning; 0h for the risk feed.
+**Current state 2026-10-29 10:30 UTC: MICRO_20 IS BUILT AND RUNNING AS ITS
+OWN PROCESS. Paper only, 20.00 USD, fixed 0.01 lots, a 10-pip stop, a 25%
+`MIN_LOT_RISK` ceiling, dashboard `127.0.0.1:8010`, run label
+`MICRO_20_2026-10-29`. Autopilot ON, 0 open, 0 closed, balance 20.00,
+governor budget 0.60. Its own data root `data/micro20/` holds the account,
+database, governor, journals, control audit and logs; the live `data/` and
+`db/` files were not touched (timestamps still 27 Oct). The live engine was
+**not restarted** and was found **not running** when this section was
+written; nothing was done to it. The first setup evaluated by the new
+process was correctly refused by the shipped `INTO_TREND` gate, and the
+plan that reached that gate was **0.01 lots, entry 4027.753, stop
+4026.753 (10 pips), target 4029.253 (15 pips)**. `MIN_LOT_RISK` refuses
+rather than resizing, and CLOSE ALL returns **409** on both routes. The
+3.0% daily cap is **0.60** at 20.00, so the first 10-pip loss (~1.00)
+halts the governor for the rest of the UTC day - disclosed in 0r. Build
+committed `bfba443`. See 0r for the build, the fence, the tests and the
+live checks; 0q for the 20.00 / 0.02-lot replay, the 5,000-path Monte
+Carlo, the MICRO_20 design and the sizing arithmetic; 0p for the
+low-threshold replay, the MANUAL_CLOSE counter and the test-database
+disclosure; 0o for the tick-level MFE/MAE and the +0.5R replay; 0n for
+the outage forensics, restart verification, governor rollover,
+data-freshness reconciliation and the run register; 0m for the proofs;
+0l for the hands-off register; 0k for the opening-balance seed, the
+CLOSE ALL audit trail, the manual-vs-strategy split, journal isolation,
+the concurrent `open_at_entry` fix and the SQLite report; 0j for the
+earlier restart verification, the CLOSE ALL forensics, the halt
+arithmetic, the corrected daily P/L and the explorer report; 0i for news
+and the FOMC coverage warning; 0h for the risk feed.
 
 > ## THE HEADLINE NUMBER IS NOW A LOSS. READ THIS BEFORE QUOTING ANYTHING.
 >
@@ -73,6 +54,273 @@ coverage warning; 0h for the risk feed.
 >
 > Both figures are now on screen together, the honest one labelled as the one to
 > quote. **No profit figure from this ledger is a result of the strategy yet.**
+
+---
+
+## 0r. 2026-10-29 10:30 UTC - MICRO_20 built and started: 20.00 USD, 0.01 lots, 10-pip stop, own process on 8010
+
+> ## RUN STATUS: **BUILT, TESTED AND STARTED. PAPER ONLY. THE LIVE ENGINE WAS NOT RESTARTED AND WAS FOUND NOT RUNNING; ITS `data/` AND `db/` WERE NOT TOUCHED.**
+> ### PROCESS: `python -u run_micro20.py`, started 10:27:07 UTC, dashboard `127.0.0.1:8010`. Autopilot **ON**, scanner running, 0 open, 0 closed, balance **20.00**, equity **20.00**, leverage 1:1000.
+> ### FIRST PLAN EVALUATED: **0.01 lots, entry 4027.753, stop 4026.753 (10 pips), target 4029.253 (15 pips), R:R 1.5** - refused by the shipped **`INTO_TREND`** gate (`STRATEGY`), not by `MIN_LOT_RISK`.
+> ### `MIN_LOT_RISK` AT 25% OF EQUITY: passes at 20.00 (1.00 risk against a 5.00 ceiling), refuses outright above the ceiling, and never resizes.
+> ### CLOSE ALL: **409 `CLOSE_ALL_BLOCKED`** on both `/api/control/close-all` and `/api/execution/close-all`.
+> ### DAILY CAP: 3.0% of 20.00 is **0.60**, so the first 10-pip loss (~1.00) halts the governor for the rest of the UTC day. Disclosed in section 7; the rule was not changed.
+> ### COMMIT: `bfba443` - "MICRO_20: separate 20.00 paper book, 10-pip stop, MIN_LOT_RISK, CLOSE ALL fence".
+
+### 1. WHAT IS RUNNING
+
+One process, separate from every other book:
+
+```
+python -u run_micro20.py              started 2026-10-29 10:27:07 UTC
+dashboard  http://127.0.0.1:8010
+data root  data/micro20/
+database   data/micro20/algo_cortex.db
+logs       data/micro20/logs/
+account    data/micro20/paper_account.json (written on the first change)
+state      data/micro20/micro20_state.json
+run label  MICRO_20_2026-10-29
+```
+
+The profile record on disk:
+
+```json
+{
+  "__intent__": "active",
+  "__applied_by__": "environment",
+  "run_label": "MICRO_20_2026-10-29",
+  "starting_balance": 20.0,
+  "fixed_lots": 0.01,
+  "stop_pips": 10.0,
+  "risk_cap_percent": 25.0,
+  "data_root": "...\\data\\micro20",
+  "database_path": "...\\data\\micro20\\algo_cortex.db",
+  "log_dir": "...\\data\\micro20\\logs"
+}
+```
+
+The live book was checked, not touched:
+
+| path | last write |
+|---|---|
+| `data/paper_account.json` | 27 Oct 08:32 |
+| `data/explorer_state.json` | 27 Oct 07:05 |
+| `db/algo_cortex.db` | 27 Oct 09:26 |
+
+No Python process other than the two entries for `run_micro20.py` was
+running when this section was written. **The live engine was found not
+running.** It was not restarted, stopped or otherwise touched; the
+instruction was not to restart it, and that was followed.
+
+### 2. WHAT WAS BUILT
+
+| file | change |
+|---|---|
+| `micro20.py` | new. Profile constants, `force_stop()`, `run_label()`, `min_lot_risk_check()`, `close_all_blocked()`, `configure()` fence, disk record, `on/off/status` |
+| `run_micro20.py` | new. Sets every root/port before `config` is imported, refuses a busy 8010, records intent on a first boot, then `run.main()` |
+| `config.py` | `ALGOCORTEX_DATA_ROOT`, `DB_ROOT`, `DB_PATH`, `LOG_DIR`, `API_PORT` overrides; defaults unchanged; `parents=True` mkdirs |
+| `risk/sizing.py` | `build_trade_plan()` replaces the structural stop with the 10-pip stop **only while `micro20.active()`** |
+| `core/decision.py` | gate 5b `MIN_LOT_RISK`, scoped to `micro20.active()` |
+| `core/gate_policy.py` | `MIN_LOT_RISK` in `GATE_ORDER` and `GATE_CLASSES` as **SAFETY** |
+| `explorer.py` | record path resolved from `config.DATA_DIR` at call time; `MIN_LOT_RISK` added to `KEPT_GATES` |
+| `paper/broker.py` | `MICRO_20` tag, `run_label` stamped at open, profile precedence |
+| `paper/persistence.py` | `run_label` round-tripped |
+| `paper/metrics.py` | `MICRO_20` excluded from the sample; `micro20_report()` grouped by run label |
+| `server.py` | CLOSE ALL refused on both routes, `phase=refused` written to the control audit |
+| `tests/` | two new suites; `test_entry_improvements.py` gate count corrected (see section 8) |
+
+### 3. THE FENCE
+
+`micro20.configure()` refuses to start when any of these is true:
+
+- `MT5_ENABLED` is True, or `ALLOW_LIVE_ACCOUNT` is True;
+- `config.DATA_DIR` is the live `data/` directory;
+- `config.DATABASE_PATH` is the live `db/algo_cortex.db`;
+- paper leverage is below 1:500;
+- the paper account was constructed with a starting balance other than
+  20.00 (which would mean the constants were applied too late).
+
+The constants are written into `config` **before the broker is first
+constructed**, because `PaperBroker.__init__` captures
+`PAPER_STARTING_BALANCE` and a 20.00 profile trading a 10,727.75 book
+would scale its 25% ceiling to the wrong number.
+
+The record and the environment flag must agree. A plain `python` process
+started with `ALGOCORTEX_PROFILE=MICRO_20` but no record halts; a record
+with no flag halts. On a truly first boot `run_micro20._boot_profile()`
+writes the record once and reruns the reconciliation. After that, the
+only way to change the intent is `python micro20.py off` (with the
+profile's environment set) or deleting the record.
+
+### 4. MIN_LOT_RISK
+
+```
+risk_usd = stop_pips x pip_value x lots
+ceiling  = 25% x equity
+pass     = risk_usd <= ceiling
+```
+
+It reuses `plan["sizing"]["actual_risk"]`, which `build_trade_plan()`
+recomputes after the fixed lot size and the instrument cap, so the gate
+measures the position the planner actually produced.
+
+At the start: 10 pips x 0.10/pip x 0.01 lots = **1.00** against **5.00**.
+It starts refusing when equity falls below **4.00**, because 25% of 4.00
+is 1.00 and the next stop still costs 1.00. That is intended: the
+ceiling is a real ceiling, not a suggestion.
+
+It **refuses**; it never shrinks the position. A smaller size would be
+one the sizing never approved, the same rule `OPEN_RISK_CAP` follows.
+The refusal names the risk and the ceiling:
+
+> This plan risks 5.01 (25.1% of a 20.00 equity) against the MICRO_20
+> ceiling of 25% (5.00). Refused outright - a position shrunk to fit is
+> a size the sizing never approved.
+
+Unmeasurable equity or an unmeasurable plan risk **refuses**. A gate that
+cannot run must not read as a gate that passed.
+
+The gate is scoped. `evaluate_signal()` imports `micro20` and consults
+it only when `micro20.active()` is true; the shipped chain is unchanged.
+
+### 5. CLOSE ALL
+
+MICRO_20 has no CLOSE ALL. Both routes return HTTP **409** with
+`code="CLOSE_ALL_BLOCKED"`; the control route also writes a
+`phase="refused"` line to `data/micro20/logs/control/control-<day>.jsonl`.
+Verified live:
+
+```
+/api/control/close-all      409 {"ok": false, "code": "CLOSE_ALL_BLOCKED", ...}
+/api/execution/close-all    409 {"ok": false, "code": "CLOSE_ALL_BLOCKED", ...}
+```
+
+A single position may still be closed individually; the ban is on the
+flat-everything control.
+
+### 6. LIVE VERIFICATION
+
+The armed process, before any entry:
+
+| item | value |
+|---|---|
+| account | SIMULATED / Paper, USD |
+| balance / equity | 20.00 / 20.00 |
+| leverage | 1:1000 (paper) |
+| open / closed | 0 / 0 |
+| autopilot | ON, state WAITING |
+| passes | 22 |
+| governor day | 2026-10-29 |
+| governor opening balance | 20.00 |
+| daily budget | 0.60 of 0.60 remaining |
+| trades today | 0 of 20 |
+| halted | false |
+| MT5_ENABLED / ALLOW_LIVE_ACCOUNT | false / false |
+
+The first plan the scanner evaluated:
+
+```
+XAUUSD BUY
+entry        4027.753
+stop_loss    4026.753     exactly 1.000 = 10 pips
+take_profit  4029.253     exactly 1.500 = 15 pips
+lots         0.01
+risk_reward  1.5
+blocking_rule  INTO_TREND   (STRATEGY)
+```
+
+`INTO_TREND` is a later gate than `MIN_LOT_RISK`, so the plan passed the
+25% ceiling on its way to being refused by the shipped strategy. That is
+the designed behaviour: this profile keeps every shipped gate and does
+not lower a threshold.
+
+No entry has been opened yet. The absence of a trade is the shipped
+strategy refusing setups, not a fault in the profile.
+
+### 7. THE 0.60 DAILY CAP VERSUS THE 1.00 STOP
+
+The 3.0% limit is unchanged, as instructed. At 20.00 it is **0.60**.
+
+```
+first loss  ~1.00  >  0.60   -> governor halts further opens for the UTC day
+first win   ~1.50  <  ...    -> no loss, the day continues
+```
+
+Consequences, stated plainly:
+
+- A losing day can contain **one** entry. Every later setup that day is
+  refused by the governor, not by the strategy.
+- The 10-trade counterfactual from 0q.11 (net -5.65, breakeven 42.6%
+  against the 20% the bot delivered) therefore takes **at least ten
+  losing days**, and a 54-trade sample takes months.
+- This is not a bug in the profile and it was not worked around. It is
+  the shipped 3% rule applied to a 20.00 book. If the intent was to let
+  a 20.00 account take several losses a day, the percentage would have
+  to change - and that was explicitly not approved.
+
+### 8. TESTS RUN
+
+Targeted suites, temp directories, no full-suite run:
+
+| suite | result |
+|---|---|
+| `test_micro20_profile.py` (new) | 52 / 52 |
+| `test_min_lot_risk_gate.py` (new) | 35 / 35 |
+| `test_explorer_wall.py` | 62 / 62 |
+| `test_rule_name_agreement.py` | 26 / 26 |
+| `test_sample_wall.py` | 23 / 23 **with `ALGOCORTEX_LOG_DIR` in a temp dir** |
+| `test_persistence_roundtrip.py` | 46 / 46 |
+| `test_close_attribution.py` | 70 / 70 (with `ALGOCORTEX_DB_PATH` and `LOG_DIR` in a temp dir) |
+| `test_entry_improvements.py` | 145 / 145 |
+| `test_group_cap_gate.py` | 42 / 42 |
+| `test_version_counter.py` | 16 / 16 |
+
+Two pre-existing isolation defects surfaced and were NOT "fixed" by
+editing live state:
+
+1. `tests/_isolation.py` still does not redirect `config.DATABASE_PATH`.
+   `test_close_attribution.py` calls `signals.close_position`, so it was
+   run with `ALGOCORTEX_DB_PATH` pointing into a temp directory. Without
+   that, it would write fabricated `outcomes` rows into the live
+   database - the same hole disclosed in 0p section 9.
+2. `test_sample_wall.py` does not isolate the governor. With the live
+   governor at 20 trades today it fails six checks with "20 trades
+   today"; with `ALGOCORTEX_LOG_DIR` redirected it passes 23/23. The
+   failure is the environment, not the profile.
+
+`test_entry_improvements.py` carried stale arithmetic: it asserted the
+gate table held **17** names, while it held **22** unique names at HEAD
+(23 entries with `STATE_CONSISTENCY` twice). `MIN_LOT_RISK` makes 23
+unique. The test now lists the **18** decision gates plus the **five**
+gates other layers refuse with (`GROUP_CAP`, `OPEN_RISK_CAP`,
+`LEARNING_ADJUSTMENT`, `MANDATORY_STOP_LOSS`, `MANDATORY_TAKE_PROFIT`)
+and asserts the set exactly. It had been failing before this change; it
+now reflects the table.
+
+### 9. KNOWN RISKS AND WHAT NOT TO DO
+
+- **Do not restart the live engine to "pick up" this work.** It was not
+  running; restarting it is a separate decision and was not authorised.
+- **Do not touch** `data/paper_account.json`, `data/explorer_state.json`,
+  `db/algo_cortex.db`, the live governor or the live journals. MICRO_20
+  reads none of them and must not start.
+- **Paper leverage is 1:1000 against the terminal's 1:500.** At 0.01 lots
+  the margin is about 4.00 in paper and about 8.00 on the terminal. Both
+  fit 20.00, but the paper figure is not the broker's.
+- **The edge has not improved.** 0.01 lots and a 10-pip stop make the
+  loss small; they do not make the strategy profitable. The 10-trade
+  counterfactual is -5.65 with a 42.6% breakeven requirement.
+- **`MIN_LOT_RISK` will refuse below 4.00 equity**, and the daily cap
+  means reaching that needs at least sixteen losing days.
+- **Run labels have date precision only.** Two runs on the same UTC day
+  share `MICRO_20_<date>`; `micro20_report()` says so.
+- The profile state on disk, the environment flag and the run label are
+  the only things that identify a MICRO_20 trade. A copied
+  `paper_account.json` with no record halts the profile rather than
+  trading under an uncertain attribution.
+- **No CLOSE ALL, ever, on this book.** 409 on both routes; do not add a
+  bypass to "flatten for a restart". Stop and target are mandatory on
+  every position and the broker enforces them.
 
 ---
 
