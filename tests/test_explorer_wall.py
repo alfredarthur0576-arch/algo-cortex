@@ -213,8 +213,14 @@ def test_nothing_protected_was_changed():
           config.MAX_DAILY_LOSS_PERCENT == 3.0)
     check("safety: reward:risk floor still 1.5",
           config.MIN_REWARD_RISK == 1.5)
-    check("caps: the SHIPPED same-direction cap is still 2",
-          config.SAME_DIRECTION_MAX_OPEN == 2,
+    # REDUCED FROM 2 TO 1 IN R1 (2026-10-29). The cap of two was never
+    # "room to add to a winner": every second position in the October
+    # ledger opened three seconds after the first, on one M15 setup, at
+    # the same stop. DUPLICATE_SETUP refuses that by identity; this cap
+    # is the dumber net underneath it. A change back to 2 has to fail
+    # here, because it would restore the doubling.
+    check("caps: the SHIPPED same-direction cap is 1",
+          config.SAME_DIRECTION_MAX_OPEN == 1,
           str(config.SAME_DIRECTION_MAX_OPEN))
     check("caps: the SHIPPED position cap is still 6",
           config.MAX_OPEN_POSITIONS == 6, str(config.MAX_OPEN_POSITIONS))

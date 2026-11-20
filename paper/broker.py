@@ -274,7 +274,8 @@ class PaperPosition:
                  profile=None, version=None,
                  session=None, open_at_entry=None,
                  would_have_blocked=None, position_uid=None,
-                 closed_by=None, closed_via=None, run_label=None):
+                 closed_by=None, closed_via=None, run_label=None,
+                 setup_id=None):
         self.ticket = ticket
         # WHO closed this position, as distinct from WHAT happened to it.
         #
@@ -361,6 +362,14 @@ class PaperPosition:
         # The label is the run's date, not the close date, so a
         # position spanning midnight stays in the run that opened it.
         self.run_label = run_label
+
+        # One setup, one position: canonical|direction|price|M15 bar.
+        #
+        # Stamped at OPEN from the verdict, so the gate that refused the
+        # duplicate and the record that proves it was a duplicate are
+        # talking about the same string. None only for a position built
+        # by a caller that bypassed the decision layer.
+        self.setup_id = setup_id
 
         # Explorer attribution, captured at open. None for every
         # non-explorer trade, which is what keeps them out of the
@@ -637,6 +646,12 @@ class PaperPosition:
             # so a label that lived only on the object would be lost at
             # the moment the trade closed.
             "run_label": self.run_label,
+            # One setup, one position. Carried here for the same reason
+            # as profile and run_label: _close() builds the closed
+            # record from to_dict(), so an identity that lived only on
+            # the object would disappear at exactly the moment it
+            # becomes useful - when the duplicate is being counted.
+            "setup_id": self.setup_id,
             # The link back to the signal that authorised this trade.
             #
             # PaperPosition stored signal_id from the start and
@@ -1038,7 +1053,8 @@ class PaperBroker:
                       pattern_names=None, signal_id=None, origin="bot",
                       spread_pips=None, profile=None, version=None,
                       session=None, open_at_entry=None,
-                      would_have_blocked=None, run_label=None):
+                      would_have_blocked=None, run_label=None,
+                      setup_id=None):
         """
         Fill a position at the modelled spread plus slippage.
 
@@ -1252,6 +1268,7 @@ class PaperBroker:
                            else open_at_entry),
             would_have_blocked=would_have_blocked,
             run_label=run_label or micro20_run_label(),
+            setup_id=setup_id,
         )
 
         position.current = position.entry

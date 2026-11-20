@@ -121,6 +121,10 @@ def position_to_dict(position):
         # position in no run at all, and the label is the only thing
         # that distinguishes one MICRO_20 run from the next.
         "run_label": getattr(position, "run_label", None),
+        # One setup, one position. The identity the DUPLICATE_SETUP gate
+        # compares, restored with the position so a restart cannot make
+        # an open duplicate invisible to the gate.
+        "setup_id": getattr(position, "setup_id", None),
         # Explorer attribution, captured at open.
         #
         # session and would_have_blocked are the entire reason the
@@ -432,6 +436,7 @@ def _rebuild(broker, row):
         profile=row.get("profile") or None,
         version=row.get("version") or None,
         run_label=row.get("run_label") or None,
+        setup_id=row.get("setup_id") or None,
         session=row.get("session") or None,
         open_at_entry=optional("open_at_entry"),
         would_have_blocked=list(row.get("would_have_blocked") or []),

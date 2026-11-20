@@ -148,6 +148,11 @@ KEPT_GATES = (
     # worked by accident rather than by decision, and the cross-check in
     # tests/test_rule_name_agreement.py was failing on it. Now declared.
     "OPEN_RISK_CAP",
+    # One setup, one position. KEPT for the same reason as GROUP_CAP:
+    # an explorer that could open the same setup twice would report the
+    # duplicate as two independent observations and claim evidence it
+    # does not have.
+    "DUPLICATE_SETUP",
     "SAME_DIRECTION_MAX_OPEN",  # cap 4
     "MAX_OPEN_POSITIONS",      # cap 8
     # Cap 2 per instrument group. KEPT, and SAFETY.

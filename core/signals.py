@@ -616,6 +616,11 @@ def open_position(analysis, decision_threshold=None, allow_ai_veto=True):
         # to filter for them.
         session=signal.get("session"),
         would_have_blocked=signal.get("would_have_blocked") or [],
+        # The identity the decision layer checked against every open and
+        # recently closed position. Stamped at open so the record can be
+        # grouped, and so the gate's refusal and the ledger proof name
+        # the same setup.
+        setup_id=signal.get("setup_id"),
     )
 
     # The risk governor refused.

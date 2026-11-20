@@ -17,7 +17,10 @@ plan that reached that gate was **0.01 lots, entry 4027.753, stop
 rather than resizing, and CLOSE ALL returns **409** on both routes. The
 3.0% daily cap is **0.60** at 20.00, so the first 10-pip loss (~1.00)
 halts the governor for the rest of the UTC day - disclosed in 0r. Build
-committed `bfba443`. See 0r for the build, the fence, the tests and the
+committed `bfba443`. See 0t for **R1: one setup, one position** - the
+identity, `DUPLICATE_SETUP`, the cap of 1, and the fact that the 54
+closed records are **22 independent setups**, not 54; 0r for the build,
+the fence, the tests and the
 live checks; 0s for the **pre-registered success criteria** written at
 10:49 UTC before any counterfactual data existed, and the R0-R4 order of
 work; 0q for the 20.00 / 0.02-lot replay, the 5,000-path Monte
@@ -56,6 +59,173 @@ and the FOMC coverage warning; 0h for the risk feed.
 >
 > Both figures are now on screen together, the honest one labelled as the one to
 > quote. **No profit figure from this ledger is a result of the strategy yet.**
+
+---
+
+## 0t. 2026-10-29 12:10 UTC - R1: ONE SETUP, ONE POSITION
+
+> Code and tests only. No engine restart, no live data or database write,
+> no position touched. The reason this section exists is that the ledger
+> was counting the same idea several times and calling the result evidence.
+
+### 1. THE FINDING THAT MADE THIS NECESSARY
+
+The 54 closed records in `data/paper_account.json`, grouped by setup
+identity (symbol, direction, level price, M15 bar open), represent:
+
+| | |
+|---|---|
+| entries (tickets) | **54** |
+| independent setups | **22** |
+| duplicates | **32** |
+| setups that repeat | **11** |
+| largest repeat of one setup | **6** |
+
+One setup was taken **six times**. Nothing in the ledger said so, because
+every record was individually valid. The pairs open **exactly 3.0
+seconds** apart - `SCAN_INTERVAL_SECONDS = 3` - on the same symbol, the
+same direction, an identical stop, entries a few cents apart. That is one
+M15 setup evaluated on consecutive scan ticks, not a second idea.
+
+The arithmetic consequence: averaging 54 records that contain 22 ideas
+understates the dispersion by roughly the repeat factor and overstates
+the evidence accordingly. Every confidence interval quoted from this
+ledger before today was too narrow.
+
+### 2. WHAT WAS BUILT
+
+| file | change |
+|---|---|
+| `core/setup_identity.py` | **new.** identity = canonical \| direction \| level price \| M15 bar open. `make`, `for_position`, `for_record`, `in_window`, `check`, `describe`, `bar_open` |
+| `core/decision.py` | gate **11a `DUPLICATE_SETUP`**, inserted before gate 11; `verdict["setup_id"]` set on every verdict; gate order list updated |
+| `core/gate_policy.py` | `DUPLICATE_SETUP` added to `GATE_ORDER` and classified **SAFETY** |
+| `explorer.py` | `DUPLICATE_SETUP` added to `KEPT_GATES` |
+| `config.py` | `SAME_DIRECTION_MAX_OPEN` **2 → 1** |
+| `paper/broker.py` | `setup_id` on `PaperPosition`, on `open_position()`, and in `to_dict()` so it reaches the closed record |
+| `paper/persistence.py` | `setup_id` written and restored, so a restart cannot hide an open duplicate |
+| `core/signals.py` | stamps `setup_id` from the verdict onto the position |
+| `paper/metrics.py` | `setup_key`, `independent`, `deduplication`; `metrics()` now carries `dedup` |
+
+**The identity.** `XAUUSD|BUY|3992.628|1792971900`. The price is the level
+the setup claims, at the instrument's own precision; when no level exists
+it falls back to the plan's stop, which is the field the historical pairs
+actually share byte-for-byte.
+
+**The window.** A match is refused if it is in the same M15 bar **or**
+within 900 seconds of the candidate. Both conditions are stated in
+`core/setup_identity.py`; either one alone is a refusal.
+
+**Why a gate, not a tidier scan loop.** `SCAN_INTERVAL_SECONDS = 3` means
+the same bar is evaluated ninety times before it closes, and any rule
+inside the loop is bypassed by another caller of `open_position()` - the
+dashboard, a script, a replay. The decision layer is the only place every
+path meets.
+
+**Why SAFETY and not STRATEGY.** A duplicate is not an opinion about the
+market. It is a second copy of a position that already exists, so the
+account's risk is doubled without its consent and the second entry is
+counted as evidence it does not provide. As a KEPT gate the explorer
+cannot relax it - otherwise the explorer would "discover" that taking one
+setup twice doubles the return.
+
+### 3. INTERACTION WITH GROUP_CAP AND BASKET_COOLDOWN
+
+Three controls now say "no" for three different reasons. This is written
+down so the third is not later removed as redundant.
+
+- **GROUP_CAP** (2 per group) counts **group members**. A second XAUUSD
+  position adds no new member beyond the first, so GROUP_CAP passes it.
+  It cannot see a duplicate, and it never could: XAUUSD and XAGUSD
+  sharing one `metals` slot is a different question from one setup taken
+  twice.
+- **BASKET_COOLDOWN** is keyed on a basket that has just **closed at a
+  profit**. Nothing has closed three seconds after the first entry opens,
+  so it does not fire. It governs a later moment in the trade's life.
+- **SAME_DIRECTION_MAX_OPEN** (now 1) would also refuse the second entry,
+  but it names the wrong event: "too many same-direction trades"
+  describes correlation, and the remedy a reader infers is to wait for an
+  opposite signal rather than to stop repeating one setup.
+
+So `DUPLICATE_SETUP` is ordered **before** `SAME_DIRECTION_MAX_OPEN`:
+the ledger names repetition, not correlation. The cap remains underneath
+as the dumber net if anything ever bypasses the decision layer.
+
+### 4. DE-DUPLICATION IS REPORTING-ONLY
+
+No stored record was edited. `paper/metrics.py` derives an identity for
+legacy records from `stop_loss` + `opened_at` and exposes:
+
+    metrics.metrics(closed)["dedup"]
+      entries 54   setups 22   duplicates 32   largest 6   repeated 11
+
+`metrics.independent(closed)` returns one record per setup, earliest open
+first. `metrics.records()` is unchanged and still counts tickets, because
+"how many were filled" and "how many ideas" are both legitimate questions
+and only one of them should be averaged.
+
+### 5. TESTS - EACH ONE CAN FAIL
+
+New: `tests/test_duplicate_setup.py`, **50 checks, 50 pass**. It includes
+the exact reconstructed pair - tickets 1000002 / 1000003, `opened_at`
+1793269662 and 1793269665, stop 3992.628 on both, entries 4000.263 and
+4000.240 - and asserts the two produce **one** identity and that the
+second is refused by name with `gate_class = SAFETY`.
+
+Also asserted: a SELL on the same level is a different setup; a reversal
+is never a duplicate; sixteen minutes later the same level is a new idea;
+no identity means no check and `checked: False` rather than a silent pass;
+the identity survives a persistence round trip; the records are not
+mutated by reporting.
+
+Targeted regressions, all green:
+
+    test_duplicate_setup.py            50/50
+    test_entry_improvements.py        146/146   (19 gates, not 18)
+    test_rule_name_agreement.py        26/26
+    test_explorer_wall.py              62/62
+    test_group_cap_gate.py             42/42
+    test_persistence_roundtrip.py      46/46
+    test_micro20_profile.py            52/52
+    test_min_lot_risk_gate.py          35/35
+    test_same_direction_cooldown.py    31/31
+    test_gate_instrumentation.py       57/57
+    test_ticket_collision_gate.py      29/29
+
+Two suites had assertions that encoded the OLD policy and were updated,
+not deleted:
+
+- `test_explorer_wall.py` asserted the shipped cap is 2. It now asserts
+  **1**, with a comment saying a change back to 2 must fail.
+- `test_same_direction_cooldown.py` asserted "one open ALLOWS a second".
+  That is now false by policy. It asserts "one open REFUSES a second", and
+  separately raises the cap to 2 inside the test to prove the gate is
+  still a **count** and not a clock. Section 6 of that suite was already
+  broken before R1 - it read `paper/parity.py` for strings that had moved
+  to `core/decision.py` when the gate was unified - and now reads the file
+  that actually refuses.
+
+**Two suites fail, and failed identically before this change**
+(verified by stashing R1 and re-running):
+
+    test_parity_path.py        22 pass, 2 fail   quote binding
+    test_simulator_parity.py   31 pass, 3 fail   parity gate coverage
+
+They are recorded here as pre-existing, not fixed in R1, and not
+attributed to it.
+
+### 6. WHAT WAS NOT DONE
+
+- No engine restart. `data/` and `db/` still carry 27 Oct timestamps.
+  MICRO_20 was not restarted; the live engine was not started.
+- No live or paper position was opened, closed or modified. Open
+  positions at the time of writing: **0**.
+- The 20.00 book is untouched by R1; the cap of 1 applies to whatever
+  the code does next, not to its history.
+- `tests/_isolation.py` still does not redirect `config.DATABASE_PATH`.
+  Every suite above was run with `ALGOCORTEX_DB_PATH` and
+  `ALGOCORTEX_LOG_DIR` pointed at a temp directory, so the live database
+  was never opened for writing.
+- No counterfactual data exists yet. R2 has not started.
 
 ---
 

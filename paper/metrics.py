@@ -124,6 +124,10 @@ def records(closed, canonical=None):
             "ticket": _get(position, "ticket"),
             "canonical": canonical,
             "direction": _get(position, "direction"),
+            "opened_at": _get(position, "opened_at"),
+            # One setup, one position. Carried onto the row so a report
+            # can group duplicates without editing a single record.
+            "setup_id": _get(position, "setup_id"),
             "entry": _get(position, "entry"),
             "exit": _get(position, "current"),
             "stop_loss": _get(position, "stop_loss"),
@@ -217,6 +221,107 @@ def in_sample(position):
 def sample(closed):
     """Only the trades that count towards the 50-trade counter."""
     return [p for p in (closed or []) if in_sample(p)]
+
+
+# ============================================================
+# ONE SETUP, ONE POSITION - DE-DUPLICATION IN REPORTING
+# ============================================================
+#
+# The existing ledger is not edited. Every record stays exactly as it
+# was written; what changes is that a report can now say how many
+# INDEPENDENT setups a set of trades represents.
+#
+# The reason this matters is arithmetic. Two entries on one setup are
+# not two observations: they share an entry, a stop, a target and an
+# outcome, so averaging them halves the apparent dispersion and doubles
+# the apparent evidence. The 54-record ledger is, by identity, far
+# fewer than 54 ideas.
+
+def setup_key(trade):
+    """
+    The identity of a row or record, derived when it was not stored.
+
+    Returns None when the record cannot be grouped at all - no symbol,
+    no direction, or no price and time to key on. Such a record is kept
+    and counted alone rather than being lumped in with everything else.
+    """
+    from core import setup_identity
+
+    key = setup_identity.for_record({
+        "setup_id": _get(trade, "setup_id"),
+        "canonical": _get(trade, "canonical"),
+        "direction": _get(trade, "direction"),
+        "stop_loss": _get(trade, "stop_loss"),
+        "opened_at": _get(trade, "opened_at"),
+    })
+
+    if key:
+        return key
+
+    ticket = _get(trade, "ticket")
+    uid = _get(trade, "position_uid")
+
+    return "single|%s" % (uid or ticket) if (uid or ticket) else None
+
+
+def independent(closed):
+    """
+    One record per setup, earliest open first.
+
+    This is the list to average when the question is "does the strategy
+    work". `records()` remains the list to count when the question is
+    "how many tickets were filled".
+    """
+    ordered = sorted(
+        (closed or []),
+        key=lambda p: _get(p, "opened_at") or 0,
+    )
+
+    seen = set()
+    out = []
+
+    for position in ordered:
+        key = setup_key(position)
+
+        if key is None or key not in seen:
+            out.append(position)
+
+        if key is not None:
+            seen.add(key)
+
+    return out
+
+
+def deduplication(closed):
+    """
+    How much of a ledger is repetition rather than evidence.
+
+    `entries`   positions
+    `setups`    distinct identities
+    `duplicates` entries that repeat a setup already counted
+    `largest`   the biggest repeat of one setup
+    `repeated`  how many setups appear more than once
+    """
+    counts = {}
+
+    for position in (closed or []):
+        key = setup_key(position)
+        counts[key] = counts.get(key, 0) + 1
+
+    repeat_values = [n for n in counts.values() if n > 1]
+
+    return {
+        "entries": len(closed or []),
+        "setups": len(counts),
+        "duplicates": len(closed or []) - len(counts),
+        "largest": max(counts.values()) if counts else 0,
+        "repeated": len(repeat_values),
+        "note": (
+            "Grouped by setup identity (symbol, direction, level, M15 "
+            "bar). Records are untouched; this only says how many "
+            "independent ideas the entries represent."
+        ),
+    }
 
 
 # Trades with no version tag were opened before the tag existed, by an
@@ -587,6 +692,7 @@ def metrics(closed, canonical=None):
             "expectancy_money": None, "profit_factor": None,
             "net_profit": 0.0, "max_drawdown": 0.0,
             "total_r": 0.0, "mean_risk_money": None,
+            "dedup": deduplication([]),
         }
 
     wins = [r for r in usable if (r["r_multiple"] or 0) > 0]
@@ -626,6 +732,10 @@ def metrics(closed, canonical=None):
         "mean_risk_money": round(
             sum(r["risk_money"] for r in usable) / len(usable), 2
         ) if usable else None,
+        # How many independent setups the n above actually represents.
+        # A headline computed on duplicates is not wrong, it is
+        # over-confident, and this is the field that says by how much.
+        "dedup": deduplication(rows),
         "units": {
             "expectancy_r": "R per trade",
             "expectancy_money": "account currency per trade",

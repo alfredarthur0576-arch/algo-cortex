@@ -1230,7 +1230,17 @@ SAME_DIRECTION_COOLDOWN_MINUTES = 60  # LEGACY - not consulted
 # risk, because they share a stop and move together. Two keeps room to
 # add to a winner while still capping the damage at roughly twice one
 # trade rather than six times.
-SAME_DIRECTION_MAX_OPEN = 2
+#
+# REDUCED TO 1 ON 2026-10-29 (R1). The cap of two was never used as
+# "room to add to a winner" - the ledger shows every second position
+# opening three seconds after the first, at the same stop, on the same
+# M15 setup. It was not adding to a winner; it was re-opening a setup
+# that had not changed. DUPLICATE_SETUP now refuses that directly by
+# identity, and this cap is the second, dumber net underneath it: one
+# position per direction per instrument, whatever the identity says.
+# The explorer's raise to 4 is still permitted for its own profile but
+# can no longer produce a duplicate: DUPLICATE_SETUP is a kept gate.
+SAME_DIRECTION_MAX_OPEN = 1
 
 
 # ---- How many positions may be open in one GROUP at once ---------

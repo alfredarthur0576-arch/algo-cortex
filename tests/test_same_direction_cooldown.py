@@ -80,9 +80,26 @@ check("the cooldown is configured",
       hasattr(config, "SAME_DIRECTION_COOLDOWN_MINUTES"),
       "SAME_DIRECTION_COOLDOWN_MINUTES is missing")
 
-check("and the cap is 2",
-      getattr(config, "SAME_DIRECTION_MAX_OPEN", None) == 2,
+check("and the cap is 1", 
+      getattr(config, "SAME_DIRECTION_MAX_OPEN", None) == 1,
       str(getattr(config, "SAME_DIRECTION_MAX_OPEN", "MISSING")))
+
+# WHY THIS IS NOW 1 AND NOT 2.
+#
+# The cap of two was added to stop six SELLs stacking. It permitted the
+# second one on the theory that it was "room to add to a winner". The
+# October ledger shows what it actually permitted: on almost every
+# close, a second position opened THREE SECONDS after the first, same
+# symbol, same direction, same stop, entry a few cents away. That is one
+# M15 setup evaluated on the next scan tick, not a second idea.
+#
+# R1 (2026-10-29) reduces the shipped cap to 1 and adds DUPLICATE_SETUP,
+# which refuses the repeat by identity before this cap is reached. The
+# cap is now the dumber net underneath the identity check: one position
+# per direction per instrument, whatever the identity says.
+check("the cap is the one-setup-one-position value",
+      config.SAME_DIRECTION_MAX_OPEN == 1,
+      "a two would restore the doubling the identity gate exists to stop")
 
 check("the gate function is exported from parity",
       callable(getattr(parity, "same_direction_cooldown", None)))
@@ -123,15 +140,34 @@ check("and it counts the same-direction positions",
       str(result["open_same_direction"]))
 
 check("and it states the limit",
-      result["same_direction_limit"] == 2,
+      result["same_direction_limit"] == config.SAME_DIRECTION_MAX_OPEN,
       str(result["same_direction_limit"]))
 
-# One open must ALLOW a second. This is the whole point of the change:
-# the old gate refused here, so MAX_OPEN_POSITIONS could never be
-# reached on one instrument.
+# ONE OPEN NOW REFUSES THE SECOND, and that is the R1 change in one
+# check. The gate still works exactly as before - it counts - but the
+# number it counts against is 1. A second entry on the same set-up is
+# the duplicate the identity gate also refuses; this is the backstop if
+# anything ever bypasses the decision layer.
 result = gate("SELL", [FakePosition(1, "XAUUSD", "SELL", ago(2))])
-check("one SELL open ALLOWS a second concurrent SELL",
-      result["pass"] is True, str(result.get("reason")))
+check("one SELL open REFUSES a second concurrent SELL",
+      result["pass"] is False, str(result.get("reason")))
+check("and the refusal counts one open position",
+      result["open_same_direction"] == 1,
+      str(result["open_same_direction"]))
+
+# THE MECHANISM IS UNCHANGED: it is a COUNT against whatever the config
+# says, not a clock. Raising the cap to 2 must let the same fixture
+# through, which proves the refusal above came from the number and not
+# from the age of the position.
+_saved = config.SAME_DIRECTION_MAX_OPEN
+
+try:
+    config.SAME_DIRECTION_MAX_OPEN = 2
+    result = gate("SELL", [FakePosition(1, "XAUUSD", "SELL", ago(2))])
+    check("with the cap temporarily at 2, one open allows a second",
+          result["pass"] is True, str(result.get("reason")))
+finally:
+    config.SAME_DIRECTION_MAX_OPEN = _saved
 
 result = gate("SELL", [
     FakePosition(1, "XAUUSD", "SELL", ago(5)),
@@ -148,6 +184,11 @@ result = gate("SELL", [
 check("two OLD SELLs still refuse a third",
       result["pass"] is False,
       "the cap is a count; ten-hour-old positions still occupy slots")
+
+result = gate("SELL", [FakePosition(1, "XAUUSD", "SELL", ago(600))])
+check("one OLD SELL refuses a second under the cap of 1",
+      result["pass"] is False,
+      str(result.get("reason")))
 
 
 # ============================================================
@@ -184,12 +225,12 @@ section("4. IT IS A COUNT, NOT A CLOCK")
 # ============================================================
 
 result = gate("SELL", [FakePosition(1, "XAUUSD", "SELL", ago(61))])
-check("a single old SELL does not block - under the cap",
-      result["pass"] is True, str(result.get("reason")))
+check("an old SELL still occupies its slot",
+      result["pass"] is False, str(result.get("reason")))
 
 result = gate("SELL", [FakePosition(1, "XAUUSD", "SELL", ago(59))])
-check("a single young SELL does not block either",
-      result["pass"] is True, str(result.get("reason")))
+check("a young SELL occupies it just the same",
+      result["pass"] is False, str(result.get("reason")))
 
 # A position that closed is simply gone. The gate has no memory of it,
 # so there is nothing to expire and nothing to revive.
@@ -220,27 +261,40 @@ check("and the setting is restored",
 # ============================================================
 section("6. IT IS A NAMED GATE LIKE THE OTHERS")
 # ============================================================
+#
+# THIS SECTION USED TO READ paper/parity.py. It was already broken
+# before R1: the cap was moved into the single decision layer
+# (core/decision.py) so the live path and the backtest share it, and
+# the older assertions were looking for strings that had moved. A test
+# that reads the wrong file is worse than no test - it fails for a
+# reason that has nothing to do with the behaviour, and gets ignored.
+# It now reads the file that actually refuses.
 
-source = Path(parity.__file__).read_text(encoding="utf-8-sig")
+source = Path(Path(__file__).resolve().parent.parent
+              / "core" / "decision.py").read_text(encoding="utf-8-sig")
 
-check("the refusal names itself SAME_DIRECTION_COOLDOWN",
-      '"SAME_DIRECTION_COOLDOWN"' in source)
+check("the refusal names itself SAME_DIRECTION_MAX_OPEN",
+      '"SAME_DIRECTION_MAX_OPEN",' in source)
 
-check("and it sets blocking_rule like every other gate",
-      'verdict["blocking_rule"] = "SAME_DIRECTION_COOLDOWN"' in source)
+check("and it goes through refuse(), which sets blocking_rule",
+      'return refuse(\n            "SAME_DIRECTION_MAX_OPEN"' in source)
 
 check("and it is recorded on the verdict either way",
       'verdict["same_direction_cooldown"] = cooldown' in source)
 
-# The CALL SITE, not the definition - the def line comes first in the
-# file and finding that proves nothing about ordering.
+# The CALL SITE, not the definition - the import comes first in the
+# block and finding that proves nothing about ordering.
 check("and it runs AFTER entry location, which is the more",
       source.index("cooldown = same_direction_cooldown(")
       > source.index("placement = entry_location.check"))
 
 check("and BEFORE the trade is approved",
       source.index("cooldown = same_direction_cooldown(")
-      < source.index('verdict.update({\n        "ok": True'))
+      < source.index('verdict["ok"] = True'))
+
+check("and the gate is classified in the policy table",
+      __import__("core.gate_policy", fromlist=["x"]).classify(
+          "SAME_DIRECTION_MAX_OPEN") is not None)
 
 
 # ============================================================

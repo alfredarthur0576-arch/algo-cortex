@@ -440,11 +440,11 @@ def test_config_fallback_is_labelled_not_hidden():
 
 
 # ============================================================
-# 5. ALL EIGHTEEN GATE CLASSIFICATIONS
+# 5. ALL NINETEEN GATE CLASSIFICATIONS
 # ============================================================
 #
 # One check per gate, not one check over the table. A single assertion
-# over a dict passes while one entry is wrong; eighteen named checks
+# over a dict passes while one entry is wrong; nineteen named checks
 # name the one that is wrong.
 
 ALL_GATES = (
@@ -452,7 +452,7 @@ ALL_GATES = (
     "SCORE_GATE", "CONFLICT", "SESSION_FILTER", "BASKET_COOLDOWN",
     "NO_QUOTE", "PLAN_OR_SIZING", "MIN_LOT_RISK", "REWARD_RISK",
     "ENTRY_LOCATION", "INTO_TREND", "REGIME_GATE", "QUALITY_CHECKLIST",
-    "SAME_DIRECTION_MAX_OPEN", "SESSION_TIME",
+    "DUPLICATE_SETUP", "SAME_DIRECTION_MAX_OPEN", "SESSION_TIME",
 )
 
 EXPECTED = {
@@ -464,6 +464,10 @@ EXPECTED = {
     # MICRO_20's ceiling on one plan's stop-loss risk. SAFETY on its
     # merits, and scoped to that profile in core/decision.py.
     "MIN_LOT_RISK": gp.SAFETY,
+    # One setup, one position. A duplicate doubles the risk the account
+    # actually carries, which is a money question, not an opinion about
+    # the market.
+    "DUPLICATE_SETUP": gp.SAFETY,
     "SESSION_FILTER": gp.SAFETY,
     "SESSION_TIME": gp.SAFETY,
     "NO_BIAS": gp.STRATEGY,
@@ -481,8 +485,8 @@ EXPECTED = {
 
 @test
 def test_all_sixteen_gates_are_classified_as_specified():
-    check("gate_policy: the list really is eighteen gates",
-          len(ALL_GATES) == 18, "got %d" % len(ALL_GATES))
+    check("gate_policy: the list really is nineteen gates",
+          len(ALL_GATES) == 19, "got %d" % len(ALL_GATES))
     for rule in ALL_GATES:
         check("gate_policy: %s is %s" % (rule, EXPECTED[rule]),
               gp.classify(rule) == EXPECTED[rule],
@@ -492,15 +496,15 @@ def test_all_sixteen_gates_are_classified_as_specified():
 @test
 def test_every_expected_gate_is_present_in_the_table():
     missing = sorted(set(EXPECTED) - set(gp.GATE_CLASSES))
-    check("gate_policy: all eighteen are in the table", not missing,
+    check("gate_policy: all nineteen are in the table", not missing,
           "missing %s" % missing)
-    check("gate_policy: the table holds the eighteen decision gates "
+    check("gate_policy: the table holds the nineteen decision gates "
           "plus the five other-layer gates",
           set(gp.GATE_CLASSES) == set(EXPECTED) | set(OTHER_GATES),
           "got %s" % sorted(set(gp.GATE_CLASSES)
                             - set(EXPECTED) - set(OTHER_GATES)))
-    check("gate_policy: the table holds twenty-three names",
-          len(gp.GATE_CLASSES) == 23, "got %d" % len(gp.GATE_CLASSES))
+    check("gate_policy: the table holds twenty-four names",
+          len(gp.GATE_CLASSES) == 24, "got %d" % len(gp.GATE_CLASSES))
 
 
 # ============================================================

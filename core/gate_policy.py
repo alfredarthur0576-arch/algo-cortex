@@ -60,6 +60,7 @@ GATE_ORDER = (
     "INTO_TREND",
     "REGIME_GATE",
     "QUALITY_CHECKLIST",
+    "DUPLICATE_SETUP",
     "SAME_DIRECTION_MAX_OPEN",
     "SESSION_TIME",
 )
@@ -178,6 +179,11 @@ GATE_CLASSES = {
     # with NO stop counts at the full per-trade size, so removing a stop
     # can never make the cap easier to pass.
     "OPEN_RISK_CAP": SAFETY,
+    # One setup, one position. Not an opinion about the market: a
+    # duplicate is a second copy of a position that already exists, so
+    # the account's risk is doubled without its consent and the second
+    # entry is counted as evidence it does not provide.
+    "DUPLICATE_SETUP": SAFETY,
     # ---- STRATEGY -----------------------------------------------
     "NO_BIAS": STRATEGY,
     "SCORE_GATE": STRATEGY,

@@ -46,7 +46,9 @@ The gates, in order
      8  INTO_TREND             trading against the prevailing structure
      9  REGIME_GATE            trending or ranging, and with which
     10  QUALITY_CHECKLIST      the nine-point entry checklist
-    11  SAME_DIRECTION_MAX_OPEN  concurrency cap
+    10a DUPLICATE_SETUP        this exact setup is already held or
+                               closed inside its window (R1)
+    11  SAME_DIRECTION_MAX_OPEN  concurrency cap, now 1
     12  SESSION_TIME           London / New York hours
 
 2b and 3b are additions. Neither existed in both paths, and the brief
@@ -72,6 +74,7 @@ day the backtest ran.
 import datetime
 import json
 import os
+import time
 
 import config
 
@@ -117,6 +120,7 @@ from core import session as session_filters
 from core import timeframes
 
 import risk.entry as entry_location
+import core.setup_identity as setup_identity
 import risk.sizing as risk_sizing
 
 
@@ -1000,6 +1004,87 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
         verdict["open_risk"] = _cap
         if not _cap["pass"]:
             return refuse("OPEN_RISK_CAP", _cap["reason"])
+
+    # ---- 11a. DUPLICATE_SETUP (one setup, one position) --------
+    #
+    # The ledger from 25-27 October has a twin on almost every close.
+    # The pairs open exactly three seconds apart, same symbol, same
+    # direction, same stop, entries a few cents apart. That is one M15
+    # setup re-evaluated on the next scan tick, not two trades.
+    #
+    # Why a gate and not a tidier scanner: SCAN_INTERVAL_SECONDS is 3,
+    # so the same bar is evaluated ninety times before it closes. Any
+    # rule that lives in the loop can be bypassed by another caller of
+    # open_position() - the dashboard, a script, a replay. The decision
+    # layer is where every path meets.
+    #
+    # SAFETY, not STRATEGY. A duplicate is not a matter of opinion
+    # about the market; it is a second copy of a position that already
+    # exists, and the account's risk is doubled without its consent.
+    # It is also not relaxable: the explorer must not be able to
+    # "explore" a double position and report it as two observations.
+    #
+    # INTERACTION WITH THE TWO CAPS ALREADY IN PLACE - stated here
+    # because three controls that all say "no" for different reasons is
+    # how a reader concludes the last one added is redundant:
+    #
+    #   GROUP_CAP (2 per group) counts MEMBERS OF A GROUP. A second
+    #   XAUUSD position adds no new group member beyond the first, so
+    #   GROUP_CAP passes it. It cannot see a duplicate, and it never
+    #   could: XAUUSD and XAGUSD sharing one "metals" slot is a
+    #   different question from one setup taken twice.
+    #
+    #   BASKET_COOLDOWN is keyed on a basket that has just CLOSED at a
+    #   profit. Nothing has closed three seconds after the first entry
+    #   opens, so it does not fire. It is a cooling-off rule for a
+    #   different moment in the trade's life.
+    #
+    #   SAME_DIRECTION_MAX_OPEN now refuses the second entry as well,
+    #   but says the wrong thing: "too many same-direction trades"
+    #   describes correlation, and the remedy a reader infers is to
+    #   wait for an opposite signal. This gate runs first and reports
+    #   the actual event - the same setup, evaluated again.
+    #
+    # So the ordering is deliberate, not incidental: DUPLICATE_SETUP
+    # before SAME_DIRECTION_MAX_OPEN, so the ledger names repetition
+    # rather than correlation.
+    _level = ((placement or {}).get("location") or {}).get("level") or {}
+    _identity_price = _level.get("price")
+
+    if _identity_price is None:
+        # No level to key on. The stop is the next best identity and is
+        # what the historical pairs actually share.
+        _identity_price = plan.get("stop_loss")
+
+    _candidate_when = when if when is not None else time.time()
+
+    _identity = setup_identity.make(
+        canonical, direction, _identity_price, _candidate_when
+    )
+
+    verdict["setup_id"] = _identity
+
+    if _identity:
+        try:
+            from paper.broker import get_broker
+
+            _closed = list(get_broker().closed or [])
+
+        except Exception:
+            # The live duplicate is caught by open_positions below; an
+            # unreadable closed list only weakens the second half of the
+            # check, so it is reported as checked on open alone rather
+            # than refusing every entry on a broken broker.
+            _closed = []
+
+        _duplicate = setup_identity.check(
+            _identity, _candidate_when, open_positions, _closed
+        )
+
+        verdict["duplicate_setup"] = _duplicate
+
+        if not _duplicate["pass"]:
+            return refuse("DUPLICATE_SETUP", _duplicate["reason"])
 
     # ---- 11. SAME_DIRECTION_MAX_OPEN ---------------------------
     #
