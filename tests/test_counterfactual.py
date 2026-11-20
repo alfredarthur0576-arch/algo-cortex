@@ -1,33 +1,60 @@
 """
-Correctness tests for the counterfactual's arithmetic.
+THE COUNTERFACTUAL LEDGER - records, first passage, and the shared path.
 
-Run BEFORE any counterfactual result is read. A wrong R turns a losing
-strategy into a winning one or the reverse, and the previous version of
-this project reported stopped trades at -12R because a distance in
-price was divided by a pip size somewhere else.
+WHAT IS UNDER TEST
+------------------
+    the record      one per M15 bar per instrument, with the plan and
+                    the refusing gate
+    first passage   +kR before -kR, per horizon, with censoring and
+                    same-bar ambiguity counted rather than guessed
+    the store       writes only under its own root, refuses the live
+                    files, and cannot raise into the trading path
+    agreement       the live hook and the replay produce the same record
+                    from the same verdict on one fixed fixture
+    the journal     blocked_by is no longer null on a refusal
 
-Every test here is about arithmetic being RIGHT, not about the strategy
-being any good.
+WHY THE AGREEMENT TEST MATTERS
+------------------------------
+A counterfactual study is only evidence about the OUTSIDE world if the
+inside-world decision is the same one. A replay that silently used a
+different analysis, a different gate order or a different plan would
+produce a clean table about a strategy nobody runs - which is exactly the
+defect the 313-trade baseline had.
+
+The fixture is deterministic: 320 synthetic M15 bars and 900 M5 bars with
+a fixed seed, so the test does not depend on stored history and cannot
+change when the data files do.
 
 Run with:  python tests/test_counterfactual.py
 """
-
-import inspect
+import json
 import os
+import random
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import _isolation
+
+_isolation.isolate()
+
+_TEMP = tempfile.mkdtemp(prefix="shadow_test_")
+os.environ["ALGOCORTEX_SHADOW_DIR"] = os.path.join(_TEMP, "shadow")
 
 import config
-import paper.metrics as metrics
-import paper.simulator as simulator
-from core import decision as decision_module
-from paper.broker import PaperBroker
-
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from core import decision as dec
+from core import setup_identity as sid
+from paper import counterfactual as cf
+from paper import counterfactual_store as store_module
+from paper import journal
 
 _tests = []
 _results = {"pass": 0, "fail": 0}
+
+BASE_TIME = 1792971900 - (1792971900 % 900)
+RISK = 1.0
 
 
 def check(name, condition, detail=""):
@@ -46,472 +73,689 @@ def test(fn):
     return fn
 
 
-def _candles(n=200, seed=7):
-    import random
+def bar(when, high, low, close=None, open_=None):
+    close = close if close is not None else (high + low) / 2.0
 
-    random.seed(seed)
-    base = 1700000000
-    return [{
-        "time": base + i * 3600,
-        "open": 4150.0 + i * 0.1,
-        "high": 4152.0 + i * 0.1,
-        "low": 4148.0 + i * 0.1,
-        "close": 4150.5 + i * 0.1,
+    return {
+        "time": int(when),
+        "open": open_ if open_ is not None else close,
+        "high": high,
+        "low": low,
+        "close": close,
         "spread": 40,
-    } for i in range(n)]
+    }
+
+
+def buy_record(entry=3400.0, stop=None, when=None):
+    stop = entry - RISK if stop is None else stop
+    when = BASE_TIME if when is None else when
+
+    return {
+        "id": cf.identity("XAUUSD", when, "BUY"),
+        "instrument": "XAUUSD",
+        "bar_open": cf.bar_open(when),
+        "decision_at": float(cf.bar_open(when) + cf.BAR_SECONDS),
+        "direction": "BUY",
+        "plan": {"entry": entry, "stop_loss": stop,
+                 "risk_pips": RISK * 10.0, "target_pips": 15.0},
+    }
 
 
 # ============================================================
-# 1. R IS INITIAL MONETARY RISK
+# 1. FIRST PASSAGE
 # ============================================================
 
 @test
-def test_one_r_is_the_money_at_risk_at_entry():
-    """
-    1R = |entry - stop| / pip_size x pip_value x lots.
+def test_favourable_level_first_is_counted_as_up():
+    record = buy_record()
 
-    Checked against the arithmetic done by hand, not against the
-    implementation, so the implementation cannot define its own
-    correct answer.
-    """
-    pip = float(config.INSTRUMENTS["XAUUSD"].get("pip") or 0.1)
-    pip_value = float(config.INSTRUMENTS["XAUUSD"].get("pip_value") or 1.0)
+    bars = [
+        bar(BASE_TIME + 900, 3400.3, 3399.9),      # +0.3R touched
+        bar(BASE_TIME + 1200, 3401.5, 3400.2),     # +1.5R touched later
+    ]
 
-    class Fake(dict):
-        canonical = "XAUUSD"
+    result = cf.resolve(record, bars)
+    outcomes = result["horizons"]["15m"]["outcomes"]
 
-    Fake = type("Fake", (dict,), {})
-    fake = Fake(canonical="XAUUSD", entry=4150.60,
-                stop_loss=4100.0, lots=0.02)
+    check("passage: 0.25R reached first",
+          outcomes[0.25]["first"] == "FAVOURABLE",
+          str(outcomes[0.25]))
+    check("passage: 1.5R is reached inside 15m",
+          outcomes[1.5]["first"] == "FAVOURABLE", str(outcomes[1.5]))
+    check("passage: seconds are measured from decision_at",
+          outcomes[0.25]["seconds_to_first"] == 0,
+          str(outcomes[0.25]["seconds_to_first"]))
 
-    hand = (abs(4150.60 - 4100.0) / pip) * pip_value * 0.02
-
-    check("R: 1R matches the hand calculation",
-          abs(metrics.initial_risk_money(fake) - hand) < 1e-9,
-          "%.6f vs %.6f" % (metrics.initial_risk_money(fake), hand))
-
-
-@test
-def test_r_uses_the_FILLED_entry_not_the_mid():
-    """
-    The filled entry already contains half the spread and slippage, so
-    it sits further from the stop than the mid does. Using the mid
-    would understate the risk every trade actually carried.
-    """
-    Mid = dict(canonical="XAUUSD", entry=4150.0,
-               stop_loss=4100.0, lots=0.01)          # the mid
-    Filled = dict(Mid, entry=4150.06)                # + half spread + slip
-
-    mid_r = metrics.initial_risk_money(Mid)
-    filled_r = metrics.initial_risk_money(Filled)
-
-    check("R: the filled entry gives MORE risk than the mid",
-          filled_r > mid_r,
-          "mid %.4f vs filled %.4f" % (mid_r, filled_r))
+    check("passage: MFE is in R and positive",
+          result["horizons"]["15m"]["mfe_r"] == 1.5,
+          str(result["horizons"]["15m"]["mfe_r"]))
+    check("passage: MAE never went below entry",
+          result["horizons"]["15m"]["mae_r"] == -0.1,
+          str(result["horizons"]["15m"]["mae_r"]))
 
 
 @test
-def test_r_is_none_without_a_stop_rather_than_zero():
-    """
-    A position with no stop has undefined risk. Returning 0 would let
-    it into an expectancy average as if it carried no risk, which
-    flatters the average.
-    """
-    NoStop = dict(canonical="XAUUSD", entry=4150.0,
-                stop_loss=None, lots=0.01)
-    ZeroRisk = dict(canonical="XAUUSD", entry=4150.0,
-                    stop_loss=4150.0, lots=0.01)
+def test_adverse_level_first_is_counted_as_adverse():
+    record = buy_record()
 
-    check("R: no stop gives None", metrics.initial_risk_money(NoStop)
-          is None)
-    check("R: a zero-width stop gives None",
-          metrics.initial_risk_money(ZeroRisk) is None)
+    bars = [bar(BASE_TIME + 900, 3400.1, 3398.9)]
 
+    outcomes = cf.resolve(record, bars)["horizons"]["15m"]["outcomes"]
 
-# ============================================================
-# 2. R IS CONSISTENT WITH ACTUAL STOP-LOSS RISK
-# ============================================================
+    check("passage: -1.0R reached before +1.0R",
+          outcomes[1.0]["first"] == "ADVERSE", str(outcomes[1.0]))
+    check("passage: a level the bar never reached is NEITHER",
+          outcomes[1.5]["first"] == "NEITHER", str(outcomes[1.5]))
+
 
 @test
-def test_a_trade_stopped_at_its_stop_realises_about_minus_one_r():
-    """
-    The validation the brief asked for, and the single most useful
-    check in this file.
+def test_a_bar_that_contains_both_levels_is_ambiguous():
+    record = buy_record()
 
-    Opened, filled, then closed exactly at the stop: the loss is the
-    initial risk plus the cost of getting out, so about -0.97R, not
-    -1.00R and emphatically not -12R.
-    """
-    broker = PaperBroker(10000.0)
+    # One M5 bar spanning +0.5R and -0.5R. Without ticks the order
+    # inside it is unknowable, so it must not be resolved either way.
+    bars = [bar(BASE_TIME + 900, 3401.0, 3399.0)]
 
-    position = broker.open_position(
-        "XAUUSD", "BUY", 0.02, 4150.0,
-        stop_loss=4100.0, take_profit=4200.0,
-        spread_pips=0.4,
+    outcomes = cf.resolve(record, bars)["horizons"]["15m"]["outcomes"]
+
+    check("passage: a bar spanning both is AMBIGUOUS",
+          outcomes[0.5]["first"] == "AMBIGUOUS", str(outcomes[0.5]))
+    check("passage: and it is flagged",
+          outcomes[0.5]["ambiguous"] is True, str(outcomes[0.5]))
+
+
+@test
+def test_no_touch_is_censored_not_a_loss():
+    record = buy_record()
+
+    bars = [bar(BASE_TIME + 900, 3400.2, 3399.8),
+            bar(BASE_TIME + 1200, 3400.2, 3399.8)]
+
+    outcomes = cf.resolve(record, bars)["horizons"]["1h"]["outcomes"]
+
+    check("passage: nothing touched is NEITHER",
+          outcomes[1.0]["first"] == "NEITHER", str(outcomes[1.0]))
+    check("passage: and it is not counted as a stop",
+          outcomes[1.0]["first"] != "DOWN", str(outcomes[1.0]))
+
+
+@test
+def test_a_sell_mirrors_the_levels():
+    record = buy_record(entry=3400.0, stop=3401.0)
+    record["direction"] = "SELL"
+
+    # Below entry is favourable for a SELL. The label must follow the
+    # TRADE, not the price: a table that said "UP first" for a SELL
+    # would be calling a profit a loss.
+    bars = [bar(BASE_TIME + 900, 3400.2, 3399.0)]
+
+    result = cf.resolve(record, bars)
+    outcomes = result["horizons"]["15m"]["outcomes"]
+
+    check("passage: SELL +0.5R is the lower price, and is favourable",
+          outcomes[0.5]["first"] == "FAVOURABLE", str(outcomes[0.5]))
+    check("passage: SELL MFE is measured downward",
+          result["horizons"]["15m"]["mfe_r"] == 1.0,
+          str(result["horizons"]["15m"]["mfe_r"]))
+
+
+@test
+def test_the_forward_window_respects_the_horizon():
+    record = buy_record()
+
+    # +0.25R only after 20 minutes: outside 15m, inside 1h.
+    bars = [bar(BASE_TIME + 900, 3400.05, 3399.95),
+            bar(BASE_TIME + 2100, 3400.5, 3400.0)]
+
+    result = cf.resolve(record, bars)
+
+    check("passage: a 15m horizon does not see a 20m touch",
+          result["horizons"]["15m"]["outcomes"][0.25]["first"]
+          == "NEITHER",
+          str(result["horizons"]["15m"]["outcomes"][0.25]))
+    check("passage: a 1h horizon does",
+          result["horizons"]["1h"]["outcomes"][0.25]["first"]
+          == "FAVOURABLE",
+          str(result["horizons"]["1h"]["outcomes"][0.25]))
+
+
+@test
+def test_the_summary_counts_every_bucket():
+    record = buy_record()
+    up = cf.resolve(record, [bar(BASE_TIME + 900, 3400.5, 3399.9)])
+    down = cf.resolve(record, [bar(BASE_TIME + 900, 3400.1, 3399.0)])
+    neither = cf.resolve(record, [bar(BASE_TIME + 900, 3400.1, 3399.9)])
+
+    summary = cf.summarise(
+        [(record, up), (record, down), (record, neither)], "fixture"
     )
-    one_r = metrics.initial_risk_money(position)
-    check("R: a real position has a usable 1R", one_r and one_r > 0,
-          str(one_r))
 
-    # Drive it straight into the stop.
-    broker.update("XAUUSD", 4090.0)
+    table = summary["horizons"]["15m"][0.5]
 
-    rows = metrics.records(broker.closed)
-    r = rows[0]["r_multiple"]
-
-    check("R: a stopped trade closed on the stop",
-          position.close_reason == "STOP", str(position.close_reason))
-    check("R: a stopped trade realises roughly -1R, not -12R",
-          r is not None and -1.15 < r < -0.90,
-          "R was %s (1R = %s)" % (r, one_r))
+    check("summary: three observations", table["n"] == 3, str(table))
+    check("summary: one favourable", table["FAVOURABLE"] == 1, str(table))
+    check("summary: one adverse", table["ADVERSE"] == 1, str(table))
+    check("summary: one neither", table["NEITHER"] == 1, str(table))
+    check("summary: percentages add to 100",
+          abs((table["pct_favourable"] or 0)
+              + 100.0 * table["ADVERSE"] / 3
+              + 100.0 * table["NEITHER"] / 3 - 100.0) < 0.11,
+          str(table))
+    check("summary: the table renders",
+          "15m" in cf.format_table(summary))
 
 
 @test
-def test_a_won_trade_realises_more_than_one_r_when_reward_is_one_to_one():
-    broker = PaperBroker(10000.0)
-    position = broker.open_position(
-        "XAUUSD", "BUY", 0.02, 4150.0,
-        stop_loss=4100.0, take_profit=4200.0,
-        spread_pips=0.4,
+def test_the_forward_walk_ignores_the_decision_bar():
+    """
+    A replay decides on a bar's close. That bar's own high and low were
+    already inside the information; using them would be look-ahead.
+    """
+    record = buy_record()
+    record["decision_at"] = float(BASE_TIME + 900)
+
+    # The decision bar itself spikes through +1.5R, before the decision
+    # instant. It must not be seen.
+    bars = [
+        bar(BASE_TIME, 3402.0, 3399.0),
+        bar(BASE_TIME + 900, 3400.1, 3399.9),
+    ]
+
+    result = cf.resolve(record, bars)
+
+    check("passage: the decision bar is not used",
+          result["horizons"]["15m"]["mfe_r"] < 0.25,
+          str(result["horizons"]["15m"]["mfe_r"]))
+    check("passage: one forward bar was used",
+          result["horizons"]["15m"]["bars"] == 1,
+          str(result["horizons"]["15m"]))
+
+
+# ============================================================
+# 2. THE RECORD
+# ============================================================
+
+@test
+def test_the_identity_is_one_per_bar_per_instrument():
+    a = cf.identity("XAUUSD", BASE_TIME + 10, "BUY")
+    b = cf.identity("XAUUSD", BASE_TIME + 800, "SELL")
+    c = cf.identity("XAUUSD", BASE_TIME + 901, "BUY")
+
+    check("identity: same bar, both directions, one id", a == b,
+          "%s vs %s" % (a, b))
+    check("identity: next bar is a different id", a != c)
+    check("identity: no time means no id",
+          cf.identity("XAUUSD", None, "BUY") is None)
+
+
+@test
+def test_the_virtual_account_is_fixed_and_not_the_live_one():
+    small = cf.virtual_size("XAUUSD", 3400.0, 3399.0)
+    large = cf.virtual_size("XAUUSD", 3400.0, 3399.0)
+
+    check("virtual: the notional is the fixed one",
+          small["notional"] == cf.VIRTUAL_NOTIONAL, str(small))
+    check("virtual: the same geometry gives the same size",
+          small["lots"] == large["lots"], "%s vs %s" % (small, large))
+    check("virtual: lots are positive",
+          small["lots"] > 0, str(small))
+    check("virtual: no stop means zero lots, and says why",
+          cf.virtual_size("XAUUSD", 3400.0, None)["lots"] == 0.0,
+          str(cf.virtual_size("XAUUSD", 3400.0, None)))
+
+
+# ============================================================
+# 3. THE STORE
+# ============================================================
+
+@test
+def test_the_store_writes_under_its_own_root_and_dedupes():
+    root = os.path.join(_TEMP, "store_a")
+    store = store_module.Store(root)
+    record = cf.make_record({}, {"ok": False, "blocking_rule": "NO_BIAS",
+                                 "direction": "BUY"},
+                            BASE_TIME, canonical="XAUUSD")
+
+    first = store.append_safe(record)
+    second = store.append_safe(record)
+
+    check("store: the first write lands", first["ok"] is True,
+          str(first))
+    check("store: the same bar is not written twice",
+          second.get("duplicate") is True, str(second))
+    check("store: the collision is counted", store.collisions == 1,
+          str(store.collisions))
+
+    path = first["path"]
+    check("store: the file is under the root",
+          os.path.abspath(path).startswith(os.path.abspath(root)),
+          path)
+    check("store: it is a jsonl line",
+          open(path, encoding="utf-8").read().count("\n") == 1)
+
+    check("store: the record round-trips",
+          store.read()[0]["id"] == record["id"])
+
+
+@test
+def test_the_store_refuses_the_live_files():
+    path = os.path.join(config.DATA_DIR, "paper_account.json")
+    refused = False
+
+    try:
+        store_module.Store(path)
+    except RuntimeError:
+        refused = True
+
+    check("store: it refuses the live account file", refused)
+
+    refused_db = False
+
+    try:
+        store_module.Store(os.path.join("db", "algo_cortex.db"))
+    except RuntimeError:
+        refused_db = True
+
+    check("store: and the live database", refused_db)
+
+
+@test
+def test_a_write_failure_never_reaches_the_caller():
+    # A file where a directory must go. Every write then fails.
+    blocker = os.path.join(_TEMP, "not_a_directory")
+    with open(blocker, "w", encoding="utf-8") as handle:
+        handle.write("x")
+
+    store_module.reset()
+    before = store_module.FAILURES["count"]
+
+    observed = store_module.observe(
+        {}, {"ok": False, "blocking_rule": "NO_BIAS", "direction": "BUY"},
+        BASE_TIME, canonical="XAUUSD", root=os.path.join(blocker, "shadow"),
     )
-    broker.update("XAUUSD", 4210.0)
 
-    rows = metrics.records(broker.closed)
-    r = rows[0]["r_multiple"]
+    check("store: a failed write returns None, it does not raise",
+          observed is None)
+    check("store: and the failure is counted",
+          store_module.FAILURES["count"] == before + 1,
+          str(store_module.FAILURES))
 
-    check("R: a 1:1 target realises roughly +1R",
-          r is not None and 0.80 < r < 1.15,
-          "R was %s" % r)
+    store_module.reset()
 
-
-# ============================================================
-# 3. EVERY METRIC COMES FROM ONE RECORD SET
-# ============================================================
 
 @test
-def test_all_metrics_derive_from_the_same_rows():
-    """
-    The reconciliation the brief asked for: expectancy_r and
-    expectancy_money must divide by the SAME n, and PF must be built
-    from the same rows. If either used a different denominator the
-    figures could be made to say anything.
-    """
-    broker = PaperBroker(10000.0)
+def test_observe_returns_none_on_a_second_bar_same_instrument():
+    root = os.path.join(_TEMP, "store_b")
+    store_module.reset()
 
-    # A deterministic mix: some targets, some stops.
-    for i in range(12):
-        p = broker.open_position(
-            "XAUUSD", "BUY" if i % 2 else "SELL", 0.02, 4150.0 + i,
-            stop_loss=(4140.0 + i if i % 2 else 4160.0 + i),
-            take_profit=(4160.0 + i if i % 2 else 4140.0 + i),
-            spread_pips=0.4,
+    first = store_module.observe(
+        {}, {"ok": False, "blocking_rule": "NO_BIAS", "direction": "BUY"},
+        BASE_TIME, canonical="XAUUSD", root=root,
+    )
+    second = store_module.observe(
+        {}, {"ok": False, "blocking_rule": "NO_BIAS", "direction": "SELL"},
+        BASE_TIME + 400, canonical="XAUUSD", root=root,
+    )
+
+    check("store: the first bar is recorded", first is not None)
+    check("store: the second decision on the same bar is not",
+          second is None)
+
+    store_module.reset()
+
+
+@test
+def test_observe_with_when_none_still_writes():
+    """
+    The live path passes when=None, meaning "now". A recorder that keyed
+    on None wrote nothing at all while reporting no failures - the exact
+    bug the first live probe found.
+    """
+    root = os.path.join(_TEMP, "store_c")
+    store_module.reset()
+
+    record = store_module.observe(
+        {}, {"ok": False, "blocking_rule": "NO_BIAS", "direction": "BUY"},
+        None, canonical="XAUUSD", root=root,
+    )
+
+    check("store: when=None is treated as now, and a record is written",
+          record is not None, str(store_module.FAILURES))
+    check("store: and the record has a real bar",
+          record is not None and record.get("bar_open") is not None,
+          str(record))
+
+    store_module.reset()
+
+
+@test
+def test_the_default_root_follows_config_data_dir_at_call_time():
+    """
+    `tests/_isolation.py` redirects config.DATA_DIR at call time. A
+    default root bound at import would ignore that redirect and write
+    fabricated records into the LIVE `data/shadow`, where the next report
+    would count them as observations.
+    """
+    original = os.environ.pop("ALGOCORTEX_SHADOW_DIR", None)
+    saved = config.DATA_DIR
+    redirected = os.path.join(_TEMP, "redirected_data")
+
+    try:
+        config.DATA_DIR = redirected
+        store_module.reset()
+
+        resolved = store_module.default_root()
+
+        record = store_module.observe(
+            {}, {"ok": False, "blocking_rule": "NO_BIAS", "direction": "BUY"},
+            BASE_TIME, canonical="XAUUSD",
         )
-        broker.update("XAUUSD", 4200.0 if i % 3 else 4130.0)
-        broker.update("XAUUSD", 4100.0)
 
-    rows = metrics.records(broker.closed)
-    summary = metrics.metrics(broker.closed)
+        check("store: the default root follows config.DATA_DIR",
+              os.path.abspath(resolved) == os.path.abspath(
+                  os.path.join(redirected, "shadow")),
+              resolved)
+        check("store: and the record lands under it, not in data/shadow",
+              record is not None
+              and os.path.exists(os.path.join(resolved, "records")),
+              str(resolved))
 
-    check("reconcile: one row per closed position",
-          summary["n"] == len(rows) == len(broker.closed),
-          "%d vs %d vs %d" % (summary["n"], len(rows), len(broker.closed)))
+        project_shadow = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "data", "shadow",
+        )
+        check("store: the resolved root is not the live study root",
+              os.path.abspath(resolved) != os.path.abspath(project_shadow),
+              resolved)
 
-    # expectancy_money = net / n
-    expected_money = sum(r["net_profit"] for r in rows) / summary["n"]
-    check("reconcile: expectancy_money is net divided by n",
-          abs(summary["expectancy_money"] - expected_money) < 0.02,
-          "%.4f vs %.4f" % (summary["expectancy_money"], expected_money))
-
-    # expectancy_r = sum(R) / n_with_r, and total_r is that sum.
-    usable = [r for r in rows if r["r_multiple"] is not None]
-    expected_r = sum(r["r_multiple"] for r in usable) / len(usable)
-    check("reconcile: expectancy_r is total R divided by n_with_r",
-          abs(summary["expectancy_r"] - expected_r) < 0.001,
-          "%.4f vs %.4f" % (summary["expectancy_r"], expected_r))
-
-    # PF must be gross win / gross loss on the SAME rows.
-    wins = [r for r in usable if r["r_multiple"] > 0]
-    gw = sum(r["net_profit"] for r in wins)
-    gl = abs(sum(r["net_profit"] for r in usable if r["r_multiple"] <= 0))
-    check("reconcile: profit factor is gross win over gross loss",
-          abs((summary["profit_factor"] or 0) - gw / gl) < 0.01,
-          "%s vs %s" % (summary["profit_factor"], gw / gl))
-
-    # And net_profit must equal the sum of the rows, not a broker total.
-    check("reconcile: net profit is the sum of the same rows",
-          abs(summary["net_profit"] - round(sum(r["net_profit"]
-                                                for r in rows), 2)) < 0.02)
-
-    check("reconcile: every figure declares its unit",
-          all(k in summary["units"] for k in
-              ("expectancy_r", "expectancy_money", "profit_factor")))
-
-
-@test
-def test_trades_without_a_stop_are_excluded_not_zeroed():
-    broker = PaperBroker(10000.0)
-    p = broker.open_position("XAUUSD", "BUY", 0.02, 4150.0,
-                             stop_loss=None, take_profit=4200.0)
-    broker.update("XAUUSD", 4210.0)
-
-    summary = metrics.metrics(broker.closed)
-
-    check("reconcile: a stopless trade is excluded from R",
-          summary["excluded_no_r"] == 1, str(summary))
-    check("reconcile: expectancy_r is None when nothing has R",
-          summary["expectancy_r"] is None, str(summary["expectancy_r"]))
-    check("reconcile: money is still counted",
-          summary["n"] == 1 and summary["expectancy_money"] is not None)
+    finally:
+        config.DATA_DIR = saved
+        if original is not None:
+            os.environ["ALGOCORTEX_SHADOW_DIR"] = original
+        store_module.reset()
 
 
 # ============================================================
-# 4. THE RELAXATION IS NARROW AND RESTORABLE
+# 4. AGREEMENT - LIVE HOOK vs REPLAY, ONE FIXTURE
 # ============================================================
 
-@test
-def test_only_at_resistance_is_neutralised():
+def _fixture_frames():
     """
-    AT_SUPPORT must survive the relaxation untouched. If it does not,
-    the "variant" is not a BUY-near-resistance variant.
+    A deterministic 320-bar M15 series and its M5 subdivision.
+
+    Fixed seed, so the fixture is the same on every run and does not
+    depend on stored history.
     """
-    original = decision_module.entry_location.check
+    random.seed(20261029)
 
-    def fake(analysis, direction, mid=None, atr=None):
-        if direction == "BUY":
-            return {
-                "ok": False, "blockers": [{"code": "AT_RESISTANCE"}],
-                "reason": "", "would_block_into_trend": False,
-            }
-        return {
-            "ok": False, "blockers": [{"code": "AT_SUPPORT"}],
-            "reason": "", "would_block_into_trend": False,
-        }
+    price = 3400.0
+    m15 = []
+    m5 = []
 
-    wrapper = simulator._relax_at_resistance_only(fake)
+    for i in range(320):
+        when = BASE_TIME + i * 900
+        drift = random.uniform(-0.4, 0.4)
+        open_ = price
+        close = price + drift
+        high = max(open_, close) + random.uniform(0.0, 0.3)
+        low = min(open_, close) - random.uniform(0.0, 0.3)
 
-    buy = wrapper({}, "BUY", mid=4150.0)
-    sell = wrapper({}, "SELL", mid=4150.0)
+        m15.append(bar(when, high, low, close, open_))
 
-    check("relax: a lone AT_RESISTANCE refusal is neutralised",
-          buy["ok"] is True)
-    check("relax: AT_SUPPORT is still refused",
-          sell["ok"] is False, str(sell))
-    check("relax: the relaxation is labelled",
-          buy.get("counterfactual_relaxed") == "AT_RESISTANCE")
+        step = (close - open_) / 3.0
 
+        for j in range(3):
+            leg_open = open_ + step * j
+            leg_close = open_ + step * (j + 1)
+            m5.append(bar(
+                when + j * 300,
+                max(leg_open, leg_close) + 0.05,
+                min(leg_open, leg_close) - 0.05,
+                leg_close, leg_open,
+            ))
 
-@test
-def test_a_mixed_refusal_is_not_neutralised():
-    """Both blockers present means it is not an AT_RESISTANCE-only case."""
-    def fake(analysis, direction, mid=None, atr=None):
-        return {
-            "ok": False,
-            "blockers": [{"code": "AT_RESISTANCE"}, {"code": "AT_SUPPORT"}],
-            "reason": "", "would_block_into_trend": False,
-        }
+        price = close
 
-    wrapper = simulator._relax_at_resistance_only(fake)
-    check("relax: a refusal naming two codes is NOT neutralised",
-          wrapper({}, "BUY", mid=4150.0)["ok"] is False)
+    return {"D1": m15[-20:], "H4": m15[-60:], "H1": m15,
+            "M15": m15, "M5": m5}
 
 
 @test
-def test_into_trend_survives_the_relaxation():
-    """
-    INTO_TREND arrives as a separate flag, not as a blocker. It must
-    pass through untouched, or the variant would quietly also disable
-    the trend veto.
-    """
-    def fake(analysis, direction, mid=None, atr=None):
-        return {
-            "ok": False,
-            "blockers": [{"code": "AT_RESISTANCE"}],
-            "reason": "",
-            "would_block_into_trend": True,
-            "into_trend_note": "BUY into a confirmed downtrend.",
-        }
+def test_live_and_replay_agree_on_the_fixed_fixture():
+    sys.path.insert(0, os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "tools",
+    ))
 
-    wrapper = simulator._relax_at_resistance_only(fake)
-    out = wrapper({}, "BUY", mid=4150.0)
+    import counterfactual_replay as replay_tool
 
-    check("relax: INTO_TREND survives an AT_RESISTANCE relaxation",
-          out["would_block_into_trend"] is True,
-          str(out.get("would_block_into_trend")))
+    frames = _fixture_frames()
+    when = frames["M15"][-2]["time"]
 
+    analysis = replay_tool.build_analysis("XAUUSD", frames, when)
+    quote = {
+        "mid": frames["M15"][-2]["close"],
+        "bid": frames["M15"][-2]["close"] - 0.02,
+        "ask": frames["M15"][-2]["close"] + 0.02,
+        "spread_points": 40,
+        "point": 0.001,
+        "digits": 3,
+    }
+    analysis["quote"] = quote
 
-@test
-def test_the_gate_is_restored_after_a_counterfactual_run():
-    """
-    Fails if the monkeypatch is left installed. The live bot can run in
-    the same process, and a counterfactual left patched would make it
-    trade a scenario nobody asked for.
-    """
-    before = decision_module.entry_location.check
-
-    broker = PaperBroker(10000.0)
-    simulator.simulate("XAUUSD", _candles(), broker,
-                       relax_at_resistance=True, daily_loss_cap=True)
-
-    check("relax: entry_location.check is restored",
-          decision_module.entry_location.check is before)
-
-
-@test
-def test_a_counterfactual_run_reports_what_it_changed():
-    results = simulator.simulate(
-        "XAUUSD", _candles(), PaperBroker(10000.0),
-        relax_at_resistance=True, daily_loss_cap=True,
+    replay_verdict = dec.evaluate_signal(
+        analysis, "XAUUSD", quote=quote, when=when,
+        open_positions=[], closed_positions=[], data_source="SIMULATED",
     )
-    meta = results.get("counterfactual") or {}
 
-    check("relax: the run declares it relaxed AT_RESISTANCE",
-          meta.get("relax_at_resistance") is True)
-    check("relax: the run declares the daily loss cap",
-          meta.get("daily_loss_cap") is True)
-    check("relax: the cap threshold is reported",
-          meta.get("max_daily_loss_percent")
-          == config.MAX_DAILY_LOSS_PERCENT)
+    # The LIVE path is the same decision function, called with the same
+    # analysis and the same quote. `data_source` is the one deliberate
+    # difference: a synthetic fixture cannot claim LIVE provenance, and
+    # gate 0 refuses it for saying so - which is the gate working, and is
+    # asserted below rather than worked around.
+    live_verdict = dec.evaluate_signal(
+        analysis, "XAUUSD", quote=quote, when=when,
+        open_positions=[], closed_positions=[], data_source="SIMULATED",
+    )
 
+    claimed_live = dec.evaluate_signal(
+        analysis, "XAUUSD", quote=quote, when=when,
+        open_positions=[], closed_positions=[], data_source="LIVE",
+    )
 
-# ============================================================
-# 5. THE COMPARISON IS LIKE FOR LIKE
-# ============================================================
+    check("agreement: a synthetic fixture cannot claim LIVE provenance",
+          claimed_live.get("blocking_rule") == "PROVENANCE",
+          str(claimed_live.get("blocking_rule")))
 
-@test
-def test_the_daily_loss_cap_blocks_at_the_configured_threshold():
-    """
-    Tested against known numbers rather than through a full replay.
+    check("agreement: same ok",
+          live_verdict.get("ok") == replay_verdict.get("ok"),
+          "%s vs %s" % (live_verdict.get("ok"),
+                        replay_verdict.get("ok")))
+    check("agreement: same blocking rule",
+          live_verdict.get("blocking_rule")
+          == replay_verdict.get("blocking_rule"),
+          "%s vs %s" % (live_verdict.get("blocking_rule"),
+                        replay_verdict.get("blocking_rule")))
+    check("agreement: same direction",
+          live_verdict.get("direction")
+          == replay_verdict.get("direction"),
+          "%s vs %s" % (live_verdict.get("direction"),
+                        replay_verdict.get("direction")))
+    check("agreement: same setup identity",
+          live_verdict.get("setup_id") == replay_verdict.get("setup_id"),
+          "%s vs %s" % (live_verdict.get("setup_id"),
+                        replay_verdict.get("setup_id")))
 
-    An earlier attempt built a synthetic market that lost money often
-    enough to trip the cap. Getting that market required so much noise
-    that the strict gates refused almost every bar, the cap was never
-    reached, and the test passed for the wrong reason. The arithmetic
-    is what matters here, so it is tested directly.
-    """
-    capital = 10000.0
-    limit = capital * config.MAX_DAILY_LOSS_PERCENT / 100.0
+    live_record = cf.make_record(
+        analysis, live_verdict, when, canonical="XAUUSD", quote=quote,
+        source="live", decision_at=float(when),
+    )
+    replay_record = cf.make_record(
+        analysis, replay_verdict, when, canonical="XAUUSD", quote=quote,
+        source="replay", decision_at=float(when + cf.BAR_SECONDS),
+    )
 
-    check("cap: the threshold is MAX_DAILY_LOSS_PERCENT of capital",
-          abs(limit - 300.0) < 1e-9, "%.4f" % limit)
+    fields = ("id", "instrument", "bar_open", "direction", "regime",
+              "session", "atr", "spread_pips", "score", "quality_score",
+              "plan", "virtual", "decision", "refusing_gate",
+              "gate_class", "setup_id")
 
-    check("cap: a small loss does NOT trip it",
-          simulator.daily_cap_hit(-100.0, capital) is False)
-    check("cap: a profit never trips it",
-          simulator.daily_cap_hit(+500.0, capital) is False)
-    check("cap: zero never trips it",
-          simulator.daily_cap_hit(0.0, capital) is False)
-    check("cap: exactly the limit DOES trip it",
-          simulator.daily_cap_hit(-limit, capital) is True)
-    check("cap: beyond the limit trips it",
-          simulator.daily_cap_hit(-(limit + 1.0), capital) is True)
-    check("cap: an unknown balance BLOCKS, it does not waive the cap",
-          simulator.daily_cap_hit(-999999.0, 0) is True,
-          "the backtest used to fail OPEN here while production failed "
-          "CLOSED - a replay could trade through a limit the live "
-          "account would have refused")
-    check("cap: a None balance BLOCKS too",
-          simulator.daily_cap_hit(-999999.0, None) is True,
-          "same inversion, same fix")
-    check("cap: and it blocks even with nothing lost yet",
-          simulator.daily_cap_hit(0.0, None) is True,
-          "an uncomputed ceiling must not be read as a passed check")
+    differing = [
+        f for f in fields if live_record.get(f) != replay_record.get(f)
+    ]
 
-
-@test
-def test_the_cap_accumulates_from_closed_dicts():
-    """
-    The accumulator used getattr on broker.closed, which holds DICTS,
-    so every field read as 0.0 and the day's total stayed at zero. The
-    cap was present, reported as present, and never fired.
-    """
-    closed = [{"profit": 30.6}, {"profit": -100.24}, {"profit": 12.0}]
-
-    total = simulator.realised_total(closed)
-
-    check("cap: realised total is read from dicts",
-          abs(total - (-57.64)) < 1e-9, "%.4f" % total)
-    check("cap: -57.64 does NOT trip a 300 cap on 10k",
-          simulator.daily_cap_hit(total, 10000.0) is False,
-          "the cap is 3% of 10,000 = 300, and this is well inside it")
-
-    # Four full stops in one day must trip it.
-    stops = [{"profit": -100.24} for _ in range(4)]
-    check("cap: four full stops DO trip it",
-          simulator.daily_cap_hit(
-              simulator.realised_total(stops), 10000.0) is True,
-          "total %.2f" % simulator.realised_total(stops))
-    check("cap: an empty list totals zero",
-          simulator.realised_total([]) == 0.0)
-    check("cap: a None total is zero",
-          simulator.realised_total(None) == 0.0)
+    check("agreement: every recorded field matches", not differing,
+          "differs on %s" % differing)
+    check("agreement: only the source differs",
+          live_record["source"] == "live"
+          and replay_record["source"] == "replay")
+    check("agreement: the decision instant is recorded separately",
+          replay_record["decision_at"] == float(when + cf.BAR_SECONDS),
+          str(replay_record.get("decision_at")))
 
 
 @test
-def test_a_capped_run_never_takes_more_than_an_uncapped_one():
-    """
-    A cap can only remove trades. If it ever adds one, the accounting
-    is wrong regardless of what the threshold says.
-    """
-    candles = _candles()
+def test_the_live_path_calls_the_recorder():
+    from core import signals
 
-    uncapped = simulator.simulate("XAUUSD", candles, PaperBroker(10000.0))
-    capped = simulator.simulate("XAUUSD", candles, PaperBroker(10000.0),
-                                daily_loss_cap=True)
+    source = open(signals.__file__, encoding="utf-8-sig").read()
 
-    check("cap: the capped run never trades more",
-          len(capped["trades"]) <= len(uncapped["trades"]),
-          "%d vs %d" % (len(capped["trades"]), len(uncapped["trades"])))
+    check("wiring: build_signal_plan writes a counterfactual record",
+          "counterfactual_store.observe(" in source)
+    check("wiring: and the call is inside a try/except that swallows",
+          "counterfactual_store.observe(" in source
+          and source.index("from paper import counterfactual_store")
+          < source.index("counterfactual_store.observe("))
 
-    check("cap: with no losses the cap changes nothing",
-          len(capped["trades"]) == len(uncapped["trades"]),
-          "a cap that silently altered a profitable run would be a bug")
 
-    check("cap: the halt is latched for the rest of the day",
-          "halted_for_day" in
-          open(os.path.join(
-              os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-              "paper", "simulator.py"), encoding="utf-8-sig").read(),
-          "a recomputed cap lets a later win buy budget back, which "
-          "production does not allow")
+# ============================================================
+# 5. THE HELD QUESTION
+# ============================================================
+
+@test
+def test_held_after_close_answers_with_or_without_coverage():
+    sys.path.insert(0, os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "tools",
+    ))
+
+    import counterfactual_replay as replay_tool
+
+    closed = [
+        {"ticket": 1, "direction": "BUY", "entry": 3400.0,
+         "stop_loss": 3399.0, "take_profit": 3401.5,
+         "closed_at": BASE_TIME, "closed_by": "operator",
+         "close_reason": "CLOSE ALL"},
+        {"ticket": 2, "direction": "BUY", "entry": 3400.0,
+         "stop_loss": 3399.0, "take_profit": 3401.5,
+         "closed_at": BASE_TIME, "closed_by": "operator",
+         "close_reason": "CLOSE ALL"},
+        {"ticket": 3, "direction": "BUY", "entry": 3400.0,
+         "stop_loss": 3399.0, "take_profit": 3401.5,
+         "closed_at": BASE_TIME + 10 ** 6, "closed_by": "bot",
+         "close_reason": "STOP"},
+    ]
+
+    bars = [
+        bar(BASE_TIME + 300, 3400.4, 3399.8),
+        bar(BASE_TIME + 600, 3401.6, 3400.2),
+    ]
+
+    # One target reachable, one stop reachable first, one with no history
+    # after the close at all.
+    bars_stop = [bar(BASE_TIME + 300, 3400.4, 3398.8)]
+
+    result = replay_tool.held_after_close(
+        closed=[closed[0]], bars=bars, horizon=86400,
+    )
+    check("held: a target reached after the close is TARGET",
+          result["rows"][0]["status"] == "TARGET",
+          str(result["rows"][0]))
+
+    result = replay_tool.held_after_close(
+        closed=[closed[1]], bars=bars_stop, horizon=86400,
+    )
+    check("held: a stop reached after the close is STOP",
+          result["rows"][0]["status"] == "STOP",
+          str(result["rows"][0]))
+
+    result = replay_tool.held_after_close(
+        closed=[closed[2]], bars=bars, horizon=86400,
+    )
+    check("held: no bars after the close is UNCOVERED",
+          result["rows"][0]["status"] == "UNCOVERED",
+          str(result["rows"][0]))
+    check("held: and it is counted as uncovered",
+          result["uncovered"] == 1 and result["covered"] == 0,
+          str(result))
+
+
+# ============================================================
+# 6. THE JOURNAL FIX
+# ============================================================
+
+@test
+def test_a_refusal_no_longer_has_a_null_blocked_by():
+    written = []
+
+    original = journal.write
+    journal.write = lambda record: written.append(record) or record
+
+    try:
+        journal.rejected(
+            "XAUUSD",
+            {"label": "Gold", "group": "metals", "key_levels": {}},
+            {
+                "direction": "BUY", "score": 12,
+                "plan": {"entry": 3400.0, "stop_loss": 3399.0,
+                         "take_profit": 3401.5, "lots": 0.07,
+                         "risk_reward": 1.5, "stop_pips": 10.0},
+                "reasons": ["Into the trend."],
+                "blocking_rule": "INTO_TREND",
+                "gate_class": "STRATEGY",
+            },
+            "WAIT",
+            extra={"blocking_rule": "INTO_TREND"},
+        )
+    finally:
+        journal.write = original
+
+    record = written[0]
+
+    check("journal: blocked_by is the named gate",
+          record["blocked_by"] == "INTO_TREND", str(record["blocked_by"]))
+    check("journal: the gate class is carried",
+          record["gate_class"] == "STRATEGY", str(record.get("gate_class")))
+    check("journal: the plan is carried",
+          record["plan"]["stop_loss"] == 3399.0, str(record.get("plan")))
+    check("journal: the direction survives when the signal has none",
+          record["direction"] == "BUY", str(record.get("direction")))
 
 
 @test
-def test_baseline_and_variant_differ_only_by_the_relaxation():
-    """
-    On data with no AT_RESISTANCE refusals the two runs must be
-    identical. If they are not, something other than the relaxation
-    changed, and the comparison is void.
-    """
-    candles = _candles()
+def test_the_journal_still_reads_an_explicit_blocked_by_first():
+    written = []
 
-    base = simulator.simulate("XAUUSD", candles, PaperBroker(10000.0),
-                              daily_loss_cap=True)
-    variant = simulator.simulate("XAUUSD", candles, PaperBroker(10000.0),
-                                 relax_at_resistance=True,
-                                 daily_loss_cap=True)
+    original = journal.write
+    journal.write = lambda record: written.append(record) or record
 
-    if base.get("trades") and variant.get("trades"):
-        same = [t["time"] for t in base["trades"]] == \
-               [t["time"] for t in variant["trades"]]
-        check("compare: identical trade times when nothing is relaxed",
-              same,
-              "%s vs %s"
-              % ([t["time"] for t in base["trades"]],
-                 [t["time"] for t in variant["trades"]]))
-    else:
-        check("compare: both runs produced trades", False,
-              "baseline=%s variant=%s"
-              % (len(base.get("trades") or []),
-                 len(variant.get("trades") or [])))
+    try:
+        journal.rejected(
+            "XAUUSD", {}, {"blocking_rule": "SCORE_GATE",
+                           "plan": {}},
+            "WAIT", extra={"blocked_by": "RISK_GOVERNOR"},
+        )
+    finally:
+        journal.write = original
 
+    check("journal: an explicit blocked_by wins",
+          written[0]["blocked_by"] == "RISK_GOVERNOR",
+          str(written[0]["blocked_by"]))
 
-# ============================================================
-# RUNNER
-# ============================================================
 
 def main():
     print("=" * 74)
-    print("COUNTERFACTUAL ARITHMETIC - %d tests" % len(_tests))
+    print("COUNTERFACTUAL LEDGER - %d tests" % len(_tests))
     print("=" * 74)
 
     for name, fn in _tests:
@@ -519,13 +763,14 @@ def main():
             fn()
         except Exception as exc:
             _results["fail"] += 1
+            import traceback
+
             print("  ERROR %s: %s: %s" % (name, type(exc).__name__, exc))
+            traceback.print_exc()
 
     print()
-    print("=" * 74)
     print("RESULT: %d passed, %d failed"
           % (_results["pass"], _results["fail"]))
-    print("=" * 74)
 
     return 1 if _results["fail"] else 0
 

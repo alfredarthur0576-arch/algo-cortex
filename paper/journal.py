@@ -232,7 +232,31 @@ def rejected(canonical, analysis, signal, decision, extra=None):
     complete: the first reason in the list is often the learning
     adjustment, which is informative but not the reason the trade was
     refused, and a truncated record hides the actual blocker.
+
+    `blocked_by` USED TO BE ALWAYS NULL ON A REFUSAL, and that is worth
+    stating plainly. The field was read from `extra["blocked_by"]`, and
+    the scanner never sets that key: it sets `blocking_rule` and
+    `decision`. So every REJECTED record on disk said `blocked_by: null`
+    while the named gate sat one key away, unused. A study of refusals
+    therefore could not group them without re-deriving the gate, which
+    is exactly the gap R2 exists to close.
+
+    It now falls back, in order: an explicit blocked_by, the scanner's
+    blocking_rule, the signal's own blocking_rule, then the decision
+    string. `plan` is carried too - a refusal with no plan cannot be
+    replayed, and most refusals happen after the plan exists.
     """
+    extra = extra or {}
+
+    blocked_by = (
+        extra.get("blocked_by")
+        or extra.get("blocking_rule")
+        or signal.get("blocking_rule")
+        or (decision if decision and decision != "REJECTED" else None)
+    )
+
+    plan = signal.get("plan") or {}
+
     return write({
         "type": "REJECTED",
         "canonical": canonical,
@@ -245,7 +269,7 @@ def rejected(canonical, analysis, signal, decision, extra=None):
         "timeframe_band": (signal.get("timeframe_grade") or {}).get(
             "band"
         ),
-        "direction": signal.get("direction"),
+        "direction": signal.get("direction") or plan.get("direction"),
         "support": (
             ((analysis or {}).get("key_levels") or {})
             .get("support") or {}
@@ -255,9 +279,22 @@ def rejected(canonical, analysis, signal, decision, extra=None):
             .get("resistance") or {}
         ).get("price"),
         "all_reasons": signal.get("reasons") or [],
-        "blocked_by": (extra or {}).get("blocked_by"),
-        "skipped": (extra or {}).get("skipped"),
-        "rank": (extra or {}).get("rank"),
+        "blocked_by": blocked_by,
+        "gate_class": extra.get("gate_class") or signal.get("gate_class"),
+        # The plan the refusal discarded. Entry, stop, target and lots,
+        # so the same record can be replayed later without inventing
+        # geometry the engine never produced.
+        "plan": {
+            "entry": plan.get("entry"),
+            "stop_loss": plan.get("stop_loss"),
+            "take_profit": plan.get("take_profit"),
+            "lots": plan.get("lots"),
+            "risk_reward": plan.get("risk_reward"),
+            "stop_pips": plan.get("stop_pips"),
+        },
+        "setup_id": signal.get("setup_id"),
+        "skipped": extra.get("skipped"),
+        "rank": extra.get("rank"),
     })
 
 

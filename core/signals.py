@@ -314,6 +314,27 @@ def build_signal_plan(analysis, decision_threshold=None,
         score_threshold=decision_threshold,
     )
 
+    # ---- Counterfactual ledger (R2, record-only) ------------------
+    #
+    # One record per M15 bar per instrument, written whether the verdict
+    # was ENTER or REFUSED. Written HERE, immediately after the verdict
+    # and before anything can consume it, because the whole point is to
+    # capture the decision the engine actually made rather than a
+    # reconstruction of it.
+    #
+    # `observe` is wrapped internally and returns None on any failure.
+    # The bare try/except is the second net: this file is the trading
+    # path, and no study may raise inside it - not on import, not on a
+    # disk error, not on a shape change in the analysis dict.
+    try:
+        from paper import counterfactual_store
+
+        counterfactual_store.observe(
+            analysis, _verdict, when, canonical=canonical, quote=quote,
+        )
+    except Exception:
+        pass
+
     # Everything the gates learned, carried onto the signal whether or
     # not they were the ones that refused.
     result["blocking_rule"] = _verdict.get("blocking_rule")

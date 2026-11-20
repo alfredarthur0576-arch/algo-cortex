@@ -2,6 +2,11 @@
 
 Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
 
+**Section 0u is dated 2026-11-20, not 29 Oct** because the project was idle
+for three weeks and the held study's forward bars only became available
+then. The state box below describes 29 Oct and was **not** re-verified: the
+MICRO_20 process was not queried, started or stopped.
+
 **Current state 2026-10-29 10:30 UTC: MICRO_20 IS BUILT AND RUNNING AS ITS
 OWN PROCESS. Paper only, 20.00 USD, fixed 0.01 lots, a 10-pip stop, a 25%
 `MIN_LOT_RISK` ceiling, dashboard `127.0.0.1:8010`, run label
@@ -17,7 +22,11 @@ plan that reached that gate was **0.01 lots, entry 4027.753, stop
 rather than resizing, and CLOSE ALL returns **409** on both routes. The
 3.0% daily cap is **0.60** at 20.00, so the first 10-pip loss (~1.00)
 halts the governor for the rest of the UTC day - disclosed in 0r. Build
-committed `bfba443`. See 0t for **R1: one setup, one position** - the
+committed `bfba443`. See 0u for **R2: the counterfactual ledger** - 6,204
+replayed observations, the first-passage tables, and the answer to the
+central unknown (**42 of 54 closed trades would have been stopped, not
+targeted; holding would have cost -21.14R**); 0t for **R1: one setup, one
+position** - the
 identity, `DUPLICATE_SETUP`, the cap of 1, and the fact that the 54
 closed records are **22 independent setups**, not 54; 0r for the build,
 the fence, the tests and the
@@ -59,6 +68,363 @@ and the FOMC coverage warning; 0h for the risk feed.
 >
 > Both figures are now on screen together, the honest one labelled as the one to
 > quote. **No profit figure from this ledger is a result of the strategy yet.**
+
+---
+
+## 0u. 2026-11-20 - R2: THE COUNTERFACTUAL LEDGER, RECORDED AND REPLAYED
+
+> ## STATUS: **R2 IS DONE. THE WORK STOPS HERE.** R3 (target/stop fit) and R4
+> ## (entry quality) have **not** been started, per the gate in 0s section 4.
+> ### 6,204 M15 observations over 81 day files - 94 days of decisions from
+> ### 99 days of stored history (the first 300 M15 bars are warm-up).
+> ### 2,616 carry a plan; 2,613 distinct setup identities.
+> ### **The central unknown is answered:** of the 54 closed trades, held to
+> ### their original stop and target, **12 would have reached target and 42
+> ### would have been stopped**. Holding instead of closing would have cost
+> ### **-21.14R**, not saved it.
+> ### Panel: **nothing live was written.** `data/paper_account.json` and
+> ### `db/algo_cortex.db` still carry 27 Oct timestamps; 0 open positions.
+
+### 0. THE DATE, STATED RATHER THAN GLOSSED
+
+The last account write is **27 Oct 08:32 UTC** and the last recorded engine
+activity is **29 Oct**. The terminal's newest M5 bar is **2026-11-20 20:00
+UTC**. The project has therefore been idle for about three weeks, and this
+section is written on the later date because that is when it was done. The
+gap matters for exactly one reason: the held study needed forward bars after
+25-27 Oct, and it now has them for **all 54** records instead of none. No
+other number here depends on it.
+
+### 1. WHAT WAS ASKED, AND WHAT CAME BACK
+
+R0 asked for three things and forbade a fourth. The answers:
+
+| asked in 0s | answer |
+|---|---|
+| how many observations | **6,204** M15 bars, 81 day files, 0 write failures |
+| first-passage tables | section 4, and in `data/shadow/replay_summary.json` |
+| would the flattened trades have reached target if held | **no - 12 target, 42 stop; -21.14R worse** |
+| (forbidden) fit a stop/target to those tables | **not done. That is R3.** |
+
+### 2. WHAT WAS BUILT
+
+| file | what it is |
+|---|---|
+| `paper/counterfactual.py` | the record shape, the fixed-notional sizing, ATR percentile, `resolve()` for first passage, `summarise()`, `format_table()`. Pure arithmetic - imports `config` and nothing else at module level |
+| `paper/counterfactual_store.py` | the only part that touches a disk. `data/shadow/` root, `_guard()` refuses the live account and database by name, `observe()` never raises |
+| `tools/counterfactual_replay.py` | the walk over the stored history, `resolve_all`, `by_gate`, `held_after_close`, `terminal_m5` |
+| `tests/test_counterfactual.py` | **66 checks**, including the live-vs-replay agreement fixture and the held study |
+| `core/signals.py` | one call to `counterfactual_store.observe()` immediately after the verdict, inside `try/except` |
+| `paper/journal.py` | **`blocked_by` no longer null on a refusal**; `plan`, `gate_class`, `setup_id` carried |
+| `core/decision.py` | `closed_positions` parameter, so a replay cannot read the live ledger |
+| `core/setup_identity.py` | `bar_open` accepts a `datetime` as well as an epoch |
+
+**One record per M15 bar per instrument**, written whether the decision was
+ENTER or REFUSED. The refused bars are the comparison group; a ledger of
+entries only would answer "how did the trades the gates allowed do", which
+is the question the gates have already decided to answer favourably.
+
+**Two instants are stored, not one.** `bar_open` is the bar the setup
+belongs to, which is what the identity keys on. `decision_at` is the instant
+the information existed. On the replay path the decision is taken at the
+CLOSE of the bar, so the forward walk starts at `bar_open + 900`. Storing
+only the bar open would have let the walk read the decision bar's own high
+and low - information the live engine did not have when it decided. There is
+a test for this (`test_the_forward_walk_ignores_the_decision_bar`) and it can
+fail: it feeds a decision bar that spikes through +1.5R and asserts the MFE
+stays below 0.25R.
+
+### 3. THE POPULATION
+
+| refusing gate | observations | share | with a plan |
+|---|---|---|---|
+| `SESSION_FILTER` | 2,176 | 35.1% | 0 |
+| `ENTRY_LOCATION` | 1,477 | 23.8% | 1,477 |
+| `NO_BIAS` | 1,221 | 19.7% | 0 |
+| `QUALITY_CHECKLIST` | 1,022 | 16.5% | 1,022 |
+| `CONFLICT` | 191 | 3.1% | 0 |
+| `REGIME_GATE` | 90 | 1.5% | 90 |
+| **ENTER** | **27** | **0.4%** | **27** |
+| **total** | **6,204** | | **2,616** |
+
+The gates that refuse before a plan exists are the reason 3,588 rows have no
+geometry. That is structural, not a defect: `NO_BIAS` refuses before a
+direction exists at all (1,221 rows with `direction: null`), and
+`SESSION_FILTER` and `CONFLICT` refuse before `PLAN_OR_SIZING`. Record
+completeness was audited from the files, not asserted:
+
+    rows 6,204   torn lines 0   duplicate ids 0   missing bar_open 0
+    REFUSED rows with no named gate 0        write failures 0
+    rows with session = None 2,626  (outside london / newyork / overlap,
+                                     which is a value, not a gap)
+
+**The binding constraint is `ENTRY_LOCATION`.** 1,504 bars reach it with a
+plan; it refuses **1,477 of them, 98.2%**. That is the gate R4 exists to
+examine, and this is the first measurement of how much of the funnel it is.
+
+### 4. FIRST PASSAGE
+
+For each record, walk M5 bars forward from `decision_at` and ask which level
+was touched first: **+kR or -kR**, for k in 0.25 / 0.5 / 1.0 / 1.5, within
+15m / 1h / 4h / 24h. Labels follow the **trade**, not the price, so a SELL's
+favourable move reads as favourable.
+
+**All 6,204 decisions, 2,616 with geometry:**
+
+    horiz  level    +first -first neither  ambig    pct_+    med_s
+    --------------------------------------------------------------
+    15m    +/-0.25R    987    987    133    509     37.7        0
+    15m    +/-0.50R    983    840    701     92     37.6        0
+    15m    +/-1.00R    467    395   1740     14     17.9      300
+    15m    +/-1.50R    223    151   2237      5      8.5      300
+    1h     +/-0.25R   1040   1038     27    511     39.8        0
+    1h     +/-0.50R   1259   1062    201     94     48.1      300
+    1h     +/-1.00R   1002    842    755     17     38.3      900
+    1h     +/-1.50R    722    563   1324      7     27.6     1200
+    4h     +/-0.25R   1047   1053      4    512     40.0        0
+    4h     +/-0.50R   1332   1151     39     94     50.9      300
+    4h     +/-1.00R   1274   1114    210     18     48.7     1200
+    4h     +/-1.50R   1156    979    473      8     44.2     2100
+    24h    +/-0.25R   1047   1053      4    512     40.0        0
+    24h    +/-0.50R   1340   1161     21     94     51.2      300
+    24h    +/-1.00R   1351   1172     75     18     51.6     1200
+    24h    +/-1.50R   1307   1152    149      8     50.0     2700
+
+**24h, by group** (geometry-bearing only):
+
+| group | n | +0.5R first | +1.0R first | +1.5R first | -1.5R first | neither at 1.5R |
+|---|---|---|---|---|---|---|
+| all | 2,616 | 51.2% | 51.6% | **50.0%** | 44.0% | 149 |
+| `ENTRY_LOCATION` refused | 1,477 | 52.5% | 52.6% | **50.5%** | 46.0% | 50 |
+| `QUALITY_CHECKLIST` refused | 1,022 | 49.1% | 50.4% | **49.4%** | 41.5% | 87 |
+| actually entered | 27 | 40.7% | 37.0% | **55.6%** | 44.4% | 0 |
+
+**The shape, stated without dressing it up as an edge:**
+
+- At **±0.25R the first passage is a coin flip**: 987 favourable and 987
+  adverse at 15m. Whatever the entries are, they do not have a short-horizon
+  directional bias that 0.25R can see.
+- The setups `ENTRY_LOCATION` refused were **not worse** by this measure.
+  At 24h/1.5R they were slightly *more* likely to reach +1.5R first (50.5%)
+  than the population as a whole (50.0%). On this evidence the gate refused
+  1,477 setups that were as good as the ones it let through.
+- The further the target, the better the naive arithmetic looks, and that is
+  almost entirely a payoff effect rather than a hit-rate effect:
+
+      k       naive R per observation  = (F*k - A) / n
+      0.25R     -0.302R
+      0.50R     -0.188R
+      1.00R     +0.068R
+      1.50R     +0.309R
+
+  **This is not a result and must not be quoted as one.** It ignores
+  censoring (149 unresolved at 1.5R), ambiguity (8), costs, and the fact that
+  neighbouring bars share a trend. Counting every "neither" as a loss still
+  gives **+0.252R**, so the sign survives that one sensitivity - and that is
+  the only sensitivity that was run. R3 is where it gets attacked properly.
+
+**Ambiguity is counted, not resolved.** Where one M5 bar contains both
+levels, the order inside it is unknowable without ticks. That happens in
+**512 of 2,616 observations (19.6%) at 0.25R** and 8 at 1.5R. The tight
+level is the one M5 data cannot order, which is why the 0.25R row should
+never be used for a decision.
+
+### 5. THE CENTRAL UNKNOWN: WOULD THE FLATTENED TRADES HAVE REACHED TARGET
+
+39 of the 54 closed records were closed by **CLOSE ALL**, so their recorded
+outcome is the operator's timing, not the setup's. The question R0 wrote
+down before any of this existed: **would they have reached target if left
+alone?**
+
+Source: terminal M5, **read-only, in memory**, `XAUUSDz`, 2026-10-25 22:00 to
+2026-11-20 20:00. Alignment was checked rather than assumed: 93 bars from
+2026-09-30 were compared with the stored M5 CSV and **93 of 93 matched on
+epoch and on close to six decimals**. Method: for each record, walk from
+`closed_at` for up to 24h and ask whether `take_profit` or `stop_loss` was
+touched first, at the geometry the trade actually had.
+
+| | trades | recorded R | held-to-target R | difference |
+|---|---|---|---|---|
+| `CLOSE ALL` | 39 | **+4.68** | **-11.50** | **-16.18** |
+| `BASKET_PROFIT` | 2 | +1.05 | -2.00 | -3.05 |
+| `OPERATOR FLAT FOR MIG RELOAD` | 2 | +0.21 | -2.00 | -2.21 |
+| `OPERATOR FLAT FOR RESTART` | 2 | -0.75 | -2.00 | -1.25 |
+| `HUMAN CLOSE` | 1 | +0.04 | +1.50 | +1.46 |
+| `STOP` (the bot's own) | 8 | -8.09 | -8.00 | +0.09 |
+| **total** | **54** | **-2.86** | **-24.00** | **-21.14** |
+
+Per trade: **-0.053R recorded against -0.444R held.** Outcome count:
+**12 TARGET, 42 STOP, 0 unresolved.** The bot's own 10 closes were **all**
+stops under both readings.
+
+**So the comfortable story is false.** The trades were not winners cut early.
+Held to their own 1.5R target and 1.0R stop, 42 of 54 would have been
+stopped, and the flattening saved **21.14R**. Two things follow, and they
+point in opposite directions - which is why this must not be summarised as
+either:
+
+1. The **exits** were not the problem. Closing preserved capital relative to
+   the geometry the trades had.
+2. The **geometry** may be. A 1.5R target with a 1.0R stop, entered where
+   these were entered, hits its stop 42 times out of 54 when given a full
+   day. If the
+   entries were fine, the target is too far and the stop too close; if the
+   target is fine, the entries are bad. R2 cannot separate those two, and R3
+   is the section that tries.
+
+All 12 target hits happened within **73 minutes** of the close (median 42
+minutes), so the 24h horizon is not doing any work - the answer would be the
+same at 4h.
+
+### 6. WHAT THESE TABLES DO NOT SAY
+
+Written down because each of these would turn the numbers into a claim they
+cannot support:
+
+- **The observations are not independent.** 6,204 bars from 81 days share
+  trends; the effective sample is nearer the number of days than the number
+  of bars. No confidence interval is quoted here for that reason, and R0
+  section F requires bootstrapping **by day**, not by trade.
+- **The replay is not the live population.** It gets 27 entries from 6,204
+  bars (0.33/day); the live book produced 22 independent setups in three
+  days (~7/day). The gate that differs most is `ENTRY_LOCATION`, which in the
+  replay refuses 98.2% of everything that reaches it. Two candidates were
+  **not separated**: the live scanner decides on a 3-second tick inside the
+  bar with the feed's own multi-timeframe history, while the replay decides
+  once at the bar close on a fixed 300-bar window. The agreement test proves
+  the two paths agree on one fixed fixture; it does **not** prove the replay
+  reproduces what the live feed would have produced on 12 August.
+- **No exit was simulated.** First passage is exit-independent by design.
+  Nothing here says what a trailing stop, a breakeven move or a time stop
+  would have done.
+- **No costs were charged.** The spread is stored per record (median 0.4 pip
+  on XAUUSD) but the tables are gross. At a median stop of **68.4 pips** that
+  is about **0.006R per side**, so **0.012R per round trip** at 1x costs and
+  **0.018R** at 1.5x - small, and still not zero, and slippage is not in it.
+- **One instrument, one window.** XAUUSD only, decisions from 2026-07-01 to
+  2026-10-02. The window ends **before** the trades whose closes prompted the
+  question, so the replay cannot be used to explain October.
+
+### 7. THE PRE-REGISTERED CRITERIA, READ AGAINST THIS
+
+0s section C required "scanner passes with a usable record (plan + refusing
+gate) >= 99%" and "unparseable or incomplete records < 0.5%". The honest
+reading, not the flattering one:
+
+| criterion | reading |
+|---|---|
+| unparseable records | **0 of 6,204** - met |
+| refusals with a named gate | **6,177 of 6,177** - met |
+| rows missing `bar_open` | **0** - met |
+| writes that raise into the trading path | **0** - met |
+| rows carrying a plan and a gate | **2,616 of 6,204 (42.2%)** - **not met as literally written** |
+
+The last row is not a regression to be fixed by inventing plans: 3,588 rows
+are refusals that happened **before a plan existed**, and a fabricated plan
+on those rows would be a worse record than an empty one. The criterion as
+written conflates "complete row" with "row that got far enough to have a
+plan". It is reported as a miss and the definition is left for R3's review
+rather than edited after the fact.
+
+0s section G's daily-rate kill criterion ("fewer than 3 unique setups per
+day"): of the 81 day files, **68 carried at least one setup** and **13 were
+Sundays** with 8 bars each, every one refused at `SESSION_FILTER` or
+`NO_BIAS` - market closed, not a thin filter. Across the 68 trading days the
+median was **42.5 setup-bearing bars per day**, minimum **7**, maximum **52**.
+The criterion is not breached.
+
+### 8. TESTS
+
+New: `tests/test_counterfactual.py`, **66 checks, 66 pass**. It covers:
+favourable and adverse first, the same-bar ambiguity, censoring as NEITHER
+rather than a loss, a SELL mirrored, horizon boundaries, the summary buckets,
+the one-per-bar identity, the fixed notional, the store writing only under
+its root and refusing `paper_account.json` and `algo_cortex.db`, a write
+failure returning `None` instead of raising, `when=None` treated as now, and
+the **live-vs-replay agreement fixture** - a deterministic 320-bar M15 /
+900-bar M5 series where both paths must produce identical `id`, `bar_open`,
+`direction`, `regime`, `session`, `atr`, `spread_pips`, `score`, `plan`,
+`virtual`, `decision`, `refusing_gate`, `gate_class` and `setup_id`, with only
+`source` differing. That test is the one that would catch a replay which had
+quietly stopped being the strategy.
+
+Targeted regressions, all green, every one run with `ALGOCORTEX_DB_PATH`,
+`ALGOCORTEX_LOG_DIR` and `ALGOCORTEX_SHADOW_DIR` pointed at a temp directory:
+
+    test_counterfactual.py             66/66
+    test_duplicate_setup.py            50/50
+    test_entry_improvements.py        146/146
+    test_gate_instrumentation.py       57/57
+    test_persistence_roundtrip.py      46/46
+    test_group_cap_gate.py             42/42
+    test_shadow_ledger.py             39/39
+    test_min_lot_risk_gate.py          35/35
+    test_same_direction_cooldown.py    31/31
+    test_ticket_collision_gate.py      29/29
+    test_gold_session.py               27/27
+    test_shadow_isolation.py           20/20
+
+**Three suites fail, and failed identically before R2** (verified by
+stashing, not by memory):
+
+    test_signal_logging.py       13 pass, 1 fail  ("historic rows are NOT retroactively fixed")
+    test_parity_path.py          22 pass, 2 fail  (quote binding)
+    test_simulator_parity.py     31 pass, 3 fail  (parity gate coverage)
+
+They are recorded as pre-existing, not fixed here, and not attributed to R2.
+
+### 9. FOUR BUGS THE WORK FOUND IN ITSELF
+
+All four were found by running the thing rather than by reading it, and each
+is now covered by a test or a probe:
+
+1. **`when=None` wrote nothing.** The live path passes `when=None`, meaning
+   "now", exactly as the decision layer does. The recorder keyed on it,
+   produced no identity, and wrote **zero records while reporting zero
+   failures** - a study that looks healthy and is empty. `observe()` now
+   normalises `None` to the current instant. Probed against the real hook:
+   one record, gate `PROVENANCE`, `bar_open` set, and a second call inside the
+   same bar writes nothing.
+2. **`UP` and `DOWN` were price directions, not trade directions.** A SELL
+   row read backwards, so a profitable SELL would have been counted as
+   "+1R first reached" against its own label. Renamed to `FAVOURABLE` and
+   `ADVERSE`, with the raw `up_at` / `down_at` kept alongside.
+
+A third, smaller one: the replay passed an **epoch int** where the decision
+layer expects a `datetime`, which raised inside the session gate on 10 bars
+before the fix. Those bars were not silently dropped into a shorter sample -
+the walk printed each failure and the run was fixed and restarted.
+
+A fourth, and the one that would have corrupted the study itself: the store's
+default root was a **module constant computed at import**. `tests/_isolation.py`
+redirects `config.DATA_DIR` at call time, so every suite that reaches
+`build_signal_plan` would have written fabricated decisions into the **real**
+`data/shadow`, and the next report would have counted them as observations.
+`default_root()` now resolves per call; the live directory is unchanged at
+**81 files / 5,106,466 bytes** after the full suite ran, which is how that was
+checked rather than assumed.
+
+### 10. WHAT WAS NOT DONE
+
+- **R3 was not started.** No target was fitted to section 4. No stop was
+  moved. No exit rule was proposed.
+- **R4 was not started.** The `ENTRY_LOCATION` finding in section 3 is an
+  observation, not a change: the gate is untouched.
+- **No engine restart.** The MICRO_20 process and the live engine were not
+  queried, started, stopped or restarted.
+- **No live writes.** `data/paper_account.json` (27 Oct 08:32) and
+  `db/algo_cortex.db` (27 Oct 09:26) are unchanged; **0 open positions**,
+  54 closed, balance **10,587.21**. The replay passes `open_positions=[]` and
+  `closed_positions=[]` explicitly so the live book cannot leak into it.
+- **No record was edited.** The 39 duplicate entries found in R1 are still on
+  disk; de-duplication remains reporting-only.
+- **`data/` and `*.jsonl` are gitignored**, so the 81 record files (5.1 MB)
+  and the two summaries stay on disk and are not in the commit. The numbers
+  above are in this section, and every one of them is reproducible:
+
+      python tools/counterfactual_replay.py --all --out data\shadow\replay_summary.json
+      python tools/counterfactual_replay.py --held --source terminal --out data\shadow\held_after_close_terminal.json
+      python tests/test_counterfactual.py
 
 ---
 

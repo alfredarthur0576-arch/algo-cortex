@@ -66,11 +66,23 @@ def bar_open(when):
     """
     The M15 bar open that `when` falls in, in UTC epoch seconds.
 
+    Accepts an epoch number or a datetime. The decision layer passes a
+    datetime on the replay path and None (meaning "now") on the live
+    path, so a helper that only understood floats would silently return
+    no identity exactly where an identity is most useful.
+
     Returns None when there is no usable time, which makes the caller
     skip the same-bar rule rather than invent a bar. A synthetic bar
     would collide every clockless call into one bucket and refuse
     entries that have nothing to do with each other.
     """
+    if hasattr(when, "timestamp"):
+        try:
+            when = when.timestamp()
+
+        except (TypeError, ValueError, OSError):
+            return None
+
     try:
         value = float(when)
 

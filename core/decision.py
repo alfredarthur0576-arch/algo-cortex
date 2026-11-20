@@ -306,7 +306,7 @@ def _same_quote(a, b):
 
 def evaluate_signal(analysis, canonical, quote, when, open_positions,
                     score_threshold=None, balance=10000.0,
-                    data_source="LIVE"):
+                    data_source="LIVE", closed_positions=None):
     """
     Run every entry gate, in order, and say what happened.
 
@@ -1065,17 +1065,28 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
     verdict["setup_id"] = _identity
 
     if _identity:
-        try:
-            from paper.broker import get_broker
+        # `closed_positions` is how a REPLAY isolates itself. Leaving it
+        # None - the live default - reads the real account's closed
+        # list, which is correct live and wrong offline: a backtest that
+        # consults the live ledger would refuse history as a duplicate
+        # of trades that happened months later. An explicit list,
+        # including an empty one, is used as given.
+        if closed_positions is not None:
+            _closed = list(closed_positions)
 
-            _closed = list(get_broker().closed or [])
+        else:
+            try:
+                from paper.broker import get_broker
 
-        except Exception:
-            # The live duplicate is caught by open_positions below; an
-            # unreadable closed list only weakens the second half of the
-            # check, so it is reported as checked on open alone rather
-            # than refusing every entry on a broken broker.
-            _closed = []
+                _closed = list(get_broker().closed or [])
+
+            except Exception:
+                # The live duplicate is caught by open_positions below;
+                # an unreadable closed list only weakens the second half
+                # of the check, so it is reported as checked on open
+                # alone rather than refusing every entry on a broken
+                # broker.
+                _closed = []
 
         _duplicate = setup_identity.check(
             _identity, _candidate_when, open_positions, _closed
