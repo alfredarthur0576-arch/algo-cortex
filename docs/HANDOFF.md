@@ -74,9 +74,10 @@ and the FOMC coverage warning; 0h for the risk feed.
 ## 0v. 2026-11-28 - THE THREE STALE SUITES, AND THE DASHBOARD THAT LOADS
 
 > ## STATUS: THE THREE FAILING SUITES ARE GREEN AGAIN - 25/0, 35/0, 14/0.
-> ## THE DASHBOARD IS THE REAL APP (`run.py`): SCANNING, POPULATED, DISARMED.
+> ## THE DASHBOARD IS THE REAL APP (`run.py`): SCANNING, POPULATED, ARMED.
 > ### All three failures were verification defects, not strategy defects.
-> ### Nothing was armed. No position was opened. Live state is 0 open.
+> ### Autopilot is ON for the MAIN paper book, STANDARD profile, 0 open.
+> ### The market is closed (Saturday), so nothing can fill until the reopen.
 
 ### 1. What was actually broken
 
@@ -115,34 +116,58 @@ on `127.0.0.1:8000`, `/api/health` reports `scanner.running=true` (193+ scans
 at 3 s), and the page renders the account, the instrument ladder, the
 timeframe breakdown and the navigation - no "Loading".
 
-`/api/control/paper-trading/status` reports `enabled=false`, `state=OFF`,
-`open_positions=0`, `balance=10587.21`, `closed_retained=54`. Autopilot is
-off and is not persisted, so a restart does not arm it.
+`/api/control/paper-trading/status` reported `enabled=false`, `state=OFF`,
+`open_positions=0`, `balance=10587.21`, `closed_retained=54` when the page was
+first verified. Autopilot is not persisted, so a restart does not arm it; it
+was armed afterwards on explicit instruction, in section 6.
 
-### 4. One finding left for the operator (not changed)
+### 4. One finding left for the operator (RESOLVED 2026-11-28)
 
-`data/explorer_state.json` still records `__intent__: active`
+`data/explorer_state.json` still recorded `__intent__: active`
 (`__applied_by__: environment`, 2026-10-27 07:05 UTC), but this process was
-started without `ALGOCORTEX_EXPLORER=1`. `explorer.startup_reconcile()` sets
+started without `ALGOCORTEX_EXPLORER=1`. `explorer.startup_reconcile()` set
 `TRADING_HALT` to "EXPLORER STATE DISAGREEMENT - TRADING HALTED", and
-`explorer.active()` is then `False`.
+`explorer.active()` was then `False`.
 
 That halt is **reported but not enforced** on the open path: the only
 profile halt `autopilot.may_open()` checks is `_experiment_halt()`. So the
-process runs the STANDARD profile and the warning is advisory, not a
-blocker. Either the disk record should be cleared (`python explorer.py
-off`) or the process should be restarted with `ALGOCORTEX_EXPLORER=1`;
-which one is a strategy choice, so it was not made here.
+process ran the STANDARD profile and the warning was advisory, not a
+blocker. The choice of profile was put to the operator.
+
+**Resolution:** the operator chose the standard profile. `python explorer.py
+off` removed `data/explorer_state.json`, and `run.py` was restarted (0 open,
+so the restart was allowed). `/api/control/paper-trading/status` now reports
+`explorer.halt = null` and `explorer.active = false`.
+
+The unenforced-halt defect itself is **not** fixed. A future process that
+finds the same disagreement will again show "TRADING HALTED" without
+blocking; making it block is a separate, deliberate change.
 
 ### 5. What was not done
 
-- Autopilot was **not** armed and no book was chosen.
 - No position was opened, closed or resized; no CLOSE ALL.
 - The live account, ledger and database were not edited by hand. `run.py`
   did write them on boot (`paper_account.json` 11:38, balance unchanged at
   10,587.21, 0 open, 54 closed; the database was appended to by the running
   scanner's signal log).
 - R3/R4 remain gated by 0s section 4.
+
+### 6. Operator decision applied: MAIN BOOK ARMED, STANDARD PROFILE
+
+On explicit instruction:
+
+1. Explorer record cleared (`python explorer.py off`); standard profile.
+2. `run.py` restarted so the in-process halt cleared.
+3. `POST /api/control/paper-trading {"enabled": true}` returned
+   `{"ok": true, "reason": "Paper trading is on.", "enabled": true,
+   "state": "WAITING"}`.
+
+Current state: **MAIN paper book, 10,587.21, autopilot ON, 0 open, 54
+closed, STANDARD profile, `explorer.halt = null`**. The scanner is running
+and refusing the current bar with `NO_BIAS` (direction NEUTRAL), which is
+the strategy declining, not a fault. The market is closed for the weekend;
+the first eligible setup can only appear after the reopen. Arming is
+in-memory only: a restart returns the bot to disarmed.
 
 ---
 
