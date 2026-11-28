@@ -72,7 +72,7 @@ def test_single_quote():
     branch = branch[0] if branch else ""
 
     check("the parity branch binds one quote",
-          "parity_quote = {" in branch or "parity_quote={" in branch,
+          re.search(r"^\s*parity_quote\s*=", branch, re.M) is not None,
           "no shared quote variable found")
 
     if "parity_quote" in branch:
@@ -89,9 +89,32 @@ def test_single_quote():
         check("no second inline quote literal in the parity branch",
               inline == 0, f"{inline} inline quote dict(s)")
 
-        check("the shared quote carries the stored spread",
-              re.search(r"parity_quote\s*=\s*\{[^}]*spread_points",
-                        branch, re.S) is not None)
+        # The quote no longer has to be a dict literal. It is built by
+        # `_quote_for()`, which is what charges the spread - and this
+        # assertion used to demand the literal form, so it failed on a
+        # correct refactor. The intent is "one shared quote, carrying
+        # the bar's spread"; that is what is checked now, in the source
+        # and then in behaviour.
+        check("the shared quote is built from the stored spread",
+              re.search(
+                  r"parity_quote\s*=\s*_quote_for\([^)]*spread_points",
+                  branch, re.S) is not None,
+              "the quote is not built from the bar's spread")
+
+    # And functionally: the helper must charge the spread it is given,
+    # with bid and ask straddling the close. A book quoted bid = ask =
+    # close is a book that never crosses, and charging nothing to enter
+    # is how a backtest ends up flattering the strategy.
+    from paper import simulator as simulator_module
+
+    quote = simulator_module._quote_for("XAUUSD", 3400.0, 40)
+
+    check("the quote helper straddles the close by the spread",
+          quote.get("spread_points") == 40
+          and (quote.get("ask") or 0) - (quote.get("bid") or 0) > 0
+          and abs(((quote.get("ask") or 0) + (quote.get("bid") or 0)) / 2.0
+                  - 3400.0) < 1e-9,
+          str(quote))
 
 
 # ============================================================

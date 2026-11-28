@@ -71,6 +71,81 @@ and the FOMC coverage warning; 0h for the risk feed.
 
 ---
 
+## 0v. 2026-11-28 - THE THREE STALE SUITES, AND THE DASHBOARD THAT LOADS
+
+> ## STATUS: THE THREE FAILING SUITES ARE GREEN AGAIN - 25/0, 35/0, 14/0.
+> ## THE DASHBOARD IS THE REAL APP (`run.py`): SCANNING, POPULATED, DISARMED.
+> ### All three failures were verification defects, not strategy defects.
+> ### Nothing was armed. No position was opened. Live state is 0 open.
+
+### 1. What was actually broken
+
+Each of the three suites was asserting a shape the code no longer has, so
+each one would have failed after a correct change and passed after a wrong
+one. They are fixed to assert the intent, not the old spelling.
+
+| suite | assertion | why it failed | fix |
+|---|---|---|---|
+| `test_parity_path` | "the parity branch binds one quote"; "the shared quote carries the stored spread" | pinned to a dict literal, but the branch now builds the quote with `_quote_for()` | assert the binding, assert it is built from `spread_points`, then functionally check that bid/ask straddle the close |
+| `test_simulator_parity` | "parity applies the entry-location / trade-plan / reward-to-risk gate" | scanned `paper/parity.py`, but the gates moved into `core/decision.py` on 2026-10-13 | assert `parity.decide` delegates to `evaluate_signal`, then scan `evaluate_signal` for all five gates |
+| `test_signal_logging` | "historic rows are NOT retroactively fixed" | counted every `was_taken=0` row; under isolation the table holds only this test's own (taken) row, so the count was 0 | write a synthetic historic row, re-mark the probe, assert the historic row is still `was_taken=0`, delete both |
+
+The old `run_all_filters` check in `test_simulator_parity` also passed on a
+docstring mention alone. It now reads the source of `evaluate_signal`, where
+the call is actually made.
+
+### 2. Evidence
+
+```
+test_parity_path       25 passed, 0 failed
+test_simulator_parity  35 passed, 0 failed
+test_signal_logging    14 passed, 0 failed   probe rows removed: True
+```
+
+Run with `ALGOCORTEX_DB_PATH`, `ALGOCORTEX_LOG_DIR` and
+`ALGOCORTEX_SHADOW_DIR` pointed at a temp directory. The signal-logging
+probe inserted two rows and deleted both; the live database was not the
+target of the test run.
+
+### 3. The dashboard
+
+`python run.py` is the app that populates the UI; `serve_only.py` starts the
+server without a scan and leaves the Workspace on "Loading". `run.py` is up
+on `127.0.0.1:8000`, `/api/health` reports `scanner.running=true` (193+ scans
+at 3 s), and the page renders the account, the instrument ladder, the
+timeframe breakdown and the navigation - no "Loading".
+
+`/api/control/paper-trading/status` reports `enabled=false`, `state=OFF`,
+`open_positions=0`, `balance=10587.21`, `closed_retained=54`. Autopilot is
+off and is not persisted, so a restart does not arm it.
+
+### 4. One finding left for the operator (not changed)
+
+`data/explorer_state.json` still records `__intent__: active`
+(`__applied_by__: environment`, 2026-10-27 07:05 UTC), but this process was
+started without `ALGOCORTEX_EXPLORER=1`. `explorer.startup_reconcile()` sets
+`TRADING_HALT` to "EXPLORER STATE DISAGREEMENT - TRADING HALTED", and
+`explorer.active()` is then `False`.
+
+That halt is **reported but not enforced** on the open path: the only
+profile halt `autopilot.may_open()` checks is `_experiment_halt()`. So the
+process runs the STANDARD profile and the warning is advisory, not a
+blocker. Either the disk record should be cleared (`python explorer.py
+off`) or the process should be restarted with `ALGOCORTEX_EXPLORER=1`;
+which one is a strategy choice, so it was not made here.
+
+### 5. What was not done
+
+- Autopilot was **not** armed and no book was chosen.
+- No position was opened, closed or resized; no CLOSE ALL.
+- The live account, ledger and database were not edited by hand. `run.py`
+  did write them on boot (`paper_account.json` 11:38, balance unchanged at
+  10,587.21, 0 open, 54 closed; the database was appended to by the running
+  scanner's signal log).
+- R3/R4 remain gated by 0s section 4.
+
+---
+
 ## 0u. 2026-11-20 - R2: THE COUNTERFACTUAL LEDGER, RECORDED AND REPLAYED
 
 > ## STATUS: **R2 IS DONE. THE WORK STOPS HERE.** R3 (target/stop fit) and R4

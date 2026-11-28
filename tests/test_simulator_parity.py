@@ -184,15 +184,36 @@ section("3. THE FILTERS THE LEGACY PATH SKIPPED")
 # matters is that a parity run goes through production's gates.
 
 from paper import parity as parity_module
+from core import decision as decision_module
 
 parity_source = inspect.getsource(parity_module.decide)
 
+# THE GATES MOVED, THE TEST DID NOT.
+#
+# `parity.decide()` used to contain a second copy of every gate. On
+# 2026-10-13 the gates were extracted into core/decision.py and this
+# function became a thin wrapper, which is the correct design: one
+# implementation, so the backtest and the bot cannot drift. This test
+# kept scanning parity.py, so it reported "parity does not apply the
+# entry-location gate" about a path that applies it through the shared
+# layer - a false alarm that would have hidden a real removal.
+#
+# It now checks two things, both of which can fail: that decide()
+# delegates to the shared layer, and that the shared layer applies the
+# gates. `run_all_filters` also passed before only because it appeared
+# in a docstring, which is not evidence that anything runs.
+gate_source = inspect.getsource(decision_module.evaluate_signal)
+
+check("parity delegates to the one decision layer",
+      "evaluate_signal(" in parity_source,
+      "parity.decide no longer calls core.decision.evaluate_signal")
+
 GATES = {
-    "score threshold": "score_threshold" in parity_source,
-    "session filters": "run_all_filters" in parity_source,
-    "entry location": "entry_location.check" in parity_source,
-    "trade plan": "build_trade_plan" in parity_source,
-    "reward-to-risk": "MIN_REWARD_RISK" in parity_source,
+    "score threshold": "score_threshold" in gate_source,
+    "session filters": "run_all_filters" in gate_source,
+    "entry location": "entry_location.check" in gate_source,
+    "trade plan": "build_trade_plan" in gate_source,
+    "reward-to-risk": "MIN_REWARD_RISK" in gate_source,
 }
 
 # combine_timeframes is applied in build_analysis, not decide(), since

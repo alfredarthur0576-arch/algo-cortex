@@ -64,6 +64,7 @@ print(f"  database: {db.path}")
 MARKER = f"__parity_probe_{int(time.time())}__"
 
 written_id = None
+historic_id = None
 
 try:
     # ---- 1. log a signal with every field the repair fills ----
@@ -138,7 +139,45 @@ try:
           row["decision"] == "TAKEN", str(row["decision"]))
 
     # ---- 4. the historical gap --------------------------------
-    section("4. THE HISTORICAL GAP IS STILL THERE")
+    section("4. THE REPAIR IS FORWARD-ONLY")
+
+    # A synthetic historic row, so this assertion does not depend on the
+    # database happening to contain old rows.
+    #
+    # This check used to count every was_taken=0 row in the table and
+    # assert the count was above zero. Under test isolation the database
+    # is empty and the only row is the probe this test wrote and marked
+    # taken, so the count was zero and the check failed - not because
+    # the repair had retroactively fixed anything, but because there was
+    # nothing historic to fix. On a live database it passed for the
+    # opposite reason: unrelated rows existed, so it measured whether
+    # the bot had run, not whether the repair was forward-only.
+    #
+    # What the repair promises is that mark_signal_taken touches the row
+    # it is given and no other. So this writes an old-looking row that
+    # was never taken, marks the probe again, and asserts the historic
+    # row is still untouched. Any bulk UPDATE in the repair flips it to
+    # 1 and this fails.
+    historic_id = db.log_signal({
+        "timestamp": time.time() - 86400,
+        "canonical": "XAUUSD",
+        "broker_symbol": "XAUUSDz",
+        "timeframe": "M15",
+        "direction": "BUY",
+        "score": 55.0,
+        "patterns": [],
+        "entry": 4100.0,
+        "stop_loss": 4090.0,
+        "take_profit": 4120.0,
+        "risk_reward": 2.0,
+        "suggested_lots": 0.1,
+        "support": "4090.0",
+        "resistance": "4120.0",
+        "decision": "ATTEMPTED",
+        "filter_status": "historic row, never marked",
+    })
+
+    db.mark_signal_taken(written_id, decision="TAKEN")
 
     connection = sqlite3.connect(str(db.path))
 
@@ -165,9 +204,15 @@ try:
     print(f"  was_taken = 1      : {taken}")
     print(f"  filter_status empty: {no_filter}")
 
+    historic = connection.execute(
+        "SELECT was_taken, decision FROM signals WHERE id = ?",
+        (historic_id,),
+    ).fetchone()
+
     check("historic rows are NOT retroactively fixed",
-          untaken > 0,
-          "the repair is forward-only, which is the honest position")
+          historic is not None and historic[0] == 0,
+          f"historic row was_taken={historic[0] if historic else None}; "
+          "the repair must be forward-only")
 
     # Scoped to the row THIS test wrote.
     #
@@ -209,13 +254,16 @@ finally:
     if written_id:
         db._execute("DELETE FROM signals WHERE id = ?", (written_id,))
 
+    if historic_id:
+        db._execute("DELETE FROM signals WHERE id = ?", (historic_id,))
+
     left = db._query(
-        "SELECT COUNT(*) c FROM signals WHERE canonical = 'XAUUSD' "
-        "AND filter_status LIKE '%probe%'"
+        "SELECT COUNT(*) c FROM signals WHERE id IN (?, ?)",
+        (written_id or -1, historic_id or -1),
     )[0]["c"] if True else 0
 
     print()
-    print(f"  probe row removed  : {left == 0} (remaining: {left})")
+    print(f"  probe rows removed : {left == 0} (remaining: {left})")
     print("  no order was placed, no position touched.")
 
 print()
