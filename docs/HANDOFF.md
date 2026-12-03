@@ -5263,3 +5263,116 @@ London 08:00-17:00 UTC     New York 13:00-22:00 UTC
 The permitted observation window is **08:00–12:00 UTC**. Nothing before 08:00
 counts. Do not force entries; if no setup qualifies, report the blocking rule with
 evidence and record the trade as UNRESOLVED rather than closing it.
+
+---
+
+## 0w. 2026-12-03 - DEFECT REGISTER AND FIX ORDER (report only)
+
+**Scope.** Read-only except this section. No position opened or closed, no
+CLOSE ALL, no manual trade. The account, ledger and database were not edited;
+only SELECTs and file reads were used. `MT5_ENABLED=False`,
+`ALLOW_LIVE_ACCOUNT=False`; stops and the 3% daily limit are unchanged. Git was
+clean at `b51915a` before this section. No restart was performed.
+
+### 1. Corrections to the brief, from the evidence
+
+1. **The +493.76 is not in the current ledger.** It was in the pre-reset ledger
+   archived on 2026-10-24 (`0e`, `backup_reset_20261024_110753/`). The current
+   account holds 54 closed records (tickets 1000002-1000055), all carrying a
+   `position_uid`. `paper.legacy.figures` returns **54 trusted / 0 untrusted**,
+   net **-140.55**; `balance 10,587.21 = starting_balance 10,727.75 - 140.54`.
+   Tickets 1000100/1000101 are absent. The stale artifacts are
+   `data/legacy_records.json` (23 closed / 19 legacy / 4 trusted) and the
+   `paper/legacy.py:8-21` docstring ("19 of the 21"). The 10,727.75 baseline is
+   an operator-chosen reset point (`config.py:860-864`), not a figure that
+   contains the 493.76.
+2. **`signals` holds 8,107 rows, not 577.** The API returns 40 by design
+   (`server.py:441,518`); `test_dashboard` compares that to `COUNT(*)`
+   (`tests/test_dashboard.py:347-353`), so the test is the defect.
+3. **`outcomes` is worse than "duplicated".** 159 rows / 48 distinct tickets;
+   ticket 1000002 has 87 rows and 1000003 has 26, including contradictory
+   results (-0.45, -56.91, +83.09) for the same ticket and entry. Raw
+   `SUM(profit)` is **-683.04**; the ledger is **-140.55**. Six closed trades
+   are missing from the table entirely (all STOP, **-326.90**).
+
+### 2. Real defects
+
+| id | defect | file:line | severity | evidence | effort | depends | restart |
+|---|---|---|---|---|---|---|---|
+| D01 | Stale legacy marker and docstring; the 493.76 is archived, not current | `paper/legacy.py:8-21`; `data/legacy_records.json`; `config.py:860-864` | REPORT - misleads; would hide untrusted records if they returned | 54/54 trusted; marker says 23/19/4; balance reconciles to -140.55 | S | none | no |
+| D02 | Overview and `/api/performance` aggregate the polluted `outcomes` table | `server.py:522-543` (performance at 532), `server.py:1119-1125`; `storage/db.py:488-540` | MONEY - live and visible | Overview: 159 trades, 29.6%, -683.04, PF 0.63. Ledger: 54, 68.5%, -140.55, PF 0.70. `total_pips` absent, so that tile is always blank | M | none | yes |
+| D03 | `log_outcome` is a non-idempotent INSERT; one close is written many times | `storage/db.py:459-487`; callers `core/signals.py:985,1156` | MONEY / HIDES - root cause of D02 | 1000002 x87, 1000003 x26; same ticket/entry with -0.45 / -56.91 / +83.09; 0 new rows since run start | M | D02 | yes |
+| D04 | Duplicate EXIT records in the append-only journal, with contradictory reasons | `paper/journal.py:186-225`; callers `core/signals.py:978-983,1153+`; `paper/state_audit.py:50,58-69` | HIDES - forensics and attribution | 2026-10-25 ticket 1000002 has 13 EXITs; 4 at 22:52:34 read HUMAN CLOSE / ORDER CLOSE / RISK OFF FLATTEN / STOP. 2026-10-26 has 28 EXITs for 14 entries. `DUPLICATE_EVENT` is a blocking audit state | S | D03 | yes |
+| D05 | One SQLite connection shared across threads, no lock | `storage/db.py:182-194,240-248` | INTEGRITY - could lose or corrupt rows | `check_same_thread=False`, timeout 15, commit per call; documented "cannot commit - no transaction is active" (`HANDOFF.md:3166`) | M | D03 | yes |
+| D06 | Explorer/standard state-disagreement halt is reported but not enforced | `explorer.py:248-294`; `paper/autopilot.py:339-341` | SAFETY / HIDES - trades can open under an ambiguous profile | Dashboard said TRADING HALTED while `may_open()` checked only `_experiment_halt()` (`HANDOFF.md:132-144`) | S | none | yes |
+| D07 | Parity assertion is unwired; 10 of 12 fixtures disagree | `core/parity_assert.py:25-45,354-377`; no caller in `run.py` or `server.py` | HIDES - research integrity; walk-forward may measure a different strategy | Temp-dir run: `DISAGREE on 10 of 12`. SCORE_GATE, BASKET_COOLDOWN, REWARD_RISK and SAME_DIRECTION_MAX_OPEN did not trip; SESSION_FILTER, NO_QUOTE, ENTRY_LOCATION, REGIME_GATE, QUALITY_CHECKLIST and SESSION_TIME disagree | L | D13 | yes if wired |
+| D08 | `/api/health` reads the stale CSV cache, not the live feed | `server.py:182-262,1734-1754`; `data/history.py:353` | HIDES - a dead feed can read as healthy | XAUUSD M15 newest epoch 1790973900 (~2026-10-02), file mtime 2026-10-04, today 2026-12-03; 8 instruments are 96-100% zero spread | M | D09 | yes |
+| D09 | Backtest and counterfactual use raw zero-spread bars; the simulator models them | `data/history.py:534`; `paper/simulator.py:44-68,145-170`; `tools/counterfactual_replay.py:240-241` | MONEY / HIDES - backtest validity | XAUUSD 0.1% zero; AUDUSD/EURUSD/GBPUSD 96-100%; BTC/ETH 100%. Simulator docstring: 47% zero and 2,844 refusals | M | none | no |
+| D10 | Pre-existing failing tests | `tests/test_dashboard.py:347-353`; `tests/test_multitimeframe.py:51-54` vs `analysis/__init__.py:127-132`; `tests/test_history_and_exits.py:512` and `tests/test_daily_loss_governor.py:141-143` vs `config.py:507`; `tests/test_execution.py:1148` vs `execution/mt5_backend.py:1274-1330`; `tests/test_ideas.py:135-151`; `tests/test_confidence_propagation.py:86-90,181-188` | HIDES - known red masks new red | One is a real contract gap: MT5 shape is missing `origin` and `profile` | S-M | D08, D13 | no |
+| D11 | Seven tracked backup files | `backup_preA_.../paper_account.json` and six more | HYGIENE / HIDES - stale snapshots look current | `git ls-files` returns 7; `.gitignore` does not untrack | S | none | no |
+| D12 | FOMC coverage expires 2026-12-09; FRED unset; NEWS_RISK unwired | `data/calendar.py:152-161`; `news/gate.py:2,35`; `config.py` (FRED) | SAFETY / HIDES - event risk through stops | Six days to expiry; `fomc_coverage` warns; `NEWS_RISK` docstring says "NOT wired"; `FRED_API_KEY` unset | M | none | yes if wired |
+| D13 | Five gate classes are missing from `GATE_ORDER`; `RISK_GOVERNOR` fallback | `core/gate_policy.py:46-65` vs `106-211`; duplicate key at 116/120; `core/signals.py:680` | REPORT / HIDES - refusals lose their class and order | Order 19, classes 24. Extra: MANDATORY_STOP_LOSS, MANDATORY_TAKE_PROFIT, GROUP_CAP, OPEN_RISK_CAP, LEARNING_ADJUSTMENT | S | D07 | yes |
+| D14 | Manual orders are recorded as `origin="bot"` | `execution/paper_backend.py:203-212`; default `paper/broker.py:1051-1053` | ATTRIBUTION - human and bot trades cannot be separated | Ticket 1000110 (`HANDOFF.md:3840-3854`) | S | none | yes |
+| D15 | `/api/execution/close-all` and MT5 `close_all` write no aggregate `close_all` audit | `server.py:1668-1672,2274-2313`; `execution/selector.py:175-204`; `execution/paper_backend.py:271-286`; `execution/mt5_backend.py:1132-1156` | AUDIT / HIDES - a bulk flatten is not one auditable event | Paper path records `close_all`; MT5 path has only per-ticket entries | S | none | yes |
+| D16 | Governor cumulative 186.35 vs account net -140.54 | `logs/governor.json`; `risk/governor.py:225-267,358-385,577-589` | MONEY / RISK - the risk ledger disagrees with the account | `cumulative_realised_pnl=186.35`, `realised_pnl=0.0`; account net -140.54; stored state survives restart | M | D03, D17 | no for state; yes for code |
+| D17 | Opening balance can be seeded after the day's first loss | `risk/governor.py:225-267` (roll clears), `358-385` (close records first), `288-340` (seed later) | RISK / MONEY - the 3% ceiling can be halved | `HANDOFF.md:3436-3444`; code order reproduces it | S | D16 | yes |
+| D18 | MiG status omits the governor | `server.py:546-700` (`_mig_snapshot`), `1162-1164` | HIDES - the read-only status view cannot see a risk halt | Return dict has no `governor`; `HANDOFF.md:3755` | S | D16 | yes |
+| D19 | Six of 54 closed trades are missing from `outcomes`; all STOP, -326.90 | `core/signals.py:1136-1151` (old `broker.positions.get` bug); `storage/db.py:459` | MONEY / REPORT - DB performance understates losses | Missing 1000008, 1000009, 1000020, 1000021, 1000026, 1000027; journal has ENTRY, no EXIT | S | D03 | yes |
+| D20 | `total_pips` is absent from `db.performance()`, so the Overview tile is always blank | `storage/db.py:527-540`; `frontend/src/views/Overview.jsx:73` | REPORT | No key in the returned dict | S | D02 | no |
+| D21 | Duplicate `STATE_CONSISTENCY` key in `GATE_CLASSES` | `core/gate_policy.py:116,120` | HYGIENE | Duplicate dict key; last wins, same value today | S | D13 | no |
+
+### 3. Strategy problems, not defects
+
+| id | item | evidence | why it is not a defect |
+|---|---|---|---|
+| S01 | No demonstrated edge | Held study **-21.14R**; 42 of 54 closed trades stopped; PF 0.6993; expectancy -2.60/trade | The code did what it was told; the strategy has not earned a live book |
+| S02 | Unreachable 1.5R geometry | 12 of 54 reached target; 42 stopped | Design choice, not a code error. The stop is hit before the target |
+| S03 | `ENTRY_LOCATION` refuses almost everything | 98.2% refusal; 2,844 spread blocks in the replay | A strict gate doing its job; the question is whether the threshold is useful |
+| S04 | Historical duplicate setups | 32 duplicate setups; now `SAME_DIRECTION_MAX_OPEN=1` | Already fenced by R1; the remaining question is whether one setup should ever have two legs |
+| S05 | Gold-only universe concentrates event risk | `config.py:507`; FOMC expiry in six days | Deliberate, evidence-based choice (only XAUUSD has a trustworthy spread); it is a risk concentration, not a bug |
+| S06 | High win rate, negative expectancy | 68.5% wins, -140.55 net | The payoff is inverted (wins small, losses large). A strategy result, not a reporting error |
+
+### 4. Fix order (one defect per batch, highest risk first)
+
+Each batch: a failing test first, then the smallest code change, then the
+targeted test, then this file and a commit. Rollback for every batch is
+`git revert <commit>`; no batch edits the account, ledger or database.
+
+| batch | defect | test that proves it | rollback |
+|---|---|---|---|
+| 1 | **D02** - headline performance from the ledger, not `outcomes` | New `tests/test_overview_performance.py`: seed 2 closed records and 5 outcome rows in temp; assert `_overview_payload()["performance"]` reports 2 trades and the ledger net, and that `/api/performance` exposes the DB view separately | revert |
+| 2 | **D17** - seed the opening balance before the first close | New case in `tests/test_daily_loss_governor.py`: roll the day, record a loss, then the first gate check; assert the ceiling uses the pre-loss balance | revert |
+| 3 | **D06** - enforce the explorer halt | New case in `tests/test_experiment_restart.py`: set `explorer.TRADING_HALT`, assert `may_open()` is False with the halt text | revert |
+| 4 | **D03** - make `log_outcome` idempotent per close | New `tests/test_outcome_idempotence.py`: write the same ticket+closed_at twice; assert one row | revert |
+| 5 | **D05** - SQLite lock or per-thread connection | New `tests/test_db_concurrency.py`: two threads write 50 rows each; assert 100 rows and no exception | revert |
+| 6 | **D08** - separate feed health from cache freshness | New `tests/test_health_freshness.py`: old CSV plus a live quote; assert `data.stale` and `feeds` are separate and neither is called live when it is not | revert |
+| 7 | **D07** - repair the 12 fixtures and wire the boot gate | `python core/parity_assert.py` reports 12/12; a deliberately broken fixture refuses boot | revert |
+| 8 | **D12** - FOMC expiry and `NEWS_RISK` | `tests/test_fomc_expiry.py` at a six-day window; assert the warning; `NEWS_RISK` is either in `GATE_ORDER` or explicitly disabled with an alarm | revert |
+| 9 | **D09** - one spread model for both replay paths | `tests/test_counterfactual.py`: a zero-spread bar gets a modelled spread; the two paths agree | revert |
+| 10 | **D19** - report the six missing outcomes | A read-only reconciliation test: every closed ticket has one outcome, or is named as missing | revert |
+| 11 | **D10** - the six known test failures | Each test, one at a time; no full suite | revert |
+| 12 | **D13** - every gate class is ordered or explicitly exempt | New `tests/test_gate_policy.py`: no class is missing from the order without an exemption; no fallback name | revert |
+| 13 | **D14** - manual order `origin` | `tests/test_execution.py`: a manual order is `origin="manual"` | revert |
+| 14 | **D15** - one close-all audit entry | `tests/test_execution.py`: close-all writes one `close_all` entry on both backends | revert |
+| 15 | **D18** - MiG sees the governor | `tests/test_mig.py`: snapshot includes `governor` | revert |
+| 16 | **D16** - governor reconciliation is reported, not asserted | `tests/test_daily_loss_governor.py`: status carries both the stored cumulative and the ledger reconciliation | revert |
+| 17 | **D20/D21** - `total_pips` and the duplicate key | `tests/test_dashboard_figures.py` and `tests/test_gate_policy.py` | revert |
+| 18 | **D11** - untrack the seven backups | `git ls-files` contains no `backup_*` | `git reset` / restore |
+| 19 | **D01** - regenerate or delete the stale marker; correct the docstring | `tests/test_dashboard_figures.py`: the marker matches the account, or is absent | revert |
+
+**Recommended first fix: D02.** It is the only defect that is both live and
+visibly wrong about money on the main screen, and it can be fixed code-only
+without touching the account, ledger or database. The 493.76 is not current, so
+D01 is a documentation batch, not a money batch.
+
+### 5. What was not done
+
+- No code changed except this section.
+- No position opened, closed or resized; no CLOSE ALL; no manual trade.
+- The account, ledger and database were not edited; only SELECTs and reads.
+- No restart.
+- No full suite. Only targeted read-only checks, one temp-dir parity run, and
+  the SQL/file reads recorded above.
+- D16 and D17 were not reproduced by executing the governor; they are read from
+  the stored state and the code order. That is why their tests are listed as
+  failing tests to write, not as tests already run.
