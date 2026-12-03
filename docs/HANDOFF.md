@@ -169,6 +169,19 @@ the strategy declining, not a fault. The market is closed for the weekend;
 the first eligible setup can only appear after the reopen. Arming is
 in-memory only: a restart returns the bot to disarmed.
 
+**2026-12-03 addendum.** On the operator's instruction the engine was
+started once with `ALGOCORTEX_EXPLORER=1` to verify restart safety. Because
+the disk record had been cleared, that start raised the state-disagreement
+halt (reported, not enforced) and the effective profile stayed STANDARD.
+The operator then chose STANDARD. The flag-bearing process was stopped and
+`run.py` restarted **without** `ALGOCORTEX_EXPLORER`, giving a clean
+STANDARD process with `explorer.halt = null`. It was then armed with
+`POST /api/control/paper-trading {"enabled": true}`: `enabled=true`,
+`state=WAITING`, `open=0`, `balance=10,587.21`, market open, XAUUSD ticks
+live. The engine is now waiting for a qualifying setup; the current bar is
+still refused by `NO_BIAS`. No manual trade was placed and no gate was
+loosened.
+
 ---
 
 ## 0u. 2026-11-20 - R2: THE COUNTERFACTUAL LEDGER, RECORDED AND REPLAYED
