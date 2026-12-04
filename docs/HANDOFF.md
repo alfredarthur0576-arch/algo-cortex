@@ -5376,3 +5376,68 @@ D01 is a documentation batch, not a money batch.
 - D16 and D17 were not reproduced by executing the governor; they are read from
   the stored state and the code order. That is why their tests are listed as
   failing tests to write, not as tests already run.
+
+---
+
+## 0x. 2026-12-04 - D02: the Overview headline now reads the closed book
+
+**Defect fixed:** D02 only. The Overview and `/api/performance` were reporting
+money from `storage.db.performance()`, which aggregates the append-only
+`outcomes` event log. On 2026-12-03 that log held 159 rows for 48 tickets
+(1000002 x87, 1000003 x26), with contradictory results for the same entry and
+six closed stop-outs missing. The Overview showed **159 trades, 29.6%,
+-683.04, PF 0.63**; the account's 54 closed records are **54 trades, 68.5%,
+-140.55, PF 0.70**.
+
+**Test first.** `tests/test_overview_performance.py` was written before the
+change. It failed at import (`cannot import name 'performance' from 'paper'`),
+which is the expected red state. It now passes 17/17. It asserts:
+
+- the headline counts two closed records, not five outcome rows;
+- the net is the sum of the closed book;
+- `total_pips` is present (it was absent from `db.performance()`, so the tile
+  was always blank);
+- the pattern table groups the closed book, not the event log;
+- the raw database view is still available under its own name;
+- `server.py` wires the headline into `_overview_payload` and
+  `/api/performance`.
+
+**What changed.**
+
+| file | change |
+|---|---|
+| `paper/performance.py` (new) | `headline(closed)` adapts `simulator.report` to the keys `db.performance()` returned, plus `total_pips`, `source`, `max_drawdown`, `censored` and `by_reason`. `by_pattern(closed)` is the ledger equivalent of `db.performance_by_pattern()`. |
+| `server.py:522-...` | New `_headline_performance()`; `_overview_payload()` now calls it instead of `db.performance()`. |
+| `server.py:1133-...` | `/api/performance` returns `performance` and `by_pattern` from the closed book, and keeps the raw event-log view as `database_performance` and `database_by_pattern`. The change is additive; existing keys keep their names. |
+| `tests/test_overview_performance.py` (new) | The failing test described above. |
+
+**Live figures, read-only.** The new headline over the current account:
+`54 trades, 37W/17L, 68.5%, net -140.55, gross +326.83/-467.38, PF 0.70,
+expectancy -2.60, total pips -195.4, max drawdown 210.69`. This matches
+`paper.legacy.figures` and the balance movement (`10,587.21 - 10,727.75 =
+-140.54`, one cent of rounding).
+
+**Tests run.**
+
+```
+python tests/test_overview_performance.py    17 passed, 0 failed
+python tests/test_dashboard_figures.py       46 passed, 0 failed
+```
+
+**What was not done.**
+
+- No account, ledger or database edit. The historical duplicate rows and the
+  six missing outcomes are still there; this fix stops the headline reading
+  them, it does not rewrite them. D03 and D19 remain open.
+- `db.performance()` is unchanged. `database_performance` still returns the raw
+  event-log figures, by design, so the difference is visible.
+- No restart. No process was listening on 8000/8010 when this was written, and
+  the account has 0 open / 54 closed. The new endpoint is not loaded into a
+  running engine; start it flat when you want the dashboard to serve it.
+- No full suite.
+- No second defect started.
+
+**Rollback.** `git revert <this commit>`. The new module and test are additive;
+reverting `server.py` alone restores the old headline.
+
+**Commit.** `git log --grep='D02: Overview headline'`.

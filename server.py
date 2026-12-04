@@ -519,6 +519,21 @@ def _signals_payload(limit=40):
     }
 
 
+def _headline_performance():
+    """
+    The Overview's money figures, from the account's closed book.
+
+    `db.performance()` aggregates the append-only `outcomes` event log.
+    That log holds duplicate and fabricated rows - 159 rows for 48
+    tickets on 2026-12-03, with six closed trades missing - so it must
+    not drive the headline. The raw view stays available at
+    `/api/performance` as `database_performance`.
+    """
+    from paper import performance as paper_performance
+
+    return paper_performance.headline(get_broker().closed)
+
+
 def _overview_payload():
     broker = get_broker()
     scanner = get_scanner()
@@ -529,7 +544,7 @@ def _overview_payload():
     except Exception:
         pass
 
-    performance = db.performance()
+    performance = _headline_performance()
 
     return {
         "account": broker.summary(),
@@ -1118,10 +1133,19 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/performance":
                 db = get_db()
+                from paper import performance as paper_performance
+
+                closed = get_broker().closed
+
                 self._json({
-                    "performance": db.performance(),
-                    "by_pattern": db.performance_by_pattern(),
+                    # The headline is the closed book: one record per
+                    # trade. `database_*` is the raw outcomes event log,
+                    # kept beside it so the difference stays visible.
+                    "performance": paper_performance.headline(closed),
+                    "by_pattern": paper_performance.by_pattern(closed),
                     "paper": _paper_performance(),
+                    "database_performance": db.performance(),
+                    "database_by_pattern": db.performance_by_pattern(),
                 })
                 return
 
