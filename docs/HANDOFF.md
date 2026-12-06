@@ -5528,3 +5528,332 @@ test. It fails identically at `f4715f1` (baseline for this file: 123 passed,
 restores the old seeding; the new test section then fails again.
 
 **Commit.** `git log --grep='D17: opening balance'`.
+
+---
+
+## 0z. 2026-12-06 - MT5 DEMO STAGED DESIGN (design only; nothing built or enabled)
+
+> **Status: DESIGN ONLY. Nothing in this section has been built, configured or
+> sent.** `MT5_ENABLED` is still `False`, `ALLOW_LIVE_ACCOUNT` and
+> `ALLOW_CONTEST_ACCOUNT` are still `False`, `TRADING_ENABLED` is still `True`,
+> `ACCOUNT_MODE` is still `DEMO`, and no MT5 terminal was connected. The
+> paper account remains 0 open / 54 closed at 10,587.21. Starting point for
+> this design is commit `02b4021`, tree clean.
+
+**Goal.** The bot places its trades as real orders on the Exness **DEMO**
+account, so the broker holds the history and the trades are visible on the
+phone and PC. Never a live account, never a contest account.
+
+**The one fact that changes the plan.** `MT5_ENABLED=True` does not make the
+bot trade MT5. The scanner and autopilot call `paper.broker` directly
+(`core/signals.py:622`, `paper/autopilot.py`); only the dashboard's manual
+order endpoint reaches `execution.selector` (`server.py:2175-2262`). Config
+says so at `config.py:1078-1081`: selecting MT5 does not cause automatic
+trading. A new routing layer is therefore the core of this project, not a
+flag flip.
+
+### 1. Stage 0 blockers
+
+Two different bars: what must be true before the **one controlled manual
+0.01 order**, and what must be true before **the bot sends orders by itself**.
+The second bar is the real Stage 0.
+
+| id | blocker | why it must be fixed before an automatic order | size | estimate |
+|---|---|---|---|---|
+| S0-1 | **D03** `log_outcome` is a non-idempotent INSERT | One close can be written many times; the closed book that reconciliation and performance read would disagree with the broker. Observed 159 rows for 48 tickets. | M | 0.5-1 d |
+| S0-2 | **D05** one SQLite connection shared across threads | The engine, dashboard and a reconcile job would write concurrently; the known "cannot commit - no transaction is active" can lose the order intent row or a close. | M | 0.5-1 d |
+| S0-3 | **D06** explorer/standard disagreement halt not enforced | `paper/autopilot.py:339` checks only `_experiment_halt()`, not `explorer.TRADING_HALT`. The bot can open under an ambiguous profile. | S | 2-4 h |
+| S0-4 | **S0-new** MT5 idempotency and ambiguity | `OrderRequest.idempotency_key` exists but `MT5Backend` ignores it. `_send` re-sends on REQUOTE/PRICE_CHANGED with no check that the first attempt filled; `_confirm_fill` falls back to "any position with our magic", which can confirm a different concurrent order. On timeout (10012) or an exception the result is unknown and a caller retry would double. | M | 1-2 d |
+| S0-5 | **S0-new** broker book of record | No ticket/deal mapping, no `history_deals_get` reconciliation, no restart re-attach. `positions_get` is read for display only. Without this, "the broker holds the history" is not true in our own records. | M-L | 2-3 d |
+| S0-6 | **S0-new / D16** governor measures the paper account | `_paper_balance()` (`risk/governor.py:53-63`) reads `paper.broker`. The 3% daily limit, max positions and consecutive-loss halt would all be computed on the wrong book once orders are real. | M | 1-2 d |
+| S0-7 | **D14** manual orders recorded `origin="bot"` | Manual/phone trades must be labelled manual and kept out of bot statistics. The paper backend defaults to bot; the MT5 path writes no origin at all. | S | 2-4 h |
+| S0-8 | **D19 / D16** missing outcomes and cumulative mismatch | Six closed stops (-326.90) absent from `outcomes`; governor cumulative 186.35 vs account net -140.54. Reconciliation must start from a known disagreement, not hide it. | S | 0.5 d |
+| S0-9 | **D13 + D21** gate order/classes | Report-only, but a refusal that loses its class cannot be audited. Fix before relying on "which gate stopped this order". | S | 2-4 h |
+| S0-10 | **D07** parity 10/12 disagree | Research integrity. Not a plumbing blocker; must be fixed before the strategy's automatic orders are trusted. Can follow Stage 2. | L | 2-3 d |
+| S0-11 | **D15** close-all has no aggregate audit | Not a blocker for entries. A blocker for any bulk close. This design does **not** use CLOSE ALL. | S | 2-4 h |
+
+**Stage 0 total, excluding D07/D15:** roughly **6-10 engineer-days**, plus
+30% contingency = **8-13 days**. The manual 0.01 test needs only a subset
+(~1 day: TP requirement, send-site kill switch, symbol/contract reporting,
+one idempotent intent row), but it is still gated on written approval.
+
+Duplicate paired entries (the 3-second twins, S04) are already fenced by
+`setup_identity.check` (`core/decision.py:1061-1099`) plus
+`SAME_DIRECTION_MAX_OPEN = 1` (`config.py:1243`). The remaining duplicate
+risk is not the strategy: it is the retry/confirmation path above, and the
+fact that the gate reads **paper** positions while the orders would live at
+the broker. Stage 3 must run the identity and direction caps against
+broker positions carrying our magic.
+
+### 2. What exists
+
+**What `MT5_ENABLED=True` would turn on today**
+
+| turns on | does not turn on |
+|---|---|
+| `selector.backend("mt5")` becomes constructible; `select("mt5")` can succeed (`execution/selector.py:53-147`) | scanner/autopilot routing: they never call the selector |
+| the dashboard manual order endpoint can route to `MT5Backend` (`server.py:2199-2243`) | automatic entries; `core/signals.open_position` still calls `paper.broker` |
+| MT5 manual close / close-by-symbol endpoints | broker-sourced statistics, reconciliation, restart re-attach |
+
+**Manual path, decision to `order_send`**
+
+`POST /api/execution/order` (`server.py:2175`) → `TRADING_ENABLED` check
+(`server.py:2220`) → `OrderRequest` (comment/ magic / idempotency key) →
+`selector.place` → `MT5Backend.place` (`execution/mt5_backend.py:727`) →
+`assert_may_submit()` → `_place` → `mt5_account.demo_account()` →
+`_broker_symbol()` → `symbol_info` / `_validate` / `_check_volume` →
+`build_market_request` → `_send` → `order_send` → `_confirm_fill` →
+`OrderResult` → audit JSONL.
+
+**Close path:** endpoint → `selector.close` → `MT5Backend.close` → gate →
+`positions_get` → `build_close_request` (must know position type and volume)
+→ `order_send` → result. `close_all` is scoped by magic.
+
+**Checks that already exist, in order:** account `trade_mode == DEMO`
+(`mt5_account._verify_demo`, and independently
+`platform_gate.may_submit_live_order`); `trade_allowed` / `trade_expert`;
+optional expected-server string (currently `None`); `MT5_ENABLED`; backend
+identity; symbol exists; direction; **stop loss present**; lots > 0; absolute
+lot cap; live bid/ask; stop on the losing side; minimum stop distance in pips;
+broker `volume_min` / `volume_max` / `volume_step`; filling-mode selection;
+deviation; retcode table with retryability; fill confirmation; magic filter
+on reads and close-all; append-only audit (`storage/orders/orders_<date>.jsonl`).
+
+**Gaps in that chain:** no take-profit requirement (TP is optional); no
+broker `trade_stops_level` / `trade_freeze_level` check; no spread cap; no
+margin check (`order_calc_margin` / `margin_free`); no contract-size or
+leverage reporting at order time; `TRADING_ENABLED` is checked by the
+dashboard but **not** inside `MT5Backend`; no idempotency; no pre-send check
+against broker positions for the same setup; no deal-history write.
+
+**What has never been executed.** The retained order journal (17 daily
+files, ending 2026-11-28) contains no MT5 order attempt, only paper and test
+events. No automatic scanner→MT5 path has ever existed. `history_deals_get`
+is called only in fill confirmation. Broker close-all, retry against a real
+requote, restart re-attach and deal reconciliation are all unexecuted. The
+round-trip script `tests/demo_order_roundtrip.py` exists, but no run is
+recorded in this handoff; the module's own history mentions six real demo
+orders at some earlier point, which is not enough evidence to treat the
+pipe as proven now.
+
+### 3. Demo-only guard
+
+**Already structural.** `_verify_demo` (`execution/mt5_account.py:292-375`)
+reads `account_info().trade_mode` and refuses anything that is not
+`ACCOUNT_TRADE_MODE_DEMO`; `account_info() is None` is refused
+(`NO_ACCOUNT`), as is an unreadable/unknown mode. `DemoAccount` is frozen
+and has no public constructor, so `build_market_request` /
+`build_close_request` cannot be reached without proof. `platform_gate`
+repeats the check on `trade_mode_code == 0` and refuses `-1`/UNKNOWN.
+`ALLOW_LIVE_ACCOUNT` and `ALLOW_CONTEST_ACCOUNT` are **inert**: nothing reads
+them to permit an order, and they stay `False`.
+
+**What to add.**
+1. One `verify_demo_at_send()` call immediately before **every**
+   `order_send`, including each retry and every close, not only before the
+   payload is built. Any exception or `None` account → refuse, no payload.
+2. Keep both layers (gate + proof object) so a future edit to one cannot
+   open the path.
+3. The automatic router calls the same gate, never a shortcut.
+
+**Test that can fail with a simulated live account.** Extend the fake
+binding in `tests/test_execution.py` (it already models `trade_mode=REAL`
+and asserts `NOT_DEMO`) with a send-count assertion: with REAL, and with
+`account_info()` returning `None`, the backend returns `ok=False` with
+`NOT_DEMO` / `NO_ACCOUNT` **and `order_send` is called zero times**. Add the
+same case against the new automatic router; the failure mode to prove is a
+router that refuses in words but still sends.
+
+### 4. Magic number and tagging
+
+`MT5_MAGIC = 20260001` (`config.py:1003`) is set on every open and close.
+`positions()` flags `managed = magic == MT5_MAGIC`
+(`execution/mt5_backend.py:1359`), and close-all is scoped by it. Manual /
+phone orders carry magic 0 → `managed: False`.
+
+**Design.** Keep one fixed magic. The comment is human-readable on the
+phone, not the identity: MT5 truncates comments (31 chars used here,
+`build_market_request`). Propose `AC:<setup_tag>` where `setup_tag` is the
+first 8 hex of a hash of the full `setup_id` (or `signal_id`), plus a
+monotonic short order tag if needed: `AC:1f3a9c2b`. The **full** identity
+lives in a local `broker_orders` row: `signal_id`, `setup_id`,
+`idempotency_key`, `broker_symbol`, `order_ticket`, `position_id`,
+`deal_tickets`, `magic`, `comment`, `retcode`, timestamps.
+
+**Statistics.** Bot statistics include only positions/deals carrying the
+magic **and** a mapped `signal_id`/`setup_id`. Anything else is `manual`,
+listed separately and never counted as a bot trade. The dashboard and MiG
+must show both counts, not a merged one.
+
+### 5. Broker as book of record
+
+**Sources.** `account_info()` for balance/equity/margin/leverage;
+`positions_get()` for open; `history_deals_get(from, to)` (and
+`history_orders_get` where needed) for closed; `symbol_info()` for contract
+terms. The paper account becomes a research ledger only.
+
+**New tables (additive, idempotent).**
+- `broker_orders`: one row per intent, written **before** send, keyed by
+  `idempotency_key`; carries the full setup identity and the resolved
+  symbol/volume/contract terms.
+- `broker_positions`: `position_id` → `signal_id`, `setup_id`, ticket,
+  magic, comment, opened_at, sl, tp, lots, status.
+- `broker_deals`: `deal_ticket` unique, `position_id`, profit, commission,
+  swap, time, entry/exit; one logical close per `position_id` after
+  aggregating partials.
+- Extend `trades`/`outcomes` only additively (`broker`, `position_id`,
+  `deal_ticket`), never by rewriting history.
+
+**Ticket mapping.** On a confirmed fill, bind `position_id` (and order
+ticket) to the intent row. On a partial or renumbered position,
+`(magic, comment tag, symbol, direction, lots, ±60 s)` is the match window,
+and it must resolve to exactly one candidate. Zero or more than one →
+**halt**, do not guess.
+
+**Mismatch detection and named halt.** A reconcile pass (after every fill,
+on a timer, and at boot):
+- broker has a managed position with no local row → `BROKER_POSITION_UNMAPPED`;
+- local open row with no broker position → query deals; if closed, close it
+  once with broker P/L; if no deal, `BROKER_POSITION_MISSING`;
+- lots/direction/symbol/SL/TP differ → `BROKER_POSITION_MISMATCH`;
+- two local rows for one `position_id` → `BROKER_DUPLICATE_MAPPING`.
+Any of these sets a governor halt with the code and detail; **no new entries**
+until the operator resolves it. Reconciliation never closes, never "repairs"
+by minting a ticket, and never falls back to paper.
+
+**Restart re-attach.** On boot: restore account state from `account_info`,
+list broker positions, and match each to a `broker_positions` row by
+`position_id` first, then magic+comment tag. A match re-attaches the same
+ticket to the same signal; no new ticket, no new order. Unmatched/ambiguous →
+halt as above. The paper snapshot's ticket counter is irrelevant to broker
+identity.
+
+### 6. Order rules
+
+| rule | current | required |
+|---|---|---|
+| fixed lot | `FIXED_LOT_SIZE=0.07` for paper; manual MT5 takes the request | start at **0.01**, explicit per-order, no percentage sizing |
+| SL | mandatory (`_validate`) | keep mandatory |
+| TP | optional (`build_market_request` sends 0) | **mandatory for bot orders**; refuse `NO_TAKE_PROFIT`; send both SL and TP with the order |
+| broker stop levels | only `MT5_MIN_STOP_PIPS` | also `trade_stops_level` and `trade_freeze_level` from `symbol_info`; refuse inside either |
+| symbol name | resolver `_broker_symbol`, fallback canonical | log and display the resolved name; refuse `UNKNOWN_SYMBOL`; confirm `XAUUSDz` (or the account's suffix) |
+| min lot / step / max | `_check_volume` | keep; normalize to the step; report the values used |
+| contract size / leverage | read by `providers`, not by order validation | read `trade_contract_size`, account `leverage`, `margin_mode`; store and report them with every order |
+| margin | none; broker rejects `NO_MONEY` | pre-check `order_calc_margin` against `margin_free` with a buffer |
+| spread | none at send | read `symbol_info.spread`; refuse above a configured cap; report it |
+| slippage | deviation 30 points, market price 0.0 | keep; record the actual fill vs quote |
+| requote / retry | max 2, re-sends the payload | same cap, but **check for a fill first**; retry only explicit REQUOTE/PRICE_CHANGED/PRICE_OFF/LOCKED |
+| timeout / unknown | returns failure with a warning | never resend; mark UNKNOWN; reconcile; halt if unresolved |
+| duplicate for one setup | `setup_id` + direction cap on paper positions | same gate against broker positions with our magic; one intent row per `idempotency_key`; never two sends for one key |
+
+Symbol facts to report before the first order: exact name, `volume_min`,
+`volume_step`, `volume_max`, `trade_contract_size`, `trade_stops_level`,
+`trade_freeze_level`, `filling_mode`, account `leverage`, `margin_mode`,
+`currency`, and `spread` at that moment.
+
+### 7. Kill switch, daily loss, disconnect
+
+- **Kill switch:** `TRADING_ENABLED` must be read at the send site, not only
+  in the dashboard endpoint. Stopping entries must be immediate; existing
+  positions are left open, protected by broker-side SL/TP. **No CLOSE ALL.**
+- **Daily 3.0%:** the governor must read the **broker** balance and the
+  broker's realised day (deals with our magic, aggregated once) once routed.
+  The day boundary is the broker server's day, not local UTC. Until S0-6 is
+  done, the ceiling measures paper money and Stage 0 is not met.
+- **Max open positions:** count bot-managed broker positions (magic) for the
+  bot cap; report total including manual separately. Never count a manual
+  trade as a bot slot, never let it hide bot exposure.
+- **MT5 disconnect / PC sleep / engine death:** SL and TP are broker-side
+  and remain live; this is the main reason both must be sent with the order.
+  If `positions_get`/`account_info` fails N times, set
+  `BROKER_UNREACHABLE`; refuse new entries; do **not** try to close while
+  blind. On restart, reconcile before any new order. If the engine dies with
+  positions open, the broker still holds the stops; the next boot must
+  re-attach, not re-open.
+
+### 8. First-order test plan (one 0.01 lot, opened and closed on purpose)
+
+Preconditions: account reports DEMO through both gates; the paper book is
+untouched; no bot positions; `ALLOW_LIVE_ACCOUNT=False`; symbol and contract
+terms captured; spread under cap; free margin sufficient; **written approval
+for this stage**.
+
+1. Send one `XAUUSDz BUY 0.01`, SL and TP both set at least the broker's
+   minimum distance away, magic `20260001`, comment `AC:TEST0001`.
+2. Assert: retcode `DONE`; `_confirm_fill` finds exactly this position;
+   broker shows one position with the magic, comment, SL and TP; `trade` row
+   bound to `position_id`; reconcile reports `agree` (zero mismatches).
+3. Close by the exact `position_id`/ticket with the same gate; assert the
+   position is gone, a deal exists for the exit, P/L = profit + swap +
+   commission matches the balance delta, and exactly one closed record was
+   written (no duplicate).
+4. Abort/halt criteria: any retcode other than DONE; a second position; a
+   missing SL or TP; a reconcile mismatch; any resend after an ambiguous
+   result. On abort: do not retry, do not close-all, write the halt code and
+   stop.
+5. Drills on the fake binding first: REQUOTE → one order; TIMEOUT → no
+   resend and a halt; disconnect after send → adopt on reconcile; restart
+   with an open position → same ticket re-attached, no new order.
+
+### 9. Monitoring
+
+**Dashboard (today):** reads the paper broker — `broker.summary()`,
+`broker.open_positions()`, paper closed records
+(`server.py:549-558`). **MiG (today):** `_mig_snapshot` reads paper balance,
+paper open positions and paper "today" (`server.py:561-720`); it already
+reports `mt5_enabled` and `allow_live_account`.
+
+**Required when routed:** a broker block with source (`mt5`/`paper`), login
+(masked), server, `is_demo`, balance, equity, margin/free margin, leverage,
+margin mode; open positions from `positions_get` with `managed`; closed
+history from deals for today/all; a reconciliation state (`agree` or the
+halt code); bot vs manual counts and P/L separately. MiG must answer from
+the same snapshot without opening files or writing.
+
+**Manual vs bot:** bot = our magic + a mapped `signal_id`/`setup_id`; manual
+= everything else. Manual trades appear, are labelled, and are excluded from
+bot statistics. No merged "total profit" that mixes the two without saying so.
+
+### 10. Risks, unknowns, and what to verify in Exness
+
+**Risks.**
+- The strategy has no demonstrated edge (S01-S06: -21.14R study, PF 0.70).
+  A demo will lose virtual money; a good-looking demo week would still not
+  be evidence.
+- Two books (paper research vs broker) can diverge; the router must have
+  exactly one active source of truth, and paper autopilot must be off when
+  MT5 routing is on.
+- Partial fills, position renumbering and netting accounts can merge orders;
+  the mapping must handle them or halt.
+- Comment truncation and broker-specific retcodes; the magic is the reliable
+  filter, the comment is only a label.
+- Day-boundary timezone: the 3% limit must use the broker's day.
+- A reconcile halt will stop the bot; the operator needs a clear, deliberate
+  resume path (never automatic).
+- Windows-only binding, terminal must stay running, multiple terminal
+  installs (`MT5_PATH` is fixed to the Exness terminal, `config.py:818`).
+
+**Must verify in the Exness account before Stage 1:** account number and
+server; `trade_mode` really DEMO; exact symbol name/suffix (`XAUUSDz`?);
+`volume_min` / `volume_step` / `volume_max`; `trade_contract_size`; leverage;
+margin mode (hedging vs netting); `trade_stops_level` / `trade_freeze_level`;
+supported filling modes; commission and swap; server time offset; whether
+the demo expires; Algo Trading enabled in the terminal.
+
+### 11. Stages and approval gates
+
+| stage | content | exit criteria | approval |
+|---|---|---|---|
+| 0 | Fix S0-1 … S0-9; build intent/mapping/reconcile; broker-sourced governor | targeted tests green; reconcile agrees on an empty book | **this document** |
+| 1 | Read-only shadow: read broker account/positions/deals, map nothing, place nothing | dashboard/MiG show broker truth; zero orders sent | written |
+| 2 | One manual 0.01 round trip (section 8) | all checks in section 8 pass; halt drills pass | written |
+| 3 | Automatic routing for one setup/instrument, 0.01, paper autopilot off | one bot order maps and reconciles; duplicate drills pass | written |
+| 4 | Full automatic demo operation within 3% / max positions | a week of reconciled demo history with no mismatch | written |
+
+**Nothing beyond this document is authorised.** No code, no config change,
+no MT5 connection, no order, no restart was performed for this design.
+
+**Estimates.** Stage 0: 8-13 days. Stage 1: 1-2 days. Stage 2: 0.5 day plus
+the manual test window. Stage 3: 3-5 days. Stage 4: observation only.
+
+**Commit.** `git log --grep='MT5 demo staged design'`.
