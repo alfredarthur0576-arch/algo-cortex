@@ -6034,3 +6034,51 @@ broker-to-intent mapping in S0-5, which cannot infer origin from magic
 because the dashboard sets `MT5_MAGIC` on manual orders too.
 
 **Commit.** `git log --grep='S0-4'`.
+
+---
+
+## 0zd. Stage 0a item 4 - magic 20260001 and the `AC:<8 hex>` identity tag
+
+> **Stage 0a, item 4 of 4.** `MT5_ENABLED` stayed `False`. No MT5
+> connection, no order, no config value changed, no restart.
+
+**Defect.** The MT5 payload carried `config.MT5_MAGIC` unchecked, so a
+config edit could change the magic and quietly break `close_all`, which
+scopes itself by that number. The comment was the caller's text only, so
+an order could not be tied back to the setup/attempt that produced it
+from the broker's own history.
+
+**Change.** In `execution/mt5_backend.py`:
+
+  * `MT5_MAGIC_EXPECTED = 20260001`. `_check_magic()` refuses to build a
+    request when `config.MT5_MAGIC` differs, with code
+    `MAGIC_MISMATCH`. Both `build_market_request` and
+    `build_close_request` call it.
+  * `_identity_tag(request)` returns `AC:<8 hex>`, the first eight hex
+    digits of a SHA-256 over the order identity. The idempotency key is
+    used when present; otherwise `CANONICAL|DIRECTION|LOTS`. The same
+    attempt therefore always has the same tag.
+  * `_order_comment(request)` puts the tag first and the human comment
+    after it, within MT5's 31-character limit, so truncation can only cut
+    the human part. A caller-supplied comment no longer replaces the
+    tag; it follows it.
+
+The wire payload now carries `magic == 20260001` and a comment matching
+`^AC:[0-9a-f]{8}( .*)?$`.
+
+**Files.** `execution/mt5_backend.py`, `tests/test_stage0a_mt5.py`.
+
+**Tests that can fail.** In `tests/test_stage0a_mt5.py` section 9: the
+shipped magic equals `20260001` and the constant; the wire magic is the
+same; the comment matches the tag regex and stays within 31 characters;
+the same identity key gives the same tag and a different key gives a
+different one; an order with no key still gets a deterministic tag; a
+200-character human comment is truncated while the tag survives; and a
+drifted `config.MT5_MAGIC` is refused with zero sends. On the old code the
+comment carried no `AC:` tag and a drifted magic would have been sent.
+
+**Result.** `python tests/test_stage0a_mt5.py` -> **95 passed, 0 failed**.
+`python tests/test_execution.py` -> 203 passed, 1 failed, the same
+pre-existing MT5-shape failure recorded in 0zc (S0-5 scope).
+
+**Commit.** `git log --grep='magic+tag'`.

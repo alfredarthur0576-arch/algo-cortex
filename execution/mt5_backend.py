@@ -35,6 +35,7 @@ symbols but not uniformly across all of them.
 """
 
 import datetime
+import hashlib
 import time
 
 import config
@@ -61,6 +62,79 @@ from providers.platform_gate import assert_may_submit
 # account unable to absorb the spread or a small adverse move, and the
 # broker's own NO_MONEY rejection then arrives at the worst moment.
 MARGIN_BUFFER_PERCENT = 5.0
+
+# The magic that identifies a position this project opened.
+#
+# A constant rather than a value read from config without a check: if
+# the config drifts, "which positions are ours" becomes a guess, and the
+# close-all scoping (which is by magic) silently stops matching. The
+# backend refuses to build a request when config disagrees, so a drift is
+# a loud refusal rather than a quiet untracked position.
+MT5_MAGIC_EXPECTED = 20260001
+
+# MT5 truncates a comment at 31 characters. The identity tag goes first
+# so truncation can only ever cut the human-readable part.
+COMMENT_TAG_PREFIX = "AC:"
+COMMENT_LIMIT = 31
+
+
+def _check_magic():
+    """Return the configured magic, or refuse if it has drifted."""
+    magic = int(config.MT5_MAGIC)
+
+    if magic != MT5_MAGIC_EXPECTED:
+        raise ExecutionError(
+            f"MT5_MAGIC is {magic}, but this build only sends orders "
+            f"tagged {MT5_MAGIC_EXPECTED}. Refusing rather than "
+            "opening positions that cannot be attributed to this bot.",
+            code="MAGIC_MISMATCH",
+        )
+
+    return magic
+
+
+def _identity_tag(request):
+    """
+    An `AC:<8 hex>` tag derived from the order's own identity.
+
+    The idempotency key is used when the caller supplied one, because it
+    is the stable id of one attempt. Otherwise the order's instrument,
+    direction and size are hashed, so every order still carries a
+    deterministic tag and the same order resubmitted without a key gets
+    the same tag. That determinism is what makes a duplicate
+    recognisable from the comment alone.
+    """
+    identity = getattr(request, "idempotency_key", None)
+
+    if not identity:
+        identity = "|".join([
+            str(request.canonical).strip().upper(),
+            str(request.direction).strip().upper(),
+            f"{float(request.lots):.2f}",
+        ])
+
+    digest = hashlib.sha256(str(identity).encode("utf-8")).hexdigest()
+
+    return COMMENT_TAG_PREFIX + digest[:8]
+
+
+def _order_comment(request):
+    """
+    The comment placed on the wire: identity tag first, then the
+    caller's text, within MT5's 31-character limit.
+    """
+    tag = _identity_tag(request)
+    base = str(request.comment or "").strip()
+
+    if not base or base == tag:
+        return tag
+
+    room = COMMENT_LIMIT - len(tag) - 1
+
+    if room <= 0:
+        return tag[:COMMENT_LIMIT]
+
+    return f"{tag} {base[:room]}".strip()
 
 
 # ============================================================
@@ -720,6 +794,9 @@ def build_market_request(mt5, account: mt5_account.DemoAccount,
     # matters at send time.
     _check_volume(info, float(request.lots))
 
+    # The magic is fixed and a drift is refused before anything is sent.
+    magic = _check_magic()
+
     # Spread, stop/freeze levels and margin, all read from the broker
     # at this moment. This can refuse; it happens before anything is
     # sent.
@@ -738,8 +815,10 @@ def build_market_request(mt5, account: mt5_account.DemoAccount,
         "sl": float(request.stop_loss),
         "tp": float(request.take_profit),
         "deviation": int(config.MT5_DEVIATION_POINTS),
-        "magic": int(config.MT5_MAGIC),
-        "comment": (request.comment or config.MT5_COMMENT)[:31],
+        "magic": magic,
+        # AC:<8 hex> first, so the order is identifiable from the
+        # broker's own history even when a human comment is supplied.
+        "comment": _order_comment(request),
         "type_time": int(getattr(mt5, "ORDER_TIME_GTC", 0)),
         "type_filling": _filling_mode(mt5, info),
 
@@ -816,7 +895,7 @@ def build_close_request(mt5, account: mt5_account.DemoAccount,
         "volume": float(volume),
         "price": 0.0,
         "deviation": int(config.MT5_DEVIATION_POINTS),
-        "magic": int(config.MT5_MAGIC),
+        "magic": _check_magic(),
         "type_time": int(getattr(mt5, "ORDER_TIME_GTC", 0)),
         "type_filling": filling,
         "type": opposite,

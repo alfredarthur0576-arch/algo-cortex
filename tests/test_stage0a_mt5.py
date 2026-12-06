@@ -770,6 +770,100 @@ check("a comment is on the payload", bool(payload.get("comment")),
 
 
 # ============================================================
+# 9. THE MAGIC AND THE IDENTITY TAG
+# ============================================================
+
+section("9. THE MAGIC IS FIXED AND THE COMMENT IS TAGGED")
+
+import re as _re
+
+from execution.mt5_backend import (
+    COMMENT_TAG_PREFIX,
+    MT5_MAGIC_EXPECTED,
+    _identity_tag,
+    _order_comment,
+)
+
+check("the shipped magic is the fixed constant",
+      int(config.MT5_MAGIC) == 20260001 == MT5_MAGIC_EXPECTED,
+      f"{config.MT5_MAGIC} / {MT5_MAGIC_EXPECTED}")
+
+check("the wire magic is the fixed constant",
+      payload.get("magic") == 20260001, str(payload.get("magic")))
+
+check("the comment starts with AC: and eight hex digits",
+      bool(_re.fullmatch(r"AC:[0-9a-f]{8}( .*)?", payload.get("comment", ""))),
+      str(payload.get("comment")))
+
+check("the comment is within MT5's 31-character limit",
+      len(payload.get("comment", "")) <= 31,
+      f"{len(payload.get('comment', ''))} chars")
+
+# Deterministic identity: same key, same tag; different key, different tag.
+one = OrderRequest("XAUUSD", "BUY", 0.01, 4195.0, 4220.0,
+                   idempotency_key="SETUP-A")
+one_again = OrderRequest("XAUUSD", "BUY", 0.01, 4195.0, 4220.0,
+                         idempotency_key="SETUP-A")
+two = OrderRequest("XAUUSD", "BUY", 0.01, 4195.0, 4220.0,
+                   idempotency_key="SETUP-B")
+
+check("the tag is derived from the identity deterministically",
+      _identity_tag(one) == _identity_tag(one_again),
+      str(_identity_tag(one)))
+check("  ...and a different identity gets a different tag",
+      _identity_tag(one) != _identity_tag(two),
+      f"{_identity_tag(one)} vs {_identity_tag(two)}")
+check("  ...and the tag is AC: plus eight hex digits",
+      bool(_re.fullmatch(r"AC:[0-9a-f]{8}", _identity_tag(one))),
+      str(_identity_tag(one)))
+
+# An order with no idempotency key still gets a deterministic tag.
+bare = OrderRequest("XAUUSD", "BUY", 0.01, 4195.0, 4220.0)
+bare_again = OrderRequest("XAUUSD", "BUY", 0.01, 4195.0, 4220.0)
+
+check("an order without a key still gets a tag",
+      bool(_re.fullmatch(r"AC:[0-9a-f]{8}", _identity_tag(bare))),
+      str(_identity_tag(bare)))
+check("  ...and it is deterministic",
+      _identity_tag(bare) == _identity_tag(bare_again),
+      str(_identity_tag(bare)))
+
+# The tag survives truncation of a long human comment.
+long_order = OrderRequest(
+    "XAUUSD", "BUY", 0.01, 4195.0, 4220.0,
+    comment="x" * 200, idempotency_key="SETUP-LONG")
+
+long_comment = _order_comment(long_order)
+
+check("a long comment is truncated to 31 characters",
+      len(long_comment) <= 31, f"{len(long_comment)} chars")
+check("  ...and the identity tag is preserved",
+      long_comment.startswith(_identity_tag(long_order)),
+      long_comment)
+
+# A drifted magic is refused before anything is sent.
+fake = install()
+_saved_magic = config.MT5_MAGIC
+
+try:
+    config.MT5_MAGIC = 1
+
+    result = MT5Backend().place(BUY)
+
+finally:
+    config.MT5_MAGIC = _saved_magic
+
+check("a drifted magic is refused", result.ok is False,
+      str(result.reason)[:90])
+check("  ...and says the magic must not change",
+      "magic" in (result.reason or "").lower(),
+      str(result.reason)[:100])
+check("  ...and nothing is sent", sent(fake) == 0,
+      f"{sent(fake)} request(s)")
+
+
+
+# ============================================================
 # CLEANUP
 # ============================================================
 
