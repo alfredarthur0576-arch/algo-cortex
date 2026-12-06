@@ -5857,3 +5857,39 @@ no MT5 connection, no order, no restart was performed for this design.
 the manual test window. Stage 3: 3-5 days. Stage 4: observation only.
 
 **Commit.** `git log --grep='MT5 demo staged design'`.
+---
+
+## 0za. Stage 0a item 1 - S0-3: the explorer halt is enforced at `may_open`
+
+> **Stage 0a, item 1 of 4.** `MT5_ENABLED` stayed `False`; no MT5
+> connection, no order, no config change, no restart. Working tree was
+> clean at `0b30c67` before this item.
+
+**Defect.** `paper/autopilot.py` `may_open()` checked `self.enabled`,
+`config.TRADING_ENABLED` and `_experiment_halt()`, but not
+`explorer.TRADING_HALT`. The two profiles are independent: the
+experiment guard protects the strategy values, the explorer guard protects
+profile attribution. A process whose explorer disk record and
+`ALGOCORTEX_EXPLORER` flag disagreed (or where both profiles claimed to be
+active) could therefore still open a paper position whose profile could not
+be established.
+
+**Change.** Added `_explorer_halt()` beside `_experiment_halt()`: it imports
+`explorer` lazily and defensively, returns `explorer.halt_reason()`, and
+returns `None` if the import fails so a broken guard cannot take the engine
+down. `may_open()` now checks the explorer halt immediately after the
+experiment halt and refuses with the halt text.
+
+**Files.** `paper/autopilot.py`, `tests/test_autopilot.py`.
+
+**Test that can fail.** `tests/test_autopilot.py` now sets
+`explorer.TRADING_HALT` to a simulated disagreement, asserts
+`may_open()` returns `False` with `TRADING HALTED` in the reason, restores
+the global, then asserts `may_open()` is permitted again. On the old code
+the first assertion fails because the explorer halt was never read.
+
+**Result.** `python tests/test_autopilot.py` -> 92 passed, 0 failed.
+`python tests/test_experiment_restart.py` -> 45 passed, 0 failed (no
+regression in the experiment halt).
+
+**Commit.** `git log --grep='S0-3'`.

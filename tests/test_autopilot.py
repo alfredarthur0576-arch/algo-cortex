@@ -132,6 +132,37 @@ try:
 finally:
     config.TRADING_ENABLED = _saved_armed
 
+# The explorer has its OWN restart-safety halt, separate from the
+# experiment one. may_open() used to check only _experiment_halt(), so
+# a process whose explorer record and environment flag disagreed could
+# still open a position. This test fails on that old behaviour.
+import explorer as _explorer
+
+_saved_explorer_halt = _explorer.TRADING_HALT
+
+try:
+    _explorer.TRADING_HALT = (
+        "EXPLORER STATE DISAGREEMENT - TRADING HALTED. simulated"
+    )
+
+    allowed, reason = bot.may_open()
+
+    check("an explorer halt refuses the open", allowed is False)
+    check("and the reason is the explorer halt text",
+          "TRADING HALTED" in (reason or ""), str(reason))
+
+finally:
+    _explorer.TRADING_HALT = _saved_explorer_halt
+
+# With the explorer halt cleared, the bot is permitted again (the
+# experiment halt is still None in this environment), proving the
+# refusal above came from the explorer halt and not from something
+# else that happens to be off.
+allowed, reason = bot.may_open()
+
+check("clearing the explorer halt restores the open",
+      allowed is True, str(reason))
+
 ok, reason = bot.disable()
 
 check("disable reports success", ok is True)

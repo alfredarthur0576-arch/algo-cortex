@@ -190,6 +190,33 @@ def _experiment_halt():
     return experiment.halt_reason()
 
 
+def _explorer_halt():
+    """
+    The explorer restart-safety halt, or None.
+
+    `explorer.TRADING_HALT` is raised at import by
+    `explorer.startup_reconcile()` when the disk record and the
+    environment flag disagree, or when both profiles claim to be
+    active. It is a DIFFERENT halt from the experiment one: the
+    experiment guards the strategy values, the explorer guards the
+    profile attribution. A process in that state does not know which
+    strategy it is running, so it must not open.
+
+    Read at the last gate before an open, like `_experiment_halt()`, so
+    a disagreement raised mid-session also stops trading immediately.
+
+    Imported lazily and defensively for the same reason as
+    `_experiment_halt()`: importing `explorer` runs its own
+    `startup_reconcile()`, and a broken guard must not itself take the
+    engine down.
+    """
+    try:
+        import explorer
+    except Exception:
+        return None
+    return explorer.halt_reason()
+
+
 def _experiment_profile():
     """
     The live experiment profile, or None when the shipped strategy runs.
@@ -339,6 +366,16 @@ class Autopilot:
         halt = _experiment_halt()
         if halt:
             return False, halt
+
+        # The explorer's own restart-safety halt. The experiment and
+        # the explorer are separate profiles with separate records;
+        # checking only the experiment one left a process free to open
+        # while the explorer record and its environment flag disagreed.
+        # That is the same class of failure - an open that cannot be
+        # attributed to a profile - so the same refusal applies.
+        explorer_halt = _explorer_halt()
+        if explorer_halt:
+            return False, explorer_halt
 
         return True, None
 
