@@ -433,6 +433,25 @@ def demo_account():
     return _verify_demo(mt5)
 
 
+def verify_demo_at_send():
+    """
+    Re-prove the account is DEMO immediately before `order_send`.
+
+    This is deliberately a separate name from `demo_account()` because
+    the call site matters: every `order_send`, including each retry and
+    every close, must be preceded by this call rather than relying on a
+    proof obtained when the request was built. An account can be logged
+    out and a live one logged in between those two moments.
+
+    Returns the freshly verified `DemoAccount`, or raises
+    `LiveTradingBlocked` (including when `account_info()` is None). A
+    caller that ignores the exception and sends anyway would be the
+    failure this function exists to make visible; the backend does not
+    ignore it.
+    """
+    return demo_account()
+
+
 def account_state():
     """
     Connection and account status for the UI. Never raises.

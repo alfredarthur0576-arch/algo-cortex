@@ -204,6 +204,7 @@ def make_fake(trade_mode="DEMO", trade_allowed=1, trade_expert=1,
             equity=10000.0,
             margin_free=9000.0,
             margin=0.0,
+            margin_mode=2,
             leverage=1000,
             name="Demo Trader",
             trade_mode=(
@@ -244,6 +245,12 @@ def make_fake(trade_mode="DEMO", trade_allowed=1, trade_expert=1,
             volume_max=50.0,
             volume_step=0.01,
             visible=True,
+            # The pre-send report reads these. 50 points at point 0.01
+            # and pip 0.10 is 5.0 pips, under the 6.0 metals ceiling.
+            spread=50,
+            trade_contract_size=100.0,
+            trade_stops_level=0,
+            trade_freeze_level=0,
             # A bitmask, and it is NOT the same as the request
             # values. Bit 0 set means FOK permitted, bit 1 set means
             # IOC permitted. The values sent in a request are
@@ -312,6 +319,14 @@ def make_fake(trade_mode="DEMO", trade_allowed=1, trade_expert=1,
 
         return state.get("positions") or []
 
+    def order_calc_margin(action, symbol, volume, price):
+        # Contract 100, leverage 1000: the same arithmetic the account
+        # panel reports, small enough to pass the 9000 free margin.
+        return float(volume) * 100.0 * float(price) / 1000.0
+
+    def history_deals_get(*args, **kwargs):
+        return []
+
     def copy_rates(*args, **kwargs):
         return []
 
@@ -323,6 +338,8 @@ def make_fake(trade_mode="DEMO", trade_allowed=1, trade_expert=1,
     mt5.symbol_info = symbol_info
     mt5.symbol_select = symbol_select
     mt5.order_send = order_send
+    mt5.order_calc_margin = order_calc_margin
+    mt5.history_deals_get = history_deals_get
     mt5.positions_get = positions_get
     mt5.copy_rates_from_pos = copy_rates
     mt5.copy_rates_from = copy_rates
@@ -390,6 +407,11 @@ def install_fake(**kwargs):
     sys.modules["MetaTrader5"] = fake
 
     from execution import mt5_account, mt5_backend, selector
+    from execution import intents
+
+    # A fresh fake is a fresh simulated environment. Any halt raised by
+    # an ambiguity drill in a previous section belongs to that section.
+    intents.clear_halt()
 
     # Both modules import the binding lazily by name, so replacing
     # sys.modules is enough. No patching of their internals.
@@ -481,7 +503,9 @@ check("available() is False on a live account",
       backend.available() is False)
 
 check("place() refuses on a live account",
-      backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0)).ok is False)
+      backend.place(
+          OrderRequest("XAUUSD", "BUY", 0.1, 4195.0, 4220.0)
+      ).ok is False)
 
 # ---- Nothing reaches the terminal on a live account ----
 # The meaningful property is not that a builder exists but that on a
@@ -489,7 +513,7 @@ check("place() refuses on a live account",
 # lets one through, this fails.
 fake = install_fake(trade_mode="REAL", server="Exness-Real")
 
-MT5Backend().place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0))
+MT5Backend().place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0, 4220.0))
 
 check("a live account never reaches order_send",
       len(fake.__state__["sends"]) == 0,
@@ -551,7 +575,7 @@ check("DemoAccount is frozen so a proof cannot be edited",
 # ever regresses and lets a request through, this fails.
 fake = install_fake(trade_mode="REAL", server="Exness-Real")
 
-MT5Backend().place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0))
+MT5Backend().place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0, 4220.0))
 
 check("a live account never reaches order_send",
       len(fake.__state__["sends"]) == 0,
@@ -668,20 +692,23 @@ for backend_name, target in (("paper", None), ("mt5", backend)):
     check(f"{backend_name} refuses a zero stop", result.ok is False)
 
 # ---- Wrong side of the market ----
-result = backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4250.0))
+result = backend.place(
+    OrderRequest("XAUUSD", "BUY", 0.1, 4250.0, 4220.0))
 
 check("mt5 refuses a BUY stop above the market", result.ok is False)
 check("  ...citing STOP_WRONG_SIDE", result.reason and "STOP_WRONG_SIDE"
       not in result.reason, "reason text is for humans")
 
-result = backend.place(OrderRequest("XAUUSD", "SELL", 0.1, 4150.0))
+result = backend.place(
+    OrderRequest("XAUUSD", "SELL", 0.1, 4150.0, 4180.0))
 
 check("mt5 refuses a SELL stop below the market", result.ok is False)
 
 # ---- Too close ----
 fake = install_fake()
 
-result = backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4199.95))
+result = backend.place(
+    OrderRequest("XAUUSD", "BUY", 0.1, 4199.95, 4220.0))
 
 check("mt5 refuses a stop inside the noise band", result.ok is False,
       str(result.reason)[:70])
@@ -690,6 +717,45 @@ check("  ...and explains why that matters",
       "inside the spread" in (result.reason or "").lower()
       or "not a stop" in (result.reason or "").lower(),
       str(result.reason)[:90])
+
+# ---- Take profit is mandatory on the MT5 path ----
+fake = install_fake()
+
+backend = MT5Backend()
+
+result = backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0))
+
+check("mt5 refuses an order with no take profit", result.ok is False,
+      str(result.reason)[:80])
+check("  ...and says a take profit is required",
+      "take profit" in (result.reason or "").lower(),
+      str(result.reason)[:90])
+check("  ...and nothing is sent", len(fake.__state__["sends"]) == 0,
+      f"{len(fake.__state__['sends'])} request(s)")
+
+result = backend.place(
+    OrderRequest("XAUUSD", "BUY", 0.1, 4195.0, 4150.0))
+
+check("mt5 refuses a BUY target below the market", result.ok is False,
+      str(result.reason)[:80])
+check("  ...and nothing is sent", len(fake.__state__["sends"]) == 0,
+      f"{len(fake.__state__['sends'])} request(s)")
+
+# ---- The code name is available for programmatic callers ----
+from execution.contract import ExecutionError as _ExecutionError
+from execution.mt5_backend import _validate as _validate_request
+
+try:
+    _validate_request(
+        OrderRequest("XAUUSD", "BUY", 0.1, 4195.0),
+        fake.symbol_info("XAUUSD"),
+        config.INSTRUMENTS["XAUUSD"],
+    )
+    check("a missing take profit names NO_TAKE_PROFIT", False)
+
+except _ExecutionError as error:
+    check("a missing take profit names NO_TAKE_PROFIT",
+          error.code == "NO_TAKE_PROFIT", str(error.code))
 
 
 # ============================================================
@@ -702,7 +768,8 @@ fake = install_fake()
 
 backend = MT5Backend()
 
-result = backend.place(OrderRequest("XAUUSD", "BUY", 999.0, 4195.0))
+result = backend.place(
+    OrderRequest("XAUUSD", "BUY", 999.0, 4195.0, 4220.0))
 
 check("mt5 refuses lots above the cap", result.ok is False)
 check("  ...and states the cap",
@@ -720,12 +787,14 @@ config.MT5_MAX_LOTS = 500.0
 
 backend = MT5Backend()
 
-result = backend.place(OrderRequest("XAUUSD", "BUY", 80.0, 4195.0))
+result = backend.place(
+    OrderRequest("XAUUSD", "BUY", 80.0, 4195.0, 4220.0))
 
 check("mt5 refuses lots above the symbol maximum", result.ok is False,
       str(result.reason)[:70])
 
-result = backend.place(OrderRequest("XAUUSD", "BUY", 0.005, 4195.0))
+result = backend.place(
+    OrderRequest("XAUUSD", "BUY", 0.005, 4195.0, 4220.0))
 
 check("mt5 refuses lots below the symbol minimum", result.ok is False)
 
@@ -743,7 +812,7 @@ check("mt5 refuses a direction that is not BUY or SELL",
 
 check("mt5 refuses zero or negative lots",
       backend.place(
-          OrderRequest("XAUUSD", "BUY", 0, 4195.0)
+          OrderRequest("XAUUSD", "BUY", 0, 4195.0, 4220.0)
       ).ok is False)
 
 
@@ -799,7 +868,7 @@ check("only one order was sent", len(fake.__state__["sends"]) == 1)
 fake = install_fake(filling_fok=False)
 
 backend = MT5Backend()
-backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0))
+backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0, 4220.0))
 
 sent = fake.__state__["sends"][-1]
 
@@ -819,7 +888,7 @@ check("and FOK really is 0 in the binding",
 fake = install_fake()
 
 backend = MT5Backend()
-result = backend.place(OrderRequest("XAUUSD", "SELL", 0.1, 4210.0))
+result = backend.place(OrderRequest("XAUUSD", "SELL", 0.1, 4210.0, 4180.0))
 
 check("a sell is sent as an order type sell",
       fake.__state__["sends"][-1]["type"] == fake.ORDER_TYPE_SELL,
@@ -855,7 +924,7 @@ def rejecting(retcode, comment="broker said no"):
 fake = install_fake(send_result=rejecting(fake_retcode := 10016))
 
 backend = MT5Backend()
-result = backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0))
+result = backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0, 4220.0))
 
 check("INVALID_STOPS is reported as a failure", result.ok is False)
 check("  ...with the broker's comment preserved",
@@ -877,7 +946,7 @@ for retcode, label in (
     fake = install_fake(send_result=rejecting(retcode, "moving"))
     backend = MT5Backend()
 
-    result = backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0))
+    result = backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0, 4220.0))
 
     attempts = len(fake.__state__["sends"])
 
@@ -923,7 +992,7 @@ def requote_then_fill(call):
 fake = install_fake(send_result=requote_then_fill)
 
 backend = MT5Backend()
-result = backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0))
+result = backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0, 4220.0))
 
 check("a retried order that fills reports success", result.ok is True,
       str(result.reason)[:80])
@@ -934,7 +1003,7 @@ check("  ...and only sent twice", len(fake.__state__["sends"]) == 2,
 fake = install_fake(send_result=rejecting(10006, "rejected by risk"))
 
 backend = MT5Backend()
-backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0))
+backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0, 4220.0))
 
 check("a REJECT is not retried", len(fake.__state__["sends"]) == 1,
       f"{len(fake.__state__['sends'])} attempts")
@@ -943,7 +1012,7 @@ check("a REJECT is not retried", len(fake.__state__["sends"]) == 1,
 fake = install_fake(send_result=rejecting(99999, "unknown to us"))
 
 backend = MT5Backend()
-result = backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0))
+result = backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0, 4220.0))
 
 check("an unhandled retcode is still explained",
       "unhandled" in (result.reason or "").lower(), str(result.reason)[:80])
@@ -1068,7 +1137,7 @@ original_timeout = config.MT5_FILL_CONFIRM_TIMEOUT
 config.MT5_FILL_CONFIRM_TIMEOUT = 0.4
 
 backend = MT5Backend()
-result = backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0))
+result = backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0, 4220.0))
 
 check("an acknowledged order that never appears is not reported as filled",
       result.ok is False, str(result.reason)[:90])
@@ -1089,7 +1158,7 @@ config.MT5_FILL_CONFIRM_TIMEOUT = original_timeout
 fake = install_fake(order_visible=True)
 
 backend = MT5Backend()
-result = backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0))
+result = backend.place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0, 4220.0))
 
 check("a visible order is confirmed as filled", result.ok is True)
 
@@ -1360,7 +1429,7 @@ from execution import audit
 
 audit.clear_tail()
 
-MT5Backend().place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0))
+MT5Backend().place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0, 4220.0))
 
 entries = audit.tail()
 
@@ -1388,7 +1457,7 @@ audit.clear_tail()
 
 fake = install_fake(trade_mode="REAL")
 
-MT5Backend().place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0))
+MT5Backend().place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0, 4220.0))
 
 events = [e["event"] for e in audit.tail()]
 
@@ -1403,7 +1472,7 @@ audit.clear_tail()
 
 fake = install_fake(send_result=rejecting(10016, "invalid stops"))
 
-MT5Backend().place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0))
+MT5Backend().place(OrderRequest("XAUUSD", "BUY", 0.1, 4195.0, 4220.0))
 
 entries = audit.tail()
 

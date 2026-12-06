@@ -5940,3 +5940,97 @@ broker-to-intent mapping (S0-5), because an MT5 position's origin cannot be
 inferred from its magic: the dashboard sets `MT5_MAGIC` on manual orders too.
 
 **Commit.** `git log --grep='S0-7'`.
+
+---
+
+## 0zc. Stage 0a item 3 - S0-4: send-site guards, pre-send report, unresolved-order halt
+
+> **Stage 0a, item 3 of 4.** `MT5_ENABLED` stayed `False`. No MT5
+> connection was opened, no order was sent, no config value was changed,
+> no process was restarted. Every drill here runs against an in-process
+> fake binding; nothing reaches a terminal, a broker or a network.
+
+Five guards, all at the point where the order leaves this process.
+
+**(a) The take profit is mandatory on the MT5 path.** `_validate` now
+refuses a request with no take profit (`NO_TAKE_PROFIT`) and a target on
+the losing side (`TAKE_PROFIT_WRONG_SIDE`), checked against the same
+reference the entry uses (ask for BUY, bid for SELL). The rationale is
+that the broker must hold the whole exit, so the position stays
+protected if this process dies, sleeps or loses the terminal. A target
+managed only by this process is not protection.
+
+**(b) `TRADING_ENABLED` is checked inside the backend.** `_place` checks
+it before building anything, and `_send` re-reads it immediately before
+every attempt, so disarming during a requote retry stops the next one.
+Entries only: a close is never blocked by the kill switch, because
+reducing exposure must always be allowed.
+
+**(c) The demo proof is re-read before every `order_send`.**
+`execution/mt5_account.verify_demo_at_send()` is a separate name from
+`demo_account()` so the call site is explicit. `_send` calls it before
+each attempt, including retries; `_close` calls it before the close send.
+A REAL account or `account_info() is None` produces **zero** sends: the
+proof re-reads the account rather than trusting the proof obtained when
+the request was built. The backend also refuses at `_place` when the
+proof fails, and the drills patch the proof to prove the caller is the
+backend and that nothing is sent.
+
+**(d) An intent row exists before the send, and an ambiguous send is
+never resent.** `execution/intents.py` writes `order_intent` through the
+existing append-only audit journal, before the first `order_send`. An
+ambiguous result - a timeout, a lost connection, an exception, `None`, or
+an acknowledged order that never appears - is marked `order_unknown`,
+reconciled against open positions and entry deals, and:
+
+  * exactly one match: adopted as filled, `order_resolved`, no halt;
+  * zero or more than one: `ORDER_INTENT_UNRESOLVED`, new entries halted;
+  * a close whose position is still open: `CLOSE_INTENT_UNRESOLVED`.
+
+No ambiguous attempt is ever retried. The halt is process-local; a
+restart clears it. That is deliberate for Stage 0a (one manual round
+trip) and is the reason durable reconciliation remains Stage 0b: the
+UNKNOWN intent stays in the journal for the operator.
+
+**(e) The pre-send report and its refusals.** `build_market_request` now
+returns `(payload, report)`. Before sending, `_pre_send_report` reads the
+broker's own symbol and account snapshot and records a `pre_send_report`
+event: symbol, contract size, leverage, margin mode, volume
+min/step/max, stops level, freeze level, spread in points and pips,
+`order_calc_margin` and free margin. It refuses on an unmeasurable spread
+(`SPREAD_UNKNOWN`), a spread above the asset-class ceiling
+(`SPREAD_TOO_WIDE`), a stop or target inside the broker's stops/freeze
+level (`STOPS_LEVEL`/`STOPS_FROZEN`), an unknown margin
+(`MARGIN_UNKNOWN`) or insufficient margin (`MARGIN_INSUFFICIENT`). A 5%
+margin buffer must remain unused after the order.
+
+**Files.** `execution/intents.py` (new), `execution/mt5_backend.py`,
+`execution/mt5_account.py`, `tests/test_execution.py`, new
+`tests/test_stage0a_mt5.py`.
+
+**Tests that can fail.** `tests/test_stage0a_mt5.py` is the S0-4 drill
+file: missing/wrong-side take profit, `TRADING_ENABLED=False`, REAL and
+`account_info()=None`, a proof that fails at send time, a proof that
+fails only on a retry (one send, not two), a close with a failed proof,
+the intent row present at the moment `order_send` runs, timeout/exception/
+`None` ambiguity (exactly one send, UNKNOWN, halt), reconcile-to-position
+and reconcile-to-deal adoption, two candidates treated as ambiguous,
+spread/margin/stops refusals with zero sends, and the pre-send report
+fields. On the old code the take-profit drill fills, the kill-switch
+drill sends, and the ambiguity drills either resend or report a plain
+failure instead of UNKNOWN + halt.
+
+`tests/test_execution.py` gained the explicit take-profit refusals
+(missing, wrong side, `NO_TAKE_PROFIT` code) and every success path that
+now requires a target carries one.
+
+**Result.** `python tests/test_stage0a_mt5.py` -> **81 passed, 0 failed**.
+`python tests/test_execution.py` -> **203 passed, 1 failed**. The single
+failure is the pre-existing "every paper position key is present in the
+mt5 shape" (missing `origin`, `profile`, `version`, `setup_id`, ...);
+the same failure was confirmed at `0b30c67` in a detached worktree
+(197 passed, 1 failed, same list). Filling those keys needs the
+broker-to-intent mapping in S0-5, which cannot infer origin from magic
+because the dashboard sets `MT5_MAGIC` on manual orders too.
+
+**Commit.** `git log --grep='S0-4'`.

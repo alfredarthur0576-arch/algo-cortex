@@ -34,6 +34,7 @@ bitmask is the only reliable way. Exness supports FOK and IOC on most
 symbols but not uniformly across all of them.
 """
 
+import datetime
 import time
 
 import config
@@ -45,6 +46,7 @@ from execution.contract import (
     LiveTradingBlocked,
 )
 from execution import audit
+from execution import intents
 from execution import mt5_account
 
 # The single live-order gate. Imported here so that place() and
@@ -52,6 +54,13 @@ from execution import mt5_account
 # know the gate exists in order to be safe: reaching this backend at
 # all is what puts a caller behind the gate.
 from providers.platform_gate import assert_may_submit
+
+
+# How much of free margin must remain unused after an order. A margin
+# check that permits a position consuming every free dollar leaves the
+# account unable to absorb the spread or a small adverse move, and the
+# broker's own NO_MONEY rejection then arrives at the worst moment.
+MARGIN_BUFFER_PERCENT = 5.0
 
 
 # ============================================================
@@ -403,6 +412,20 @@ def _validate(request, info, spec):
             code="NO_STOP",
         )
 
+    # Both protective orders, or none. A take profit was optional here
+    # and is now required for the MT5 path: the design is that the
+    # broker holds the exit as well as the stop, so the position is
+    # protected even if this process dies, sleeps or loses the terminal.
+    # A target managed only by this process is not protection.
+    if request.take_profit is None:
+        raise ExecutionError(
+            "A take profit is required. No order is sent without both "
+            "a stop loss and a take profit, so the broker holds the "
+            "whole exit and the position is protected if this process "
+            "stops.",
+            code="NO_TAKE_PROFIT",
+        )
+
     if request.lots <= 0:
         raise ExecutionError(
             "Lot size must be greater than zero.",
@@ -455,6 +478,26 @@ def _validate(request, info, spec):
             code="STOP_WRONG_SIDE",
         )
 
+    # The target must be on the winning side, checked against the same
+    # reference the entry will use. A BUY entered at the ask needs a
+    # target above it; anything else is an instant close at a loss
+    # dressed up as a target.
+    if request.direction == "BUY" and request.take_profit <= ask:
+        raise ExecutionError(
+            f"A BUY take profit must sit above the market. Ask is "
+            f"{ask:.{digits}f} and the target is "
+            f"{request.take_profit:.{digits}f}.",
+            code="TAKE_PROFIT_WRONG_SIDE",
+        )
+
+    if request.direction == "SELL" and request.take_profit >= bid:
+        raise ExecutionError(
+            f"A SELL take profit must sit below the market. Bid is "
+            f"{bid:.{digits}f} and the target is "
+            f"{request.take_profit:.{digits}f}.",
+            code="TAKE_PROFIT_WRONG_SIDE",
+        )
+
     pip = spec.get("pip", 0.0001)
     distance_pips = abs(reference - request.stop_loss) / pip
 
@@ -474,6 +517,184 @@ def _validate(request, info, spec):
     }
 
 
+# ============================================================
+# PRE-SEND REPORT AND REFUSALS
+# ============================================================
+
+def _pre_send_report(mt5, account, request, info, spec, symbol):
+    """
+    Everything the operator must see before an order leaves, and the
+    two checks that can refuse on the spot: spread and margin.
+
+    Returned as a dict, recorded in the audit, and attached to the
+    OrderResult so the dashboard can show the terms the order was
+    accepted on. Reported rather than assumed because contract size,
+    leverage, margin mode, stop levels and spread vary by account and
+    by symbol; a number that is right for one broker is a guess for the
+    next.
+    """
+    bid = float(getattr(info, "bid", 0) or 0)
+    ask = float(getattr(info, "ask", 0) or 0)
+    point = float(getattr(info, "point", 0) or 0) or 1e-9
+    pip = float(spec.get("pip") or point) or point
+    group = spec.get("group") or ""
+
+    # ---- Spread --------------------------------------------------
+    #
+    # `info.spread` is in points. Converted to pips so it can be
+    # compared with the same ceiling the data path uses. A spread that
+    # cannot be measured is a refusal when REQUIRE_TRUSTWORTHY_SPREAD
+    # is on, because an unknown cost is not a zero cost.
+    raw_spread = getattr(info, "spread", None)
+
+    if raw_spread is None or int(raw_spread) <= 0:
+        if getattr(config, "REQUIRE_TRUSTWORTHY_SPREAD", True):
+            raise ExecutionError(
+                f"The broker reports no spread for {symbol}, so the cost "
+                "of the round trip is unknown. Refusing rather than "
+                "assuming it is free.",
+                code="SPREAD_UNKNOWN",
+            )
+
+        spread_points = None
+        spread_pips = None
+
+    else:
+        spread_points = int(raw_spread)
+        spread_pips = spread_points * point / pip
+
+        cap = config.MAX_SPREAD_PIPS.get(group)
+
+        if cap is not None and spread_pips > float(cap):
+            raise ExecutionError(
+                f"Spread on {symbol} is {spread_pips:.2f} pips, above "
+                f"the {cap} pip ceiling for {group}. The entry would "
+                "start at a cost the plan did not price.",
+                code="SPREAD_TOO_WIDE",
+            )
+
+    # ---- Broker stop and freeze levels --------------------------
+    #
+    # These are the broker's own limits and are authoritative. They are
+    # in points. A stop or target inside them is rejected with
+    # INVALID_STOPS, or accepted and immediately triggered.
+    stops_points = int(getattr(info, "trade_stops_level", 0) or 0)
+    freeze_points = int(getattr(info, "trade_freeze_level", 0) or 0)
+
+    stops_distance = stops_points * point
+    freeze_distance = freeze_points * point
+
+    reference = ask if request.direction == "BUY" else bid
+
+    for label, level in (
+        ("stop loss", request.stop_loss),
+        ("take profit", request.take_profit),
+    ):
+        distance = abs(float(level) - reference)
+
+        if stops_distance > 0 and distance < stops_distance:
+            raise ExecutionError(
+                f"The {label} is {distance / point:.0f} points from the "
+                f"market; the broker's stops level is {stops_points} "
+                "points. It would be rejected or filled immediately.",
+                code="STOPS_LEVEL",
+            )
+
+        if freeze_distance > 0 and distance < freeze_distance:
+            raise ExecutionError(
+                f"The {label} is inside the broker's freeze level "
+                f"({freeze_points} points), so it cannot be managed "
+                "safely.",
+                code="STOPS_FROZEN",
+            )
+
+    # ---- Margin --------------------------------------------------
+    fresh = mt5.account_info()
+
+    if fresh is None:
+        raise ExecutionError(
+            "The account could not be read at send time, so free margin "
+            "is unknown. Refusing.",
+            code="NO_ACCOUNT",
+        )
+
+    free = float(getattr(fresh, "margin_free", 0.0) or 0.0)
+    leverage = int(
+        getattr(fresh, "leverage", 0)
+        or getattr(account, "leverage", 0)
+        or 0
+    )
+    margin_mode = int(getattr(fresh, "margin_mode", 0) or 0)
+
+    order_type = (
+        int(getattr(mt5, "ORDER_TYPE_BUY", 0))
+        if request.direction == "BUY"
+        else int(getattr(mt5, "ORDER_TYPE_SELL", 1))
+    )
+
+    calc = getattr(mt5, "order_calc_margin", None)
+
+    margin = None
+
+    if calc is not None:
+        try:
+            margin = calc(
+                order_type, symbol, float(request.lots), reference,
+            )
+
+        except Exception:
+            margin = None
+
+    if margin is None:
+        raise ExecutionError(
+            "The terminal could not calculate the margin for this order. "
+            "Refusing rather than sending an order whose cost is "
+            "unknown.",
+            code="MARGIN_UNKNOWN",
+        )
+
+    buffer = free * (1.0 - MARGIN_BUFFER_PERCENT / 100.0)
+
+    if float(margin) > buffer:
+        raise ExecutionError(
+            f"The order needs {float(margin):.2f} margin but only "
+            f"{free:.2f} is free, and {MARGIN_BUFFER_PERCENT:.0f}% must "
+            f"remain unused. Refusing.",
+            code="MARGIN_INSUFFICIENT",
+        )
+
+    report = {
+        "canonical": request.canonical,
+        "symbol": symbol,
+        "trade_contract_size": float(
+            getattr(info, "trade_contract_size", 0) or 0),
+        "leverage": leverage,
+        "margin_mode": margin_mode,
+        "volume_min": float(getattr(info, "volume_min", 0) or 0),
+        "volume_step": float(getattr(info, "volume_step", 0) or 0),
+        "volume_max": float(getattr(info, "volume_max", 0) or 0),
+        "trade_stops_level": stops_points,
+        "trade_freeze_level": freeze_points,
+        "spread_points": spread_points,
+        "spread_pips": (
+            round(spread_pips, 2) if spread_pips is not None else None
+        ),
+        "margin_required": round(float(margin), 2),
+        "margin_free": round(free, 2),
+        "margin_buffer_percent": MARGIN_BUFFER_PERCENT,
+        "bid": bid,
+        "ask": ask,
+    }
+
+    audit.record(
+        "pre_send_report",
+        request=request,
+        extra={"report": report, "account": account.label()},
+    )
+
+    return report
+
+
 def build_market_request(mt5, account: mt5_account.DemoAccount,
                         request: OrderRequest, symbol):
     """
@@ -482,6 +703,11 @@ def build_market_request(mt5, account: mt5_account.DemoAccount,
     `account` is required and is never inspected here, which is the
     point: its presence is the proof that `_verify_demo` ran. A
     caller cannot reach this function without one.
+
+    Returns `(payload, report)`. The report is the pre-send account and
+    symbol snapshot, already checked for spread and margin; it travels
+    with the result so the terms the order was sent on are visible
+    rather than inferred afterwards.
     """
     spec = config.INSTRUMENTS.get(request.canonical) or {}
 
@@ -494,7 +720,12 @@ def build_market_request(mt5, account: mt5_account.DemoAccount,
     # matters at send time.
     _check_volume(info, float(request.lots))
 
-    return {
+    # Spread, stop/freeze levels and margin, all read from the broker
+    # at this moment. This can refuse; it happens before anything is
+    # sent.
+    report = _pre_send_report(mt5, account, request, info, spec, symbol)
+
+    payload = {
         "action": (
             int(getattr(mt5, "TRADE_ACTION_DEAL", 1))
         ),
@@ -505,7 +736,7 @@ def build_market_request(mt5, account: mt5_account.DemoAccount,
         # for the fill to differ from what the screen showed.
         "price": 0.0,
         "sl": float(request.stop_loss),
-        "tp": float(request.take_profit) if request.take_profit else 0.0,
+        "tp": float(request.take_profit),
         "deviation": int(config.MT5_DEVIATION_POINTS),
         "magic": int(config.MT5_MAGIC),
         "comment": (request.comment or config.MT5_COMMENT)[:31],
@@ -524,6 +755,8 @@ def build_market_request(mt5, account: mt5_account.DemoAccount,
             else int(getattr(mt5, "ORDER_TYPE_SELL", 1))
         ),
     }
+
+    return payload, report
 
 
 def build_close_request(mt5, account: mt5_account.DemoAccount,
@@ -774,6 +1007,30 @@ class MT5Backend:
         """
         request = request.normalised()
 
+        # The master kill switch, checked inside the backend as well as
+        # in the dashboard endpoint. A caller that reaches this class
+        # directly - a script, a future router, a stale UI - must still
+        # be stopped by the flag. Checked again immediately before every
+        # send in _send(), because the answer can change between here
+        # and there.
+        if not config.TRADING_ENABLED:
+            result = OrderResult(
+                ok=False,
+                backend=self.name,
+                reason=(
+                    "TRADING_ENABLED is False in config.py. The bot is "
+                    "disarmed, so no order was sent."
+                ),
+                account="blocked",
+            )
+
+            audit.record(
+                "place_blocked", request=request, result=result,
+                extra={"code": "TRADING_DISABLED"},
+            )
+
+            return result
+
         # Order attempts are logged before anything can fail, so a
         # rejected order is on record too.
         audit.record("place_attempt", request=request)
@@ -798,7 +1055,8 @@ class MT5Backend:
         symbol = _broker_symbol(request.canonical)
 
         try:
-            payload = build_market_request(mt5, account, request, symbol)
+            payload, report = build_market_request(
+                mt5, account, request, symbol)
 
         except (ExecutionError, LiveTradingBlocked) as error:
             audit.record("place_refused", request=request,
@@ -812,53 +1070,111 @@ class MT5Backend:
                 account=account.label(),
             )
 
-        return self._send(mt5, account, request, symbol, payload)
+        return self._send(mt5, account, request, symbol, payload,
+                          report=report)
 
-    def _send(self, mt5, account, request, symbol, payload):
+    def _send(self, mt5, account, request, symbol, payload,
+              report=None):
         """
         Send, handling requotes within a bounded number of attempts.
+
+        Three rules are enforced at the send site, in this order:
+
+          1. The unresolved-order halt. If a previous send could not be
+             reconciled, no new entry is allowed.
+          2. TRADING_ENABLED, re-read immediately before every attempt.
+          3. The demo proof, re-read immediately before every attempt.
+
+        The intent row is written once, before the first attempt, so an
+        order that never returns still has a record. An ambiguous result
+        is never retried: it is marked UNKNOWN, reconciled against the
+        broker, and halts new entries if the reconciliation cannot find
+        exactly one matching position or deal.
         """
+        halted = intents.halt_reason()
+
+        if halted:
+            result = OrderResult(
+                ok=False, backend=self.name, reason=halted,
+                broker_symbol=symbol, account=account.label(),
+            )
+
+            audit.record("place_blocked", request=request, result=result,
+                         account=account.label(),
+                         extra={"code": "ORDER_HALT"})
+
+            return result
+
+        intent_id = intents.begin(
+            request, symbol, payload=payload, report=report,
+        )
+
         attempts = int(config.MT5_REQUOTE_RETRIES) + 1
         last = None
 
         for attempt in range(1, attempts + 1):
-            try:
-                sent = mt5.order_send(payload)
-
-            except Exception as error:
+            # 2. The kill switch, at the send site. Re-read on every
+            # attempt so disarming during a retry stops the next one.
+            if not config.TRADING_ENABLED:
                 result = OrderResult(
-                    ok=False,
-                    backend=self.name,
-                    reason=f"order_send raised: {error}",
-                    broker_symbol=symbol,
-                    account=account.label(),
-                )
-
-                audit.record("place_error", request=request,
-                             result=result, account=account.label())
-
-                return result
-
-            if sent is None:
-                code, comment = _last_error(mt5)
-
-                result = OrderResult(
-                    ok=False,
-                    backend=self.name,
-                    retcode=code,
-                    retcode_comment=comment,
+                    ok=False, backend=self.name,
                     reason=(
-                        "The terminal returned nothing. Check MT5 "
-                        f"logged: {comment}"
+                        "TRADING_ENABLED is False in config.py. The bot "
+                        "is disarmed, so no order was sent."
                     ),
                     broker_symbol=symbol,
                     account=account.label(),
                 )
 
-                audit.record("place_error", request=request,
-                             result=result, account=account.label())
+                audit.record("place_blocked", request=request,
+                             result=result, account=account.label(),
+                             extra={"intent_id": intent_id,
+                                    "code": "TRADING_DISABLED"})
+                intents.reject(intent_id, detail="TRADING_ENABLED False")
 
                 return result
+
+            # 3. The demo proof, immediately before this order_send.
+            try:
+                account = mt5_account.verify_demo_at_send()
+
+            except LiveTradingBlocked as blocked:
+                result = OrderResult(
+                    ok=False, backend=self.name, reason=blocked.reason,
+                    broker_symbol=symbol, account="blocked",
+                )
+
+                audit.record("place_blocked", request=request,
+                             result=result, account="blocked",
+                             extra={"intent_id": intent_id,
+                                    "code": blocked.code,
+                                    "detail": blocked.detail})
+                intents.reject(intent_id, detail=blocked.code)
+
+                return result
+
+            sent_at = time.time()
+
+            try:
+                sent = mt5.order_send(payload)
+
+            except Exception as error:
+                return self._ambiguous_open(
+                    mt5, account, request, symbol, intent_id,
+                    reason=f"order_send raised: {error}",
+                    since=sent_at,
+                )
+
+            if sent is None:
+                code, comment = _last_error(mt5)
+
+                return self._ambiguous_open(
+                    mt5, account, request, symbol, intent_id,
+                    reason=("The terminal returned nothing. Check MT5 "
+                            f"logged: {comment}"),
+                    retcode=code, retcode_comment=comment,
+                    since=sent_at,
+                )
 
             data = _as_dict(sent)
 
@@ -883,11 +1199,13 @@ class MT5Backend:
                     position = (order or {}).get("position") or {}
                     volume = position.get("volume")
                     price_open = position.get("price_open")
+                    confirmed_ticket = int(
+                        position.get("ticket") or ticket)
 
                     result = OrderResult(
                         ok=True,
                         backend=self.name,
-                        ticket=int(ticket),
+                        ticket=confirmed_ticket,
                         broker_symbol=symbol,
                         direction=request.direction,
                         lots=float(volume or request.lots),
@@ -906,25 +1224,21 @@ class MT5Backend:
                                    f"{request.lots} lots."
                         ),
                         account=account.label(),
-                        raw=data,
+                        raw=dict(data, report=report),
                     )
 
                     audit.record("place_filled", request=request,
-                                 result=result, account=account.label())
+                                 result=result, account=account.label(),
+                                 extra={"intent_id": intent_id})
+                    intents.resolve(intent_id, ticket=confirmed_ticket,
+                                    detail="confirmed")
 
                     return result
 
-                # Acknowledged but not visible. Reporting failure
-                # here is the safe direction: a caller that retries
-                # may double up, whereas a caller told it succeeded
-                # stops looking.
-                result = OrderResult(
-                    ok=False,
-                    backend=self.name,
-                    ticket=int(ticket),
-                    broker_symbol=symbol,
-                    retcode=retcode,
-                    retcode_comment=comment,
+                # Acknowledged but not visible. This is ambiguous: the
+                # order may be live. Reconcile, never resend.
+                return self._ambiguous_open(
+                    mt5, account, request, symbol, intent_id,
                     reason=(
                         f"The broker accepted the order (ticket "
                         f"{ticket}) but it has not appeared within "
@@ -932,28 +1246,42 @@ class MT5Backend:
                         "the terminal before sending again, because "
                         "retrying could open a second position."
                     ),
-                    retryable=False,
-                    account=account.label(),
+                    ticket=int(ticket), retcode=retcode,
+                    retcode_comment=comment, since=sent_at,
                     raw=data,
                 )
-
-                audit.record("place_unconfirmed", request=request,
-                             result=result, account=account.label())
-
-                return result
 
             if retcode == partial and not ticket:
                 result = OrderResult(
                     ok=False, backend=self.name,
                     reason=text, retcode=retcode,
                     retcode_comment=comment, broker_symbol=symbol,
-                    account=account.label(), raw=data,
+                    account=account.label(), raw=dict(data, report=report),
                 )
 
                 audit.record("place_error", request=request,
-                             result=result, account=account.label())
+                             result=result, account=account.label(),
+                             extra={"intent_id": intent_id})
+                intents.reject(intent_id, retcode=retcode,
+                               detail="partial without a ticket")
 
                 return result
+
+            # A timeout or a lost connection is not a rejection. The
+            # request may have been executed. Treat it as unknown and
+            # reconcile; never resend.
+            ambiguous = {
+                int(getattr(mt5, "TRADE_RETCODE_TIMEOUT", 10012)),
+                int(getattr(mt5, "TRADE_RETCODE_CONNECTION", 10031)),
+            }
+
+            if retcode in ambiguous:
+                return self._ambiguous_open(
+                    mt5, account, request, symbol, intent_id,
+                    reason=text, ticket=int(ticket) if ticket else None,
+                    retcode=retcode, retcode_comment=comment,
+                    since=sent_at, raw=data,
+                )
 
             result = OrderResult(
                 ok=False,
@@ -964,26 +1292,229 @@ class MT5Backend:
                 reason=text,
                 retryable=retryable,
                 account=account.label(),
-                raw=data,
+                raw=dict(data, report=report),
             )
 
             last = result
 
             audit.record("place_rejected", request=request,
-                         result=result, account=account.label())
+                         result=result, account=account.label(),
+                         extra={"intent_id": intent_id})
 
             # Only re-quote retries. Everything else returns.
             if not retryable or attempt >= attempts:
+                intents.reject(intent_id, retcode=retcode, detail=text)
                 return result
 
-            # Re-fetch and rebuild, so the next attempt carries a
-            # current symbol state rather than a stale one.
             time.sleep(0.3)
+
+        intents.reject(intent_id, detail="attempts exhausted")
 
         return last or OrderResult(
             ok=False, backend=self.name,
             reason="The order was not sent.",
         )
+
+    # ---- ambiguous results --------------------------------------
+
+    def _deals_since(self, mt5, since):
+        """Deals opened at or after `since`, or [] if unavailable."""
+        getter = getattr(mt5, "history_deals_get", None)
+
+        if getter is None:
+            return []
+
+        try:
+            start = datetime.datetime.fromtimestamp(float(since) - 2.0)
+            end = datetime.datetime.now() + datetime.timedelta(seconds=2)
+            return list(getter(start, end) or [])
+
+        except Exception:
+            return []
+
+    def _reconcile_open(self, mt5, request, symbol, since):
+        """
+        Find exactly one position or deal that could be this order.
+
+        Returns {"position": ...} or {"deal": ...} for exactly one
+        match, {"ambiguous": [...]} for more than one, and None when
+        nothing appears before the confirmation timeout. Ambiguity is
+        treated exactly like absence: this function never guesses.
+        """
+        want_type = (
+            int(getattr(mt5, "POSITION_TYPE_BUY", 0))
+            if request.direction == "BUY"
+            else int(getattr(mt5, "POSITION_TYPE_SELL", 1))
+        )
+
+        deal_in = int(getattr(mt5, "DEAL_ENTRY_IN", 0))
+
+        deadline = time.time() + float(config.MT5_FILL_CONFIRM_TIMEOUT)
+        step = 0.15
+
+        while True:
+            try:
+                positions = mt5.positions_get() or []
+
+            except Exception:
+                positions = []
+
+            matches = []
+
+            for position in positions:
+                if int(getattr(position, "magic", 0) or 0) != int(
+                        config.MT5_MAGIC):
+                    continue
+
+                if str(getattr(position, "symbol", "")) != str(symbol):
+                    continue
+
+                if int(getattr(position, "type", -1)) != want_type:
+                    continue
+
+                volume = float(getattr(position, "volume", 0) or 0)
+
+                if abs(volume - float(request.lots)) > 1e-9:
+                    continue
+
+                opened = float(getattr(position, "time", 0) or 0)
+
+                if opened < float(since) - 2.0:
+                    continue
+
+                matches.append(_as_dict(position))
+
+            if len(matches) == 1:
+                return {"position": matches[0]}
+
+            if len(matches) > 1:
+                return {"ambiguous": matches}
+
+            deals = []
+
+            for deal in self._deals_since(mt5, since):
+                if int(getattr(deal, "magic", 0) or 0) != int(
+                        config.MT5_MAGIC):
+                    continue
+
+                if str(getattr(deal, "symbol", "")) != str(symbol):
+                    continue
+
+                if int(getattr(deal, "entry", deal_in) or deal_in) != deal_in:
+                    continue
+
+                volume = float(getattr(deal, "volume", 0) or 0)
+
+                if abs(volume - float(request.lots)) > 1e-9:
+                    continue
+
+                deals.append(_as_dict(deal))
+
+            if len(deals) == 1:
+                return {"deal": deals[0]}
+
+            if len(deals) > 1:
+                return {"ambiguous": deals}
+
+            if time.time() >= deadline:
+                return None
+
+            time.sleep(step)
+            step = min(step * 1.4, 0.6)
+
+    def _ambiguous_open(self, mt5, account, request, symbol, intent_id,
+                        reason, retcode=None, retcode_comment=None,
+                        ticket=None, since=None, raw=None):
+        """
+        An attempt whose outcome is not known. Never resend it.
+
+        Mark UNKNOWN first, then look for the order at the broker. If
+        exactly one match appears, adopt it and report success; that is
+        the truthful answer and it stops a caller retrying. If nothing
+        or more than one appears, halt new entries with a named code.
+        """
+        intents.unknown(
+            intent_id, reason,
+            detail={"retcode": retcode, "ticket": ticket},
+        )
+
+        found = self._reconcile_open(
+            mt5, request, symbol, since or time.time(),
+        )
+
+        if found and (found.get("position") or found.get("deal")):
+            position = found.get("position") or {}
+            deal = found.get("deal") or {}
+            resolved_ticket = int(
+                position.get("ticket")
+                or deal.get("position_id")
+                or deal.get("ticket")
+                or ticket
+                or 0
+            )
+
+            result = OrderResult(
+                ok=True,
+                backend=self.name,
+                ticket=resolved_ticket or None,
+                broker_symbol=symbol,
+                direction=request.direction,
+                lots=float(
+                    position.get("volume")
+                    or deal.get("volume")
+                    or request.lots
+                ),
+                entry=position.get("price_open"),
+                stop_loss=request.stop_loss,
+                take_profit=request.take_profit,
+                retcode=retcode,
+                retcode_comment=retcode_comment,
+                reason=(
+                    "The send was ambiguous but the order was found at "
+                    "the broker on reconciliation. No resend was made."
+                ),
+                account=account.label(),
+                raw=dict(raw or {}, report=None, reconciled=found),
+            )
+
+            audit.record("place_resolved", request=request,
+                         result=result, account=account.label(),
+                         extra={"intent_id": intent_id})
+            intents.resolve(intent_id, ticket=resolved_ticket or None,
+                            detail="reconciled")
+
+            return result
+
+        code = "ORDER_INTENT_UNRESOLVED"
+
+        message = (
+            f"{code}: the send was ambiguous ({reason}) and no single "
+            "matching position or deal appeared within "
+            f"{config.MT5_FILL_CONFIRM_TIMEOUT}s. No resend was made. "
+            "New entries are halted until the terminal is checked and "
+            "the halt is deliberately cleared."
+        )
+
+        intents.halt(code, message)
+
+        result = OrderResult(
+            ok=False,
+            backend=self.name,
+            ticket=ticket,
+            broker_symbol=symbol,
+            retcode=retcode,
+            retcode_comment=retcode_comment,
+            reason=message,
+            retryable=False,
+            account=account.label(),
+            raw=dict(raw or {}, code=code, reconciled=found),
+        )
+
+        audit.record("place_unresolved", request=request,
+                     result=result, account=account.label(),
+                     extra={"intent_id": intent_id, "code": code})
+
+        return result
 
     # ---- closing -----------------------------------------------
 
@@ -1086,22 +1617,55 @@ class MT5Backend:
 
             return result
 
-        sent = mt5.order_send(payload)
+        # Write the close intent before the send, for the same reason as
+        # an open: a close whose answer never returns is ambiguous, and
+        # the record must exist before that can happen.
+        intent_id = intents.begin(
+            symbol=symbol, kind="close",
+            payload=payload,
+        )
+
+        # The demo proof immediately before this order_send. Closing is
+        # gated on the same account proof as opening.
+        try:
+            account = mt5_account.verify_demo_at_send()
+
+        except LiveTradingBlocked as blocked:
+            result = OrderResult(
+                ok=False, backend=self.name, ticket=int(ticket),
+                reason=blocked.reason, account="blocked",
+            )
+
+            audit.record("close_blocked", result=result,
+                         account="blocked",
+                         extra={"intent_id": intent_id,
+                                "code": blocked.code,
+                                "detail": blocked.detail})
+            intents.reject(intent_id, detail=blocked.code)
+
+            return result
+
+        sent_at = time.time()
+
+        try:
+            sent = mt5.order_send(payload)
+
+        except Exception as error:
+            return self._ambiguous_close(
+                mt5, account, ticket, symbol, intent_id,
+                reason=f"order_send raised: {error}",
+                since=sent_at,
+            )
 
         if sent is None:
             code, comment = _last_error(mt5)
 
-            result = OrderResult(
-                ok=False, backend=self.name, ticket=int(ticket),
-                retcode=code, retcode_comment=comment,
+            return self._ambiguous_close(
+                mt5, account, ticket, symbol, intent_id,
                 reason=f"The terminal returned nothing: {comment}",
-                account=account.label(),
+                retcode=code, retcode_comment=comment,
+                since=sent_at,
             )
-
-            audit.record("close_error", result=result,
-                         account=account.label())
-
-            return result
 
         data = _as_dict(sent)
 
@@ -1109,6 +1673,18 @@ class MT5Backend:
         comment = data.get("comment", "")
 
         text, _ = _explain(mt5, retcode, comment)
+
+        ambiguous = {
+            int(getattr(mt5, "TRADE_RETCODE_TIMEOUT", 10012)),
+            int(getattr(mt5, "TRADE_RETCODE_CONNECTION", 10031)),
+        }
+
+        if retcode in ambiguous:
+            return self._ambiguous_close(
+                mt5, account, ticket, symbol, intent_id,
+                reason=text, retcode=retcode,
+                retcode_comment=comment, since=sent_at,
+            )
 
         result = OrderResult(
             ok=retcode == int(getattr(mt5, "TRADE_RETCODE_DONE", 10009)),
@@ -1125,7 +1701,126 @@ class MT5Backend:
         audit.record(
             "close_done" if result.ok else "close_failed",
             result=result, account=account.label(),
+            extra={"intent_id": intent_id},
         )
+
+        if result.ok:
+            intents.resolve(intent_id, ticket=int(ticket),
+                            detail="close confirmed")
+        else:
+            intents.reject(intent_id, retcode=retcode, detail=text)
+
+        return result
+
+    def _reconcile_close(self, mt5, ticket, since):
+        """
+        Did the ambiguous close actually happen?
+
+        Returns a dict when the position is gone (with the exit deal if
+        one is visible), None when it is still open at the end of the
+        window. A position that is still there is unresolved, not
+        failed: a retry could close it twice or not at all.
+        """
+        deadline = time.time() + float(config.MT5_FILL_CONFIRM_TIMEOUT)
+        step = 0.15
+
+        while True:
+            still_open = False
+
+            try:
+                for position in (mt5.positions_get() or []):
+                    if int(getattr(position, "ticket", -1)) == int(ticket):
+                        still_open = True
+                        break
+
+            except Exception:
+                # Cannot read the book: treat as still open and keep
+                # waiting, because "gone" is the safe answer to report.
+                still_open = True
+
+            if not still_open:
+                exit_deal = None
+
+                for deal in self._deals_since(mt5, since):
+                    if int(getattr(deal, "position_id", -1)) == int(ticket):
+                        exit_deal = _as_dict(deal)
+                        break
+
+                return {"closed": True, "deal": exit_deal}
+
+            if time.time() >= deadline:
+                return None
+
+            time.sleep(step)
+            step = min(step * 1.4, 0.6)
+
+    def _ambiguous_close(self, mt5, account, ticket, symbol, intent_id,
+                         reason, retcode=None, retcode_comment=None,
+                         since=None):
+        """
+        A close whose outcome is not known. Never resend it.
+        """
+        intents.unknown(
+            intent_id, reason,
+            detail={"retcode": retcode, "ticket": ticket},
+        )
+
+        found = self._reconcile_close(
+            mt5, ticket, since or time.time(),
+        )
+
+        if found:
+            result = OrderResult(
+                ok=True,
+                backend=self.name,
+                ticket=int(ticket),
+                broker_symbol=symbol,
+                retcode=retcode,
+                retcode_comment=retcode_comment,
+                reason=(
+                    "The close was ambiguous but reconciliation shows "
+                    "the position is gone. No resend was made."
+                ),
+                account=account.label(),
+                raw={"reconciled": found},
+            )
+
+            audit.record("close_resolved", result=result,
+                         account=account.label(),
+                         extra={"intent_id": intent_id})
+            intents.resolve(intent_id, ticket=int(ticket),
+                            detail="reconciled")
+
+            return result
+
+        code = "CLOSE_INTENT_UNRESOLVED"
+
+        message = (
+            f"{code}: the close was ambiguous ({reason}) and the "
+            f"position is still open after "
+            f"{config.MT5_FILL_CONFIRM_TIMEOUT}s. No resend was made. "
+            "New entries are halted until the terminal is checked and "
+            "the halt is deliberately cleared."
+        )
+
+        intents.halt(code, message)
+
+        result = OrderResult(
+            ok=False,
+            backend=self.name,
+            ticket=int(ticket),
+            broker_symbol=symbol,
+            retcode=retcode,
+            retcode_comment=retcode_comment,
+            reason=message,
+            retryable=False,
+            account=account.label(),
+            raw={"code": code},
+        )
+
+        audit.record("close_unresolved", result=result,
+                     account=account.label(),
+                     extra={"intent_id": intent_id, "code": code})
 
         return result
 
