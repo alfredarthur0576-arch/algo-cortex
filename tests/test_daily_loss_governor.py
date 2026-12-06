@@ -504,8 +504,12 @@ check("305 down does halt", g.check_daily_loss()[0] is False)
 g.state["day"] = "1999-01-01"
 g._save()
 
+# The provider is the account's live balance, which moves with every
+# close - a constant here would model an account that never pays out.
+account = {"balance": 10000.0}
+
 rolled = Governor(state_path=scratch / "rollover.json",
-                  balance_provider=lambda: 10000.0)
+                  balance_provider=lambda: account["balance"])
 
 # Checked before any gate runs. check_daily_loss() re-establishes the
 # balance as part of its job, so asserting on it afterwards would be
@@ -551,6 +555,9 @@ check("the dashboard field stays strictly daily",
 rolled.state["day"] = "1999-01-01"
 rolled.state["halted"] = False
 rolled._save()
+
+# The -200 is realised into the account before the governor hears.
+account["balance"] = 9800.0
 
 rolled.record_trade_closed(-200.0)
 
@@ -827,6 +834,90 @@ for name, needle in (
      "No MT5 terminal. Refusing to run blind."),
 ):
     check(f"  preflight still checks: {name}", needle in preflight)
+
+
+# ============================================================
+section("11. A CLOSE BEFORE THE FIRST GATE DOES NOT BECOME THE BASELINE")
+# ============================================================
+# D17. The rollover clears starting_balance. If the first event of the
+# new day is a close, the governor records it, and only the later gate
+# check seeds the baseline - from a balance that has already moved.
+# The same loss then sits in both the baseline and realised_pnl, so the
+# ceiling shrinks by the amount already lost. A win first does the
+# opposite and hands back room the day never had.
+
+def first_event(name, profit):
+    """
+    A day whose first event is `profit`.
+
+    The broker balance moves exactly as PaperBroker._apply_close does
+    before signals._record_outcome() tells the governor: the profit is
+    realised into the account, then record_trade_closed() hears of it.
+    """
+    account = {"balance": 10000.0}
+    path = scratch / f"{name}.json"
+
+    if path.exists():
+        path.unlink()
+
+    instance = Governor(state_path=path,
+                        balance_provider=lambda: account["balance"])
+
+    # Yesterday's figures. The close below is what rolls the day, so
+    # the stale baseline is cleared before the loss is counted.
+    instance.state["day"] = "1999-01-01"
+    instance.state["starting_balance"] = 12000.0
+    instance.state["realised_pnl"] = 0.0
+    instance._save()
+
+    account["balance"] = round(account["balance"] + profit, 2)
+
+    instance.record_trade_closed(profit)
+
+    return instance, account
+
+
+late, account = first_event("late_loss", -150.0)
+
+ok, reason = late.check_daily_loss()
+
+check("the day's first close does not become the baseline",
+      late.state["starting_balance"] == 10000.0,
+      f"baseline {late.state['starting_balance']}, "
+      f"account {account['balance']}")
+
+check("the ceiling is 3% of the pre-loss 10,000",
+      "of 300.00" in reason, reason)
+
+check("a loss inside the ceiling still allows trading", ok, reason)
+
+check("and the remaining budget is measured from 10,000",
+      "150.00 of 300.00" in reason, reason)
+
+# The dangerous direction: a win first would inflate the baseline and
+# hand back room that the day never had.
+early_win, account = first_event("early_win", 200.0)
+
+ok, reason = early_win.check_daily_loss()
+
+check("a win before the first gate does not inflate the ceiling",
+      early_win.state["starting_balance"] == 10000.0,
+      f"baseline {early_win.state['starting_balance']}, "
+      f"account {account['balance']}")
+
+check("the ceiling is still 300, not 306",
+      "of 300.00" in reason, reason)
+
+# A loss already past the line must still halt, and must name the
+# ceiling of the balance the day opened at.
+over, _ = first_event("late_stop", -400.0)
+
+ok, reason = over.check_daily_loss()
+
+check("a first-close stop-out past the line still halts", not ok, reason)
+
+check("and the halt names the 300.00 ceiling",
+      "of 300.00" in reason, reason)
 
 
 # ------------------------------------------------------------

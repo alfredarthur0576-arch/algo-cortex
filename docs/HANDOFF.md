@@ -5441,3 +5441,90 @@ python tests/test_dashboard_figures.py       46 passed, 0 failed
 reverting `server.py` alone restores the old headline.
 
 **Commit.** `git log --grep='D02: Overview headline'`.
+
+---
+
+## 0y. 2026-12-06 - D17: the day's first close no longer becomes the loss baseline
+
+**Defect fixed:** D17 only. `_roll_day_if_needed()` clears `starting_balance`
+at midnight and `record_trade_closed()` counts the day's first close. The
+baseline was seeded lazily on the next gate check, from the provider's
+*current* balance - which had already moved by that close. The same loss then
+sat inside both the baseline and `realised_pnl`:
+
+| first event of the day | account | old baseline | old ceiling | correct ceiling |
+|---|---|---|---|---|
+| -150.00 | 9,850.00 | 9,850.00 | 295.50 | 300.00 |
+| +200.00 | 10,200.00 | 10,200.00 | 306.00 | 300.00 |
+| -400.00 | 9,600.00 | 9,600.00 | 288.00 | 300.00 |
+
+The loss direction shrinks the 3% ceiling by 3% of the amount already lost
+(a 1,000 first loss on a 10,000 account gives 270 instead of 300). The win
+direction is worse: it hands back room the day never had. Neither is what
+"3% of the balance the day opened at" means.
+
+**Test first.** New section 11 in `tests/test_daily_loss_governor.py`: roll the
+day, move the provider balance by the first close, call
+`record_trade_closed()`, then the first `check_daily_loss()`. It asserts the
+baseline is 10,000, the ceiling is 300.00, a -150 day is still allowed with
+150.00 of room, a +200 day is still measured against 300.00, and a -400 first
+close still halts naming 300.00. Before the fix: **125 passed, 7 failed**
+(six of the new checks; one pre-existing). After: **131 passed, 1 failed** -
+the same pre-existing assertion.
+
+**What changed.**
+
+| file | change |
+|---|---|
+| `risk/governor.py` (`ensure_opening_balance`) | When the balance comes from the provider and today's `realised_pnl` is non-zero, subtract it from the live balance before storing it as `starting_balance`: `opening = live - realised`. An explicit `balance` argument is not adjusted - it is already the opening figure its caller means. |
+| `tests/test_daily_loss_governor.py` | New section 11 (8 checks). Section 6's rollover fixture now moves its provider balance with the close instead of returning a constant. |
+
+Why not seed at rollover, as the register's evidence note suggested: the
+singleton is constructed at import time, before `paper.persistence` restores
+the account, so a balance read in the constructor is the 10,000 default.
+Recovering the opening figure at first use works on every path, including a
+close that lands before any gate check. Only the provider's figure is
+adjusted; explicit callers keep their number.
+
+The section 6 fixture had to change because a constant provider is not an
+account: it returned 10,000 after a -200 close, so the reconstruction
+correctly said 10,200. Moving the fixture's balance with the close keeps the
+test measuring the governor rather than a stale fixture.
+
+**Live state, read-only.** Account 0 open / 54 closed, balance 10,587.21.
+`logs/governor.json`: day 2026-12-04, `starting_balance` 10,587.21,
+`realised_pnl` 0.0, `cumulative_realised_pnl` 186.35, `trades_taken` 0, not
+halted. It was last written by the engine at 00:04 on 2026-12-04 and was not
+touched by this batch. No process is listening on 8000/8010.
+
+**Tests run** (targeted; governor state files under `tempfile.mkdtemp()`):
+
+```
+python tests/test_daily_loss_governor.py              131 passed, 1 failed (pre-existing)
+python tests/test_daily_loss_parity.py                 45 passed, 0 failed
+python tests/test_daily_loss_governor_integration.py   19 passed, 0 failed
+python tests/test_risk.py                              92 passed, 0 failed
+python tests/test_governor_feed.py                     26 passed, 0 failed
+python tests/test_lifecycle.py                         52 passed, 0 failed
+```
+
+The one failure is `the trading universe is the three named instruments`:
+`config.trading_universe()` now returns `['XAUUSD']` for the gold-only paper
+test. It fails identically at `f4715f1` (baseline for this file: 123 passed,
+1 failed), so it is not caused by this batch and is not fixed here.
+
+**What was not done.**
+
+- No account, position, journal or database edit. `logs/governor.json` was
+  read only.
+- D16 is still open: the stored `cumulative_realised_pnl` (186.35) still
+  disagrees with the account's net (-140.54). D17 fixes the ceiling's
+  baseline, not the cumulative record.
+- No restart and no engine started, so nothing is running this change yet.
+- No full suite. No second defect started. The pre-existing universe
+  assertion is left as found.
+
+**Rollback.** `git revert <this commit>`. Reverting `risk/governor.py` alone
+restores the old seeding; the new test section then fails again.
+
+**Commit.** `git log --grep='D17: opening balance'`.

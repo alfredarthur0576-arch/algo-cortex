@@ -323,6 +323,37 @@ class Governor:
 
                 return None
 
+            # The provider reports the CURRENT balance, not the opening
+            # one. If today's first event was a close, the account has
+            # already moved by that profit or loss, and using the live
+            # figure as the baseline would put the same loss inside both
+            # the baseline and realised_pnl: a -150 close on a 10,000 day
+            # would shrink the ceiling to 3% of 9,850 = 295.50, while a
+            # +200 win would loosen it to 306.00 and hand back room the
+            # day never had.
+            #
+            # The rollover cannot seed the figure itself. The singleton
+            # is constructed at import time, before paper.persistence
+            # has restored the account, so a balance read there is the
+            # 10,000 default rather than the account's real position.
+            # Recovering it here, by subtracting today's realised total
+            # from the live balance, works on every path and at any
+            # point in the day.
+            #
+            # Only the provider's figure is adjusted. An explicit
+            # `balance` argument is already the opening figure its
+            # caller means.
+            try:
+                realised = float(self.state.get("realised_pnl") or 0.0)
+            except (TypeError, ValueError):
+                realised = 0.0
+
+            if realised:
+                try:
+                    balance = float(balance) - realised
+                except (TypeError, ValueError):
+                    pass
+
         if not _usable_balance(balance):
             self.opening_balance_error = (
                 "the account reported no usable balance"
