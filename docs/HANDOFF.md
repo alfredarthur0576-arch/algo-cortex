@@ -5893,3 +5893,50 @@ the first assertion fails because the explorer halt was never read.
 regression in the experiment halt).
 
 **Commit.** `git log --grep='S0-3'`.
+
+---
+
+## 0zb. Stage 0a item 2 - S0-7: manual orders are tagged `origin="manual"`
+
+> **Stage 0a, item 2 of 4.** `MT5_ENABLED` stayed `False`; no MT5
+> connection, no order, no config change, no restart.
+
+**Defect.** `execution/paper_backend.py` `place()` called
+`broker.open_position(...)` without an `origin`, so every dashboard/order-path
+fill inherited the broker's default `origin="bot"`. `core.manual` already
+tagged its own fills `manual`, but the order path did not. A manual trade was
+therefore counted as evidence about the strategy for its whole life,
+including after it closed.
+
+**Change.** `PaperBackend.place()` now passes `origin="manual"`. The broker
+carries `origin` into `to_dict()` and into the closed record, so the tag
+survives the close. No change to the sample rule was needed:
+`paper.metrics.in_sample()` already requires `origin == bot` and treats an
+untagged record as bot (historical records keep counting).
+
+**Why the paper path specifically.** The scanner and autopilot call
+`paper.broker` directly and never route through the execution selector. Every
+order that reaches `PaperBackend` comes from the dashboard's order endpoint,
+i.e. a person.
+
+**Files.** `execution/paper_backend.py`, new `tests/test_manual_origin.py`.
+
+**Test that can fail.** `tests/test_manual_origin.py` drives the real
+`PaperBackend.place()` against an in-memory broker with an injected quote,
+asserts the open position is `manual`, closes it, asserts the closed record
+inherits `manual`, and asserts `metrics.in_sample` excludes it while a
+bot-opened control still counts and an untagged record still counts as bot.
+On the old code the first origin assertion fails (`bot`).
+
+**Result.** `python tests/test_manual_origin.py` -> 9 passed, 0 failed.
+`python tests/test_autopilot.py` -> 92 passed, 0 failed.
+
+**Pre-existing failure confirmed, not caused here.** `python
+tests/test_execution.py` reports 197 passed, 1 failed: "every paper position
+key is present in the mt5 shape", missing `origin`, `profile`, `version`,
+`setup_id`, etc. The same run at `0b30c67` in a detached worktree produced
+197 passed, 1 failed with the same list. Filling those keys requires the
+broker-to-intent mapping (S0-5), because an MT5 position's origin cannot be
+inferred from its magic: the dashboard sets `MT5_MAGIC` on manual orders too.
+
+**Commit.** `git log --grep='S0-7'`.

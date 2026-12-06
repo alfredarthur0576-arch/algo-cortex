@@ -209,6 +209,18 @@ class PaperBackend:
             take_profit=request.take_profit,
             pattern_names=["MANUAL"],
             signal_id=request.idempotency_key,
+            # Every order that reaches this backend came from a person
+            # through the dashboard's order endpoint: the scanner and
+            # autopilot call paper.broker directly and never route
+            # through the selector. Without this the position inherited
+            # the broker's default origin="bot", so a manual trade was
+            # counted as evidence about the strategy and shown as a bot
+            # trade for its whole life, including after it closed.
+            #
+            # `core.manual` already tags its own fills this way; this is
+            # the same rule at the order-path entry point, and it is
+            # stamped at open so the closed record inherits it.
+            origin="manual",
         )
 
         result = OrderResult(
