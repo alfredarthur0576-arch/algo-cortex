@@ -39,6 +39,7 @@ from paper.broker import BOT, get_broker
 from providers import resolver
 from storage.db import get_db
 from execution.mt5_autopilot import get_route
+from core import scan_decisions
 
 
 # ============================================================
@@ -1112,6 +1113,29 @@ class Scanner:
                 "scan_id": signal.get("scan_id"),
                 "regime": (signal.get("regime") or {}).get("regime"),
             }
+
+            # Persistent, throttled logging of the scan decision.
+            # Never raises: a failure here cannot stop the scanner.
+            try:
+                quality = self._decisions[canonical].get("quality") or {}
+                confidence = self._decisions[canonical].get("confidence") or {}
+                raw_decision = self._decisions[canonical].get("decision")
+
+                scan_decisions.write({
+                    "timestamp": time.time(),
+                    "instrument": canonical,
+                    "direction": self._decisions[canonical].get("direction"),
+                    "score": self._decisions[canonical].get("score"),
+                    "confidence": confidence.get("score") if isinstance(confidence, dict) else None,
+                    "confidence_bar": self._decisions[canonical].get("confidence_bar"),
+                    "decision": "PASSED" if raw_decision == "SIGNAL" else "BLOCKED",
+                    "blocking_rule": self._decisions[canonical].get("blocking_rule"),
+                    "quality": quality,
+                    "missing_factors": quality.get("missing") if isinstance(quality, dict) else None,
+                })
+
+            except Exception:
+                pass
 
             # Log the scan either way.
             try:
