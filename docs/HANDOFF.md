@@ -139,6 +139,27 @@ a typical `9.8151` stop at 0.01 lots is **$9.82 = 32.7%** of balance;
 the 3% daily limit is **$0.90**; the 40% `MAX_STOP_RISK` cap is
 **$12.00**. Those remain unverified until `477958804 / Perez` is loaded.
 
+### 2b. Re-check 2026-12-07 08:40 UTC - still the wrong account
+
+After the operator reported the configured EXNESS terminal was logged into
+`477958804 / Perez`, a fresh read-only `account_info()` was taken at
+`08:40:32 UTC`. It still returned:
+
+```
+account  817****474 / Zero / Exness-MT5Trial10 / 677396.21 / 677396.21
+terminal MetaTrader 5 EXNESS, connected, trade_allowed=True
+positions 0, orders 0
+```
+
+`C:\Program Files\MetaTrader 5 EXNESS\config\common.ini` still reads
+`Login=81753474`, `Server=Exness-MT5Trial10`. The EXNESS terminal process is
+PID `16236`, started `2026-12-07 08:19:39`. The plain `MetaTrader 5`
+terminal (PID `10584`) is a separate installation.
+
+The route was **not armed**, no preflight pass was attempted beyond this
+account read, and no order was sent. The blocker is unchanged: the
+dedicated account is not loaded into the configured terminal.
+
 ### 3. Runtime note
 
 The app process on `127.0.0.1:8000` (PID `18072`) started at `00:52`, before
