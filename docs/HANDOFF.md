@@ -205,6 +205,32 @@ stopping the bot:
   preflight re-run (every check PASS), and the route re-armed. No order
   was sent by START or by these notes.
 
+### 9. CONFIDENCE_BAR lowered 55.0 -> 45.0 (commit `59340e9`)
+
+Threshold-only change at the operator's request so the strategy takes more
+trades. No gate removed or bypassed.
+
+- `core/decision.py`: `CONFIDENCE_BAR = 45.0` (was 55.0). Revert: set it
+  back to 55.0.
+- `experiment.py`: `SHIPPED["CONFIDENCE_BAR"]` updated to 45.0 to match, so
+  experiment `off()` restores the new shipped value instead of silently
+  reverting to 55.0. The experiment profile's own target was already 45.0.
+- Quality minimums unchanged: `core/decision.py QUALITY_FLOOR = 4` and
+  `core/quality_checklist.py` `RANGE_MINIMUM = 4`, `TREND_MINIMUM = 7`.
+- Tests updated for the new shipped value: `test_confidence_gate 32/0`,
+  `test_experiment_restart 45/0`, `test_experiment_env 28/0`,
+  `test_experiment_profile 30/0`, `test_explorer_wall 62/0`,
+  `test_mig 165/0`, plus `test_mt5_autopilot 243/0`, `test_autopilot 95/0`,
+  `test_stage0a_mt5 95/0`, `test_scan_decisions_logging 27/0` (all unarmed).
+  Pre-existing failures unchanged and verified against the old code by
+  stash: `test_confidence_propagation` 1 ERROR (`KeyError: 'name'` in
+  `core/session.py` via its mock) and `test_entry_improvements` 3
+  gate_policy count failures.
+- Route was disarmed before tests, app restarted once at 0 positions,
+  preflight re-run (every check PASS), route re-armed. Live check after
+  restart: gold confidence 61.26 still BLOCKED by QUALITY_CHECKLIST
+  (2/5, needs 4) — the quality floor still binds. No order sent.
+
 ---
 
 ## 0w. 2026-12-07 - GUARDED EXNESS DEMO ROUTE, STILL UNARMED
