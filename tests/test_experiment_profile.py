@@ -98,7 +98,10 @@ def test_on_then_off_restores_every_value_exactly():
                             before_config["ENTRY_LOCATION_ATR"]))
         check("on: the floor did NOT move", dec.QUALITY_FLOOR == before_dec[0],
               "%s vs %s" % (dec.QUALITY_FLOOR, before_dec[0]))
-        check("on: the bar moved", dec.CONFIDENCE_BAR != before_dec[1])
+        check("on: the bar is at the experimental target",
+              dec.CONFIDENCE_BAR == experiment.RELAXATIONS["CONFIDENCE_BAR"],
+              "%s vs %s" % (dec.CONFIDENCE_BAR,
+                            experiment.RELAXATIONS["CONFIDENCE_BAR"]))
         check("on: the bar is the experimental 45.0",
               dec.CONFIDENCE_BAR == 45.0, str(dec.CONFIDENCE_BAR))
 

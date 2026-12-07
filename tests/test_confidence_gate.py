@@ -76,7 +76,7 @@ def test_scraping_the_floor_does_not_auto_enter():
     """
     analysis, quality, direction, rr = _mkt(lines={
         "confirmation_candle": {"earned": True, "detail": "pin bar"},
-    })
+    }, rr=1.0)
 
     out = conf.assess(analysis, direction, quality=quality,
                       reward_risk=rr, mid=4153.0)

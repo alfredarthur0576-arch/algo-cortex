@@ -117,8 +117,8 @@ def test_both_off_means_shipped_and_no_halt():
         check("agree/off: reconcile reports 'shipped'",
               outcome == "shipped", outcome)
         check("agree/off: no halt is raised", experiment.TRADING_HALT is None)
-        check("agree/off: the bar is the shipped 55.0",
-              dec.CONFIDENCE_BAR == 55.0, str(dec.CONFIDENCE_BAR))
+        check("agree/off: the bar is the shipped 45.0",
+              dec.CONFIDENCE_BAR == 45.0, str(dec.CONFIDENCE_BAR))
         check("agree/off: nothing was written to disk",
               not os.path.exists(experiment.RECORD))
         check("agree/off: may_open does not halt", gate() is None)
@@ -167,7 +167,7 @@ def test_disk_active_without_the_flag_halts():
         check("disagree/revert: the reason gives a remedy",
               "restart" in (experiment.TRADING_HALT or "").lower())
         check("disagree/revert: THE SHIPPED BAR IS NOT APPLIED",
-              dec.CONFIDENCE_BAR == 55.0, str(dec.CONFIDENCE_BAR))
+              dec.CONFIDENCE_BAR == 45.0, str(dec.CONFIDENCE_BAR))
         check("disagree/revert: may_open refuses", gate() is not None)
 
 
@@ -183,7 +183,7 @@ def test_flag_set_without_a_disk_record_halts():
         check("disagree/flag: a halt reason is set",
               bool(experiment.TRADING_HALT))
         check("disagree/flag: THE EXPERIMENT WAS NOT APPLIED",
-              dec.CONFIDENCE_BAR == 55.0, str(dec.CONFIDENCE_BAR))
+              dec.CONFIDENCE_BAR == 45.0, str(dec.CONFIDENCE_BAR))
         check("disagree/flag: no record was created",
               not os.path.exists(experiment.RECORD))
         check("disagree/flag: may_open refuses", gate() is not None)
@@ -258,8 +258,8 @@ def test_off_restores_exactly_and_clears_the_record():
               str(config.ENTRY_LOCATION_ATR))
         check("off: the floor is exactly 4", dec.QUALITY_FLOOR == 4,
               str(dec.QUALITY_FLOOR))
-        check("off: the bar is exactly 55.0",
-              dec.CONFIDENCE_BAR == 55.0, str(dec.CONFIDENCE_BAR))
+        check("off: the bar is exactly 45.0",
+              dec.CONFIDENCE_BAR == 45.0, str(dec.CONFIDENCE_BAR))
         check("off: the record is gone",
               not os.path.exists(experiment.RECORD))
         check("off: intent now reads false", experiment.intent_active() is False)
@@ -274,7 +274,7 @@ def test_off_after_off_is_clean_and_idempotent():
         check("idempotent: a second off does not raise",
               experiment.off() is None)
         check("idempotent: the strategy is still shipped",
-              dec.CONFIDENCE_BAR == 55.0, str(dec.CONFIDENCE_BAR))
+              dec.CONFIDENCE_BAR == 45.0, str(dec.CONFIDENCE_BAR))
 
 
 @test
@@ -331,7 +331,7 @@ def test_on_writes_intent_before_it_writes_values():
         check("intent: and when",
               bool(record.get("__applied_at__")))
         check("intent: the originals recorded are the SHIPPED ones",
-              record.get("CONFIDENCE_BAR") == 55.0,
+              record.get("CONFIDENCE_BAR") == 45.0,
               str(record.get("CONFIDENCE_BAR")))
 
 

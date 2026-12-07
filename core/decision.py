@@ -113,7 +113,12 @@ QUALITY_FLOOR = 4
 # not merely enough lines ticked. Measured, not guessed: see
 # reports/CONFIDENCE_SCAN.txt for the distribution this threshold
 # sits in.
-CONFIDENCE_BAR = 55.0
+#
+# 2026-12-07: lowered 55.0 -> 45.0 at the operator's request so the
+# strategy takes more trades. This is a STRATEGY threshold only; no
+# gate was removed or bypassed. To revert, set this back to 55.0 (and
+# experiment.SHIPPED["CONFIDENCE_BAR"] to 55.0 to match).
+CONFIDENCE_BAR = 45.0
 from core import quality_checklist
 from core import session_gate
 from core import session as session_filters

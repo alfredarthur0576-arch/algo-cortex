@@ -77,7 +77,7 @@ def _probe(env_flag):
             os.remove(record)
         if env_flag is not None:
             state = {"ENTRY_LOCATION_ATR": 0.35, "QUALITY_FLOOR": 4,
-                     "CONFIDENCE_BAR": 55.0, "__intent__": "active"}
+                     "CONFIDENCE_BAR": 45.0, "__intent__": "active"}
             os.makedirs(os.path.dirname(record), exist_ok=True)
             with open(record, "w", encoding="utf-8") as handle:
                 json.dump(state, handle)
@@ -115,12 +115,14 @@ def test_a_fresh_process_with_the_flag_gets_the_experiment_values():
     # The profile is ONE variable. If a future edit ever re-adds the ATR
     # or the floor, this fails - which is the point of stating it here
     # rather than only asserting what did change. Compared against the
-    # SHIPPED values, which is the baseline that matters.
+    # SHIPPED values, which is the baseline that matters. Since
+    # 2026-12-07 the shipped bar IS 45.0 (lowered from 55.0), so the
+    # experimental bar no longer differs from shipped.
     differing = [k for k, shipped in (("atr", 0.35), ("floor", 4),
-                                      ("bar", 55.0))
+                                      ("bar", 45.0))
                  if data[k] != shipped]
-    check("env: exactly one setting differs from shipped",
-          differing == ["bar"], "differing=%s" % differing)
+    check("env: NO setting differs from shipped (bar lever shipped at 45.0)",
+          differing == [], "differing=%s" % differing)
 
 
 @test
@@ -134,7 +136,7 @@ def test_a_fresh_process_without_the_flag_gets_the_shipped_values():
     check("default: ENTRY_LOCATION_ATR is 0.35", data["atr"] == 0.35,
           str(data["atr"]))
     check("default: QUALITY_FLOOR is 4", data["floor"] == 4, str(data["floor"]))
-    check("default: CONFIDENCE_BAR is 55.0", data["bar"] == 55.0,
+    check("default: CONFIDENCE_BAR is 45.0", data["bar"] == 45.0,
           str(data["bar"]))
 
 
@@ -214,7 +216,7 @@ def test_off_restores_the_shipped_behaviour():
             check("restore: ATR back to 0.35", after["atr"] == 0.35,
                   str(after["atr"]))
             check("restore: floor back to 4", after["floor"] == 4)
-            check("restore: bar back to 55.0", after["bar"] == 55.0,
+            check("restore: bar back to 45.0", after["bar"] == 45.0,
                   str(after["bar"]))
             check("restore: MT5 still disabled", after["mt5"] is False)
     finally:

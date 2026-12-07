@@ -126,7 +126,11 @@ RELAXATIONS = {
 SHIPPED = {
     "ENTRY_LOCATION_ATR": 0.35,
     "QUALITY_FLOOR": 4,
-    "CONFIDENCE_BAR": 55.0,
+    # 45.0 since 2026-12-07 (was 55.0): the shipped bar was lowered
+    # with the operator's request, so the restore target lowered with
+    # it. Reverting means setting both this and
+    # core.decision.CONFIDENCE_BAR back to 55.0.
+    "CONFIDENCE_BAR": 45.0,
 }
 
 # Asserted unchanged by the tests. Listed so a future edit that
