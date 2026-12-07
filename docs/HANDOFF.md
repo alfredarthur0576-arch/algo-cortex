@@ -231,6 +231,35 @@ trades. No gate removed or bypassed.
   restart: gold confidence 61.26 still BLOCKED by QUALITY_CHECKLIST
   (2/5, needs 4) — the quality floor still binds. No order sent.
 
+### 10. Bot-only Startup flat + persistent profit-only close (commits `ca8a183`, `80f4694`)
+
+Found live: the profit rule closed the operator's manual 1.5-lot SELL at
++$49.05 gross, but the closing deal carried the bot's magic, so the ledger
+halted `UNRECONCILED_DEAL` and counted manual profit as bot realised.
+
+- `ca8a183`: backend closes now send the *position's own* magic
+  (`build_close_request(magic=...)`, threaded through `close()`/`_close()`;
+  `close_any` passes the found magic), and `mt5_ledger.sync` skips bot-magic
+  closing deals whose opening deal was manual — never recorded, never in
+  realised P&L, never a halt. Regression tests included (246/0).
+- `80f4694`: preflight Startup-flat / No-pending-orders are now **bot-only**
+  (magic `20260001`); manual positions/orders are reported as present and
+  ignored. A bot-magic position still blocks START. Tests: manual position
+  + manual pending order pass and START arms; bot-magic position blocks
+  (253/0).
+- `config.MT5_ROUTE_CLOSE_PROFIT_USD = 1.0` persisted (loss stays `None`):
+  while armed, any position (bot or manual) whose floating profit reaches
+  +$1.00 is closed, one per scan pass. Status exposes both thresholds.
+- The existing halt from the pre-fix close was cleared with
+  `CLEAR MT5 HALT` after the fix deployed; that one manual closure remains
+  in today's ledger closures (realised +49.05 shown) — cosmetic on a
+  profitable day, loss_used stays 0.
+- After commit: app restarted once, preflight PASS with the operator's
+  manual SELL 0.01 open, route armed, profit rule live from config. The
+  manual ticket (644670053, opened 3757.945) was then closed **by the
+  profit rule itself** at 3750.467: gross +$7.48, net +$7.37, closing-deal
+  magic 0, route NOT halted. No manual touch by anyone.
+
 ---
 
 ## 0w. 2026-12-07 - GUARDED EXNESS DEMO ROUTE, STILL UNARMED
