@@ -108,6 +108,37 @@ returns `81753474 / Zero / 677396.21 / Exness-MT5Trial10`, DEMO. The plain
 `MT5_ROUTE_PHONE_LOGINS`. The route stays unarmed until the dedicated
 account is actually loaded into the configured terminal.
 
+### 2a. Preflight result (read-only, temporary ledger)
+
+Run against the configured terminal with `DATA_DIR` pointed at a temp
+directory, so no real ledger or lock was created. One check failed:
+
+```
+PASS  Demo only flag / Live account disabled / Contest account disabled
+PASS  Master trading switch / Fixed 0.01 lot / Standard profile only
+PASS  No armed route lock / Paper route separate / Terminal
+PASS  Demo proof / Exact server (Exness-MT5Trial10)
+FAIL  Dedicated demo account: Login *****474 is on the phone-account
+      blocklist. The bot must run on a DEDICATED demo account.
+PASS  Algo Trading / Account readable / Trading permissions
+PASS  Expert permissions / Startup flat / No pending orders
+PASS  Broker symbol / Symbol facts / Volume limits
+PASS  Stop-risk budget / Risk ledger / Risk gates / Daily loss limit
+PASS  Ledger persisted / Risk data readable / Unresolved orders
+```
+
+Observed account: `*****474 / Zero / Exness-MT5Trial10`, balance
+`677396.21`, free margin `677396.21`, 0 positions, 0 pending orders,
+DEMO, `trade_allowed=true`, `trade_expert=true`, Algo Trading on.
+Symbol facts: `XAUUSDz`, min/step/max `0.01/0.01/200.0`, contract
+`100`, leverage `500`, stops/freeze `0`, spread `20` points, digits `3`.
+
+Because the account is wrong, the reported stop-risk budget is computed
+against `677396.21` and is not the $30 figure. At the intended $30:
+a typical `9.8151` stop at 0.01 lots is **$9.82 = 32.7%** of balance;
+the 3% daily limit is **$0.90**; the 40% `MAX_STOP_RISK` cap is
+**$12.00**. Those remain unverified until `477958804 / Perez` is loaded.
+
 ### 3. Runtime note
 
 The app process on `127.0.0.1:8000` (PID `18072`) started at `00:52`, before
