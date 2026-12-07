@@ -1868,6 +1868,69 @@ class MT5Route:
                 "venue": VENUE,
             }
 
+    def close_any(self, ticket, reason="OPERATOR CLOSE"):
+        """
+        Close one position by ticket, regardless of who opened it.
+
+        Unlike `close_owned`, this does NOT check the magic number: a
+        position opened by the operator from a phone, or by any other
+        source, can be closed here. The route never opens such a
+        position, but it may close one at the operator's request.
+
+        The broker's own stop loss and take profit remain in place; this
+        is an operator-initiated flatten, not a strategy exit.
+        """
+        with self._lock:
+            try:
+                positions = self._read_positions(self._binding())
+
+            except LedgerError as error:
+                return {
+                    "ok": False,
+                    "reason": error.reason,
+                    "code": error.code,
+                    "ticket": None,
+                }
+
+            found = next(
+                (p for p in positions
+                 if int(p.get("ticket") or 0) == int(ticket)),
+                None,
+            )
+
+            if found is None:
+                return {
+                    "ok": False,
+                    "reason": f"No open position with ticket {ticket}.",
+                    "code": "NOT_OPEN",
+                    "ticket": None,
+                }
+
+            result = self.backend.close(int(ticket), reason=reason)
+
+            if result.ok:
+                self.reconcile()
+
+            audit.record(
+                "route_close_any",
+                extra={
+                    "venue": VENUE,
+                    "ticket": int(ticket),
+                    "magic": int(found.get("magic") or 0),
+                    "reason": reason,
+                    "ok": bool(result.ok),
+                    "retcode": result.retcode,
+                },
+            )
+
+            return {
+                "ok": bool(result.ok),
+                "reason": result.reason,
+                "code": result.retcode,
+                "ticket": int(ticket) if result.ok else None,
+                "venue": VENUE,
+            }
+
     def confirm_first_order(self, confirm):
         """
         Release the first-order hold, after the operator has seen the
@@ -1975,6 +2038,11 @@ class MT5Route:
                     ),
                     "unexpected_positions": len(
                         snapshot.get("unexpected_positions") or []
+                    ),
+                    "bot_positions": snapshot.get("bot_positions") or [],
+                    "all_positions": (
+                        (snapshot.get("bot_positions") or [])
+                        + (snapshot.get("unexpected_positions") or [])
                     ),
                     "halted": snapshot.get("halted"),
                     "halt_reason": snapshot.get("halt_reason"),

@@ -1143,6 +1143,13 @@ MT5_ROUTE_FIXED_LOTS = 0.01
 # never produce a second one, even after the first has closed.
 MT5_ROUTE_MAX_POSITIONS = 1
 
+# P&L thresholds for closing ANY position (bot or manual), checked on
+# every scan pass while the route is armed. Default None means disabled
+# so existing behaviour is unchanged until the operator sets them.
+# Values are in USD, applied to the position's current profit/loss.
+MT5_ROUTE_CLOSE_LOSS_USD = None
+MT5_ROUTE_CLOSE_PROFIT_USD = None
+
 # Pre-send STOP-RISK cap (SAFETY). An order is refused if the broker
 # stop would lose more than this percentage of the CURRENT account
 # balance. The check fails closed: if the balance, the contract size

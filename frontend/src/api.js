@@ -111,6 +111,16 @@ export const api = {
       ticket,
       reason,
     }),
+  // Close any position by ticket, regardless of who opened it. The
+  // route never opens non-bot positions, but the operator may close
+  // one at any time (phone trade, losing position, profitable trade,
+  // whatever).
+  mt5CloseAny: (ticket, reason) =>
+    post('/api/control/mt5-route', {
+      action: 'close-any',
+      ticket,
+      reason,
+    }),
   // Every position the bot opened and every one it closed, with the
   // entry, stop, target and reason. This is the record you read to
   // find out whether the strategy works.

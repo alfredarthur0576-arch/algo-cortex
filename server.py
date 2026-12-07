@@ -824,11 +824,50 @@ def _apply_mt5_route(body):
             int(ticket), reason=body.get("reason") or "ROUTE EXIT",
         )
 
+    if action == "close-any":
+        ticket = body.get("ticket")
+
+        if not ticket:
+            return {
+                "ok": False,
+                "reason": "No ticket supplied.",
+            }
+
+        return route.close_any(
+            int(ticket), reason=body.get("reason") or "OPERATOR CLOSE",
+        )
+
+    if action == "set-thresholds":
+        from execution.mt5_autopilot import config as _config
+
+        loss = body.get("close_loss_usd")
+        profit = body.get("close_profit_usd")
+
+        if loss is not None:
+            _config.MT5_ROUTE_CLOSE_LOSS_USD = (
+                float(loss) if loss != "" else None
+            )
+        if profit is not None:
+            _config.MT5_ROUTE_CLOSE_PROFIT_USD = (
+                float(profit) if profit != "" else None
+            )
+
+        return {
+            "ok": True,
+            "reason": (
+                f"Close-loss threshold: ${_config.MT5_ROUTE_CLOSE_LOSS_USD}; "
+                f"close-profit threshold: ${_config.MT5_ROUTE_CLOSE_PROFIT_USD}."
+            ),
+            "close_loss_usd": _config.MT5_ROUTE_CLOSE_LOSS_USD,
+            "close_profit_usd": _config.MT5_ROUTE_CLOSE_PROFIT_USD,
+        }
+
     return {
         "ok": False,
         "reason": (
             'Unknown action. Use "status", "preflight", "start", '
-            '"stop", "clear-halt", "confirm-first" or "close-owned".'
+            '"stop", "clear-halt", "confirm-first", "close-owned", '
+            '"close-any" or "set-thresholds".'
         ),
     }
 

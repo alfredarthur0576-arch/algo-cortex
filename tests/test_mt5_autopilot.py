@@ -1068,6 +1068,31 @@ close_result = route.close_owned(9103, reason="MANUAL POSITION TEST")
 check("close_owned refuses a manual position", close_result["ok"] is False)
 check("  and names NOT_OWNED", close_result.get("code") == "NOT_OWNED")
 
+# close_any closes any position regardless of magic number.
+# A manual position (magic 0, e.g. from a phone) can be closed by the
+# route at the operator's request.
+close_result = route.close_any(9103, reason="MANUAL POSITION TEST")
+check("close_any closes a manual position", close_result["ok"] is True)
+check("  and returns the ticket", close_result.get("ticket") == 9103)
+check("  and sent the close order", sent(fake) == 1)
+
+# close_any also closes a bot-owned position.
+fake, route, ledger = install()
+route.start()
+fake.__state__["positions"].append(
+    open_position_at(9104, config.MT5_MAGIC)
+)
+close_result = route.close_any(9104, reason="BOT POSITION TEST")
+check("close_any closes a bot position", close_result["ok"] is True)
+check("  and returns the ticket", close_result.get("ticket") == 9104)
+
+# close_any refuses a non-existent ticket.
+fake3, route3, ledger3 = install()
+close_result = route3.close_any(99999, reason="NONEXISTENT TEST")
+check("close_any refuses a non-existent ticket", close_result["ok"] is False)
+check("  and names NOT_OPEN", close_result.get("code") == "NOT_OPEN")
+check("  and sends no order", sent(fake3) == 0)
+
 
 # ---- fail-closed on a changed terminal, mid-session --------------
 #

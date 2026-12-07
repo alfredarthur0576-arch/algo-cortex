@@ -406,6 +406,61 @@ export default function Control({ toast, reload }) {
   const routeOn = route.armed === true || route.enabled === true;
   const routeRisk = route.risk || {};
   const routeAccount = route.account || {};
+  const [closeLossUsd, setCloseLossUsd] = useState(
+    routeRisk.close_loss_usd ?? ''
+  );
+  const [closeProfitUsd, setCloseProfitUsd] = useState(
+    routeRisk.close_profit_usd ?? ''
+  );
+
+  const updateThresholds = async () => {
+    setMt5Busy(true);
+    setMt5Notice(null);
+
+    try {
+      const result = await api.setMt5Route('set-thresholds', {
+        close_loss_usd: closeLossUsd === '' ? null : closeLossUsd,
+        close_profit_usd: closeProfitUsd === '' ? null : closeProfitUsd,
+      });
+
+      setMt5Notice({
+        kind: result.ok ? 'ok' : 'err',
+        text: result.reason || 'Thresholds updated.',
+      });
+
+      mt5.reload();
+      reloadControl();
+      reload();
+    } catch (error) {
+      setMt5Notice({ kind: 'err', text: String(error) });
+    } finally {
+      setMt5Busy(false);
+    }
+  };
+
+  const closeAnyPosition = async (ticket, reason) => {
+    setMt5Busy(true);
+    setMt5Notice(null);
+
+    try {
+      const result = await api.mt5CloseAny(ticket, reason || 'OPERATOR CLOSE');
+
+      setMt5Notice({
+        kind: result.ok ? 'ok' : 'err',
+        text:
+          result.reason ||
+          (result.ok ? 'Position closed.' : 'The route refused the close.'),
+      });
+
+      mt5.reload();
+      reloadControl();
+      reload();
+    } catch (error) {
+      setMt5Notice({ kind: 'err', text: String(error) });
+    } finally {
+      setMt5Busy(false);
+    }
+  };
 
   const runRoute = async (action, extra) => {
     setMt5Busy(true);
@@ -839,6 +894,118 @@ export default function Control({ toast, reload }) {
             <span className="v">{route.passes ?? 0}</span>
           </div>
         </div>
+
+        {/* ---- P&L thresholds for closing any position ---- */}
+        <div
+          className="row spread"
+          style={{ marginTop: 14, marginBottom: 12, padding: 10, background: 'var(--bg2)', borderRadius: 6 }}
+        >
+          <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>
+            Close any position (bot or manual)
+          </div>
+          <div className="row" style={{ gap: 8, marginBottom: 8 }}>
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              placeholder="Close on loss $USD"
+              value={closeLossUsd}
+              onChange={(e) => setCloseLossUsd(e.target.value)}
+              style={{
+                flex: 1,
+                padding: '6px 8px',
+                fontSize: 13,
+                border: '1px solid var(--border)',
+                borderRadius: 4,
+                background: 'var(--bg)',
+              }}
+            />
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              placeholder="Close on profit $USD"
+              value={closeProfitUsd}
+              onChange={(e) => setCloseProfitUsd(e.target.value)}
+              style={{
+                flex: 1,
+                padding: '6px 8px',
+                fontSize: 13,
+                border: '1px solid var(--border)',
+                borderRadius: 4,
+                background: 'var(--bg)',
+              }}
+            />
+            <button
+              className="btn"
+              disabled={mt5Busy}
+              onClick={updateThresholds}
+            >
+              Set thresholds
+            </button>
+          </div>
+          <div className="tiny faint">
+            Leave blank to disable. Checked every scan pass while the
+            route is armed. One position is closed per pass.
+          </div>
+        </div>
+
+        {/* ---- All positions (bot and manual) with close-any ---- */}
+        {(routeRisk.all_positions || []).length > 0 && (
+          <div style={{ marginTop: 12 }}>
+            <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>
+              Open positions — close any ticket
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {(routeRisk.all_positions || []).map((p) => (
+                <div
+                  key={p.ticket}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '6px 10px',
+                    background: 'var(--bg2)',
+                    borderRadius: 6,
+                    border: '1px solid var(--border)',
+                  }}
+                >
+                  <div style={{ flex: 1, fontSize: 13 }}>
+                    <div style={{ fontWeight: 600 }}>
+                      Ticket {p.ticket} · {p.symbol || 'XAUUSDz'}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--faint)' }}>
+                      {p.magic === 20260001 ? 'Bot' : 'Manual'} ·{' '}
+                      {p.type === 0 ? 'BUY' : 'SELL'} · {p.volume ?? 0.01} lots
+                      · entry {p.price_open ?? '—'}
+                    </div>
+                    <div>
+                      SL {p.sl ?? '—'} · TP {p.tp ?? '—'} ·
+                      {'profit' in p
+                        ? `$${Number(p.profit).toFixed(2)}`
+                        : 'P&L —'}
+                    </div>
+                  </div>
+                  <button
+                    className="btn danger"
+                    disabled={mt5Busy}
+                    onClick={() =>
+                      closeAnyPosition(
+                        p.ticket,
+                        window.prompt(
+                          `Close ticket ${p.ticket}? Reason (optional):`,
+                          'OPERATOR CLOSE'
+                        ) || 'OPERATOR CLOSE'
+                      )
+                    }
+                  >
+                    Close
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {route.unknown && (
           <div className="notice warn" style={{ marginTop: 12 }}>

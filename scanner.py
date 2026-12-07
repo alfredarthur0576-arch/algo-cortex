@@ -1416,9 +1416,63 @@ class Scanner:
             # this pass was running. Record it before the next scan so
             # the ledger and the cooldown are current.
             try:
-                route.reconcile()
+                snapshot = route.reconcile()
             except Exception:
-                pass
+                snapshot = None
+
+            # ---- P&L threshold close -------------------------------
+            #
+            # If the operator set a close-loss or close-profit threshold,
+            # close any position (bot or manual) that hits it. Runs on
+            # every pass while the route is armed, so a position that
+            # moves against the operator is flattened without waiting
+            # for the operator to click. One close per pass to avoid
+            # churn; the next pass will catch the next one.
+            if snapshot:
+                try:
+                    loss_usd = config.MT5_ROUTE_CLOSE_LOSS_USD
+                    profit_usd = config.MT5_ROUTE_CLOSE_PROFIT_USD
+
+                    if loss_usd is not None or profit_usd is not None:
+                        for position in (
+                            (snapshot.get("bot_positions") or [])
+                            + (snapshot.get("unexpected_positions") or [])
+                        ):
+                            pnl = float(position.get("profit") or 0.0)
+                            ticket = int(position.get("ticket") or 0)
+
+                            should_close = False
+                            reason = ""
+
+                            if (
+                                loss_usd is not None
+                                and pnl <= -abs(float(loss_usd))
+                            ):
+                                should_close = True
+                                reason = (
+                                    f"Position down ${abs(pnl):.2f}, "
+                                    f"loss threshold ${abs(loss_usd):.2f}."
+                                )
+                            elif (
+                                profit_usd is not None
+                                and pnl >= abs(float(profit_usd))
+                            ):
+                                should_close = True
+                                reason = (
+                                    f"Position up ${pnl:.2f}, "
+                                    f"profit threshold ${abs(profit_usd):.2f}."
+                                )
+
+                            if should_close:
+                                try:
+                                    route.close_any(ticket, reason=reason)
+                                except Exception:
+                                    pass
+                                break
+
+                except Exception:
+                    # P&L closing must never stop the scanner.
+                    pass
 
         # A new candle may have closed during this pass, so the
         # chart cache is dropped rather than served stale for its

@@ -47,7 +47,7 @@ print("SCAN DECISION LOGGING")
 print("=" * 76)
 
 import config
-from logs import scan_decisions
+from core import scan_decisions
 
 # ---------------------------------------------------------------------------
 # Point the log at a temp file so we don't pollute the real logs dir.
