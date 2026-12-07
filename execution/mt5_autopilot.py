@@ -107,6 +107,33 @@ def _account_dict(info):
     }
 
 
+def _symbol_facts(info, account=None):
+    """
+    The broker-side facts preflight reports for the traded symbol.
+
+    Read-only and defensive: a missing field is reported as 0/empty
+    rather than raising, because preflight must show the whole picture
+    and let the individual checks decide what is fatal.
+    """
+    return {
+        "symbol": str(
+            _get(info, "name", "") or _get(info, "symbol", "") or ""
+        ),
+        "volume_min": float(_get(info, "volume_min", 0) or 0),
+        "volume_step": float(_get(info, "volume_step", 0) or 0),
+        "volume_max": float(_get(info, "volume_max", 0) or 0),
+        "contract_size": float(_get(info, "trade_contract_size", 0) or 0),
+        "leverage": int(_get(account, "leverage", 0) or 0),
+        "stops_level": int(_get(info, "trade_stops_level", 0) or 0),
+        "freeze_level": int(_get(info, "trade_freeze_level", 0) or 0),
+        "spread_points": int(_get(info, "spread", 0) or 0),
+        "digits": int(_get(info, "digits", 0) or 0),
+        "point": float(_get(info, "point", 0) or 0),
+        "bid": float(_get(info, "bid", 0) or 0),
+        "ask": float(_get(info, "ask", 0) or 0),
+    }
+
+
 def _position_dict(position):
     return {
         "ticket": int(_get(position, "ticket", 0) or 0),
@@ -598,6 +625,9 @@ class MT5Route:
         mt5 = None
         account = None
         market = None
+        facts = None
+        stop_risk = None
+        algo_on = None
 
         try:
             mt5 = self._binding()
@@ -680,17 +710,50 @@ class MT5Route:
                 )
 
             try:
+                terminal = mt5.terminal_info()
+
+            except Exception:
+                terminal = None
+
+            algo_on = bool(_get(terminal, "trade_allowed", False))
+
+            self._check(
+                checks, "Algo Trading", algo_on,
+                "Algo Trading is enabled in the terminal."
+                if algo_on else
+                "Algo Trading is OFF. Enable it in Tools > Options > "
+                "Expert Advisors before arming.",
+            )
+
+            try:
                 market = self._read_market()
                 account = market["account"]
 
                 self._check(
                     checks, "Account readable", True,
                     f"Balance {account.get('balance')} "
-                    f"{account.get('currency')}.",
+                    f"{account.get('currency')}, free margin "
+                    f"{account.get('margin_free')}.",
+                )
+
+                self._check(
+                    checks, "Trading permissions",
+                    bool(account.get("trade_allowed")),
+                    f"trade_allowed={account.get('trade_allowed')}",
+                )
+
+                self._check(
+                    checks, "Expert permissions",
+                    bool(account.get("trade_expert")),
+                    f"trade_expert={account.get('trade_expert')}",
                 )
 
             except LedgerError as error:
                 self._check(checks, "Account readable", False,
+                            error.reason)
+                self._check(checks, "Trading permissions", False,
+                            error.reason)
+                self._check(checks, "Expert permissions", False,
                             error.reason)
 
         # ---- book ---------------------------------------------
@@ -714,10 +777,26 @@ class MT5Route:
 
             try:
                 symbol, info = self._resolve_symbol(market["mt5"])
+                facts = _symbol_facts(info, account)
 
                 self._check(
                     checks, "Broker symbol", True,
                     f"{config.MT5_ROUTE_SYMBOL} resolves to {symbol}.",
+                )
+
+                self._check(
+                    checks, "Symbol facts",
+                    facts["symbol"] == str(config.MT5_ROUTE_BROKER_SYMBOL)
+                    and facts["volume_min"] > 0
+                    and facts["contract_size"] > 0,
+                    f"{facts['symbol']}: min/step/max "
+                    f"{facts['volume_min']}/{facts['volume_step']}/"
+                    f"{facts['volume_max']}, contract "
+                    f"{facts['contract_size']}, leverage "
+                    f"{facts['leverage']}, stops {facts['stops_level']}, "
+                    f"freeze {facts['freeze_level']}, spread "
+                    f"{facts['spread_points']} pts, digits "
+                    f"{facts['digits']}.",
                 )
 
                 minimum = float(_get(info, "volume_min", 0) or 0)
@@ -731,8 +810,58 @@ class MT5Route:
                     f"{cap}.",
                 )
 
+                balance_now = float(account.get("balance") or 0)
+                typical = float(getattr(
+                    config, "MT5_ROUTE_TYPICAL_STOP_DISTANCE", 0) or 0)
+                contract = float(facts["contract_size"] or 0)
+                risk_usd = typical * contract * cap
+
+                if balance_now > 0 and contract > 0 and risk_usd > 0:
+                    pct = 100.0 * risk_usd / balance_now
+                    stop_cap = (
+                        balance_now
+                        * float(config.MT5_ROUTE_MAX_STOP_RISK_PERCENT)
+                        / 100.0
+                    )
+                    daily_limit = (
+                        balance_now
+                        * float(config.MAX_DAILY_LOSS_PERCENT) / 100.0
+                    )
+                    stop_risk = {
+                        "typical_stop_distance": round(typical, 4),
+                        "lots": cap,
+                        "contract_size": contract,
+                        "risk_usd": round(risk_usd, 2),
+                        "balance": round(balance_now, 2),
+                        "percent_of_balance": round(pct, 1),
+                        "daily_loss_limit_usd": round(daily_limit, 2),
+                        "max_stop_risk_percent": float(
+                            config.MT5_ROUTE_MAX_STOP_RISK_PERCENT),
+                        "max_stop_risk_usd": round(stop_cap, 2),
+                        "within_max_stop_risk": risk_usd <= stop_cap + 1e-9,
+                    }
+
+                    self._check(
+                        checks, "Stop-risk budget", True,
+                        f"Typical stop {typical:.4f} x {contract:g} x "
+                        f"{cap} = ${risk_usd:.2f} at 0.01 lots = "
+                        f"{pct:.1f}% of ${balance_now:.2f}; 3% daily "
+                        f"limit ${daily_limit:.2f}; MAX_STOP_RISK "
+                        f"{config.MT5_ROUTE_MAX_STOP_RISK_PERCENT:.0f}% "
+                        f"= ${stop_cap:.2f}.",
+                    )
+
+                else:
+                    self._check(
+                        checks, "Stop-risk budget", False,
+                        "The balance or contract size is not readable, "
+                        "so the dollar loss at a typical stop cannot be "
+                        "stated.",
+                    )
+
             except LedgerError as error:
                 self._check(checks, "Broker symbol", False, error.reason)
+                self._check(checks, "Symbol facts", False, error.reason)
 
         else:
             self._check(checks, "Startup flat", False,
@@ -741,6 +870,10 @@ class MT5Route:
                         "Pending orders could not be read.")
             self._check(checks, "Broker symbol", False,
                         "The broker symbol could not be verified.")
+            self._check(checks, "Symbol facts", False,
+                        "The symbol facts could not be read.")
+            self._check(checks, "Stop-risk budget", False,
+                        "The balance and symbol facts could not be read.")
 
         # ---- ledger -------------------------------------------
         if market is not None:
@@ -776,6 +909,31 @@ class MT5Route:
                     f", limit {snapshot.get('loss_limit')}.",
                 )
 
+                self._check(
+                    checks, "Ledger persisted",
+                    self.ledger.path.exists(),
+                    f"Ledger file {self.ledger.path} exists after sync."
+                    if self.ledger.path.exists() else
+                    f"Ledger file {self.ledger.path} was not written.",
+                )
+
+                risk_readable = all(
+                    snapshot.get(key) is not None
+                    for key in (
+                        "balance", "equity", "loss_limit", "loss_used",
+                        "day_start_balance", "open_positions",
+                        "pending_orders",
+                    )
+                )
+
+                self._check(
+                    checks, "Risk data readable", risk_readable,
+                    "Balance, equity, loss limit, loss used, day-start "
+                    "balance, positions and orders are all readable."
+                    if risk_readable else
+                    "One or more risk figures could not be read.",
+                )
+
                 if risk_checks:
                     self._last_risk_checks = risk_checks
 
@@ -803,6 +961,9 @@ class MT5Route:
             "login": mask_login(account.get("login")) if account else None,
             "name": account.get("name") if account else None,
             "symbol": config.MT5_ROUTE_BROKER_SYMBOL,
+            "symbol_facts": facts,
+            "stop_risk": stop_risk,
+            "algo_trading": algo_on,
             "canonical": config.MT5_ROUTE_SYMBOL,
             "max_lots": config.MT5_ROUTE_MAX_LOTS,
             "fixed_lots": getattr(config, "MT5_ROUTE_FIXED_LOTS",
@@ -1371,6 +1532,45 @@ class MT5Route:
 
         except LedgerError as error:
             return self._refusal(error.reason, error.code, signal, checks)
+
+        # MAX_STOP_RISK (SAFETY): the broker-held stop is the real loss
+        # if the setup fails, so it is capped against the CURRENT
+        # balance before any request is built. Every missing input is a
+        # refusal, never a default: an unsizeable stop must not pass.
+        try:
+            account_now = mt5.account_info()
+
+        except Exception:
+            account_now = None
+
+        balance_now = float(_get(account_now, "balance", 0) or 0)
+        contract = float(_get(info, "trade_contract_size", 0) or 0)
+        reference = float(
+            _get(info, "ask" if direction == "BUY" else "bid", 0) or 0
+        )
+
+        if balance_now <= 0 or contract <= 0 or reference <= 0:
+            return self._refusal(
+                "MAX_STOP_RISK cannot be sized: the account balance, "
+                "contract size or current quote could not be read. "
+                "Refusing rather than guessing.",
+                "MAX_STOP_RISK", signal, checks,
+            )
+
+        stop_risk_usd = abs(reference - stop_loss) * contract * lots
+        stop_cap_usd = (
+            balance_now
+            * float(config.MT5_ROUTE_MAX_STOP_RISK_PERCENT) / 100.0
+        )
+
+        if stop_risk_usd > stop_cap_usd + 1e-9:
+            return self._refusal(
+                f"MAX_STOP_RISK: the stop would lose ${stop_risk_usd:.2f} "
+                f"at {lots:.2f} lots, above the ${stop_cap_usd:.2f} cap "
+                f"({config.MT5_ROUTE_MAX_STOP_RISK_PERCENT:.0f}% of "
+                f"${balance_now:.2f}). Refusing the order.",
+                "MAX_STOP_RISK", signal, checks,
+            )
 
         # A duplicate protection that does not depend on the broker:
         # the same decision cannot be sent twice in a short window even

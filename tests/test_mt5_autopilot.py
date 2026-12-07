@@ -28,7 +28,13 @@ What is proven
     or a test run; STOP clears it.
   * The persistent ledger halts on the 3% daily loss (realised and
     floating), the daily trade ceiling and the consecutive-loss
-    streak, and survives a reload.
+    streak, and survives a reload. A DAILY_LOSS_LIMIT halt survives
+    the day roll until CLEAR MT5 HALT is typed.
+  * A broker stop that would lose more than MAX_STOP_RISK of the
+    current balance is refused before send; the check fails closed on
+    unreadable balance, contract size or quote.
+  * Preflight reports the symbol facts and the typical stop-risk
+    budget in dollars and as a percent of balance.
   * A rejected send, an ambiguous send and a duplicate are each
     handled without a second send; an ambiguous send is marked UNKNOWN
     and halts the route.
@@ -158,7 +164,8 @@ def make_fake(server="Exness-MT5Trial10", login=90001234, mode="DEMO",
               spread=20, bid=4200.000, ask=4200.020, digits=3,
               point=0.001, volume_min=0.01, volume_max=200.0,
               volume_step=0.01, margin=None, stops=0, freeze=0,
-              trade_allowed=1, trade_expert=1, symbol="XAUUSDz"):
+              trade_allowed=1, trade_expert=1, symbol="XAUUSDz",
+              algo=True):
     """
     A MetaTrader 5 stand-in with just enough surface for the route.
 
@@ -229,9 +236,12 @@ def make_fake(server="Exness-MT5Trial10", login=90001234, mode="DEMO",
         )
 
     def terminal_info():
-        return (
-            types.SimpleNamespace(connected=True, name="Route Fake")
-            if state["initialised"] else None
+        if not account:
+            return None
+
+        return types.SimpleNamespace(
+            connected=True, name="Route Fake",
+            trade_allowed=bool(algo),
         )
 
     def initialize(*args, **kwargs):
@@ -546,6 +556,16 @@ check("the route allows one position at a time",
 check("the phone account is on the refusal list",
       81753474 in tuple(config.MT5_ROUTE_PHONE_LOGINS),
       str(config.MT5_ROUTE_PHONE_LOGINS))
+
+from core import gate_policy as gate_policy
+
+check("MAX_STOP_RISK is classified SAFETY",
+      gate_policy.classify("MAX_STOP_RISK") == gate_policy.SAFETY)
+check("  and it is listed among the safety gates",
+      "MAX_STOP_RISK" in gate_policy.summary()["safety"])
+check("the MAX_STOP_RISK cap is the labelled 40% test value",
+      float(config.MT5_ROUTE_MAX_STOP_RISK_PERCENT) == 40.0,
+      str(config.MT5_ROUTE_MAX_STOP_RISK_PERCENT))
 check("the first-order confirmation phrase is set",
       config.MT5_ROUTE_FIRST_ORDER_CONFIRM == "CONFIRM FIRST ORDER")
 
@@ -703,6 +723,47 @@ check("  preflight leaves the route unarmed", route.is_armed() is False)
 check("  preflight leaves MT5_ENABLED False",
       config.MT5_ENABLED is False)
 
+# ---- symbol facts and the stop-risk budget --------------------
+check("  preflight reports the exact gold symbol",
+      report.get("symbol_facts", {}).get("symbol") == "XAUUSDz",
+      str(report.get("symbol_facts")))
+check("  preflight reports volume min/step/max",
+      report["symbol_facts"]["volume_min"] == 0.01
+      and report["symbol_facts"]["volume_step"] == 0.01
+      and report["symbol_facts"]["volume_max"] == 200.0,
+      str(report.get("symbol_facts")))
+check("  preflight reports contract size and leverage",
+      report["symbol_facts"]["contract_size"] == 100.0
+      and report["symbol_facts"]["leverage"] == 500,
+      str(report.get("symbol_facts")))
+check("  preflight reports stops, freeze and spread",
+      report["symbol_facts"]["stops_level"] == 0
+      and report["symbol_facts"]["freeze_level"] == 0
+      and report["symbol_facts"]["spread_points"] == 20,
+      str(report.get("symbol_facts")))
+check("  preflight states the typical stop risk in dollars and percent",
+      report["stop_risk"]["risk_usd"] == 9.82
+      and report["stop_risk"]["percent_of_balance"] == 0.1
+      and report["stop_risk"]["daily_loss_limit_usd"] == 300.0,
+      str(report.get("stop_risk")))
+
+fake, route, ledger = install(balance=30.0, free=30.0)
+report = route.preflight()
+check("a $30 balance reports the typical stop as ~33% of balance",
+      report["stop_risk"]["risk_usd"] == 9.82
+      and report["stop_risk"]["percent_of_balance"] == 32.7
+      and report["stop_risk"]["daily_loss_limit_usd"] == 0.9
+      and report["stop_risk"]["max_stop_risk_usd"] == 12.0,
+      str(report.get("stop_risk")))
+
+fake, route, ledger = install(algo=False)
+report = route.preflight()
+check("Algo Trading off refuses preflight",
+      report["ok"] is False
+      and check_named(report, "Algo Trading")["pass"] is False,
+      str(report.get("reason")))
+check("  and no order is sent", sent(fake) == 0)
+
 # A fake terminal is the harness. It must never write the real lock.
 fake, route, ledger = install()
 route.start()
@@ -844,6 +905,58 @@ outcome = route.open(buy_signal(take_profit=None, signal_id="notp"),
 check("a missing target is refused before sending",
       outcome["ok"] is False
       and outcome["blocked_by"] == "NO_TAKE_PROFIT")
+check("  and nothing is sent", sent(fake) == 0)
+
+# MAX_STOP_RISK: the broker stop is the real loss, so it is capped
+# against the current balance before the request is built.
+fake, route, ledger = install(balance=30.0, free=30.0)
+route.start()
+outcome = route.open(
+    buy_signal(lots=0.01, stop_loss=4180.0, signal_id="maxrisk-1"),
+    signal_id="maxrisk-1",
+)
+check("a stop risking more than 40% of a $30 balance is refused",
+      outcome["ok"] is False
+      and outcome["blocked_by"] == "MAX_STOP_RISK",
+      str(outcome.get("blocked_by")))
+check("  the refusal names the dollar risk and the cap",
+      "$20.02" in str(outcome.get("reason"))
+      and "$12.00" in str(outcome.get("reason")),
+      str(outcome.get("reason")))
+check("  and nothing is sent", sent(fake) == 0)
+
+fake, route, ledger = install(balance=30.0, free=30.0)
+route.start()
+ok = route.open(
+    buy_signal(lots=0.01, stop_loss=4195.0, signal_id="maxrisk-2"),
+    signal_id="maxrisk-2",
+)
+check("a stop inside the 40% cap is still allowed",
+      ok["opened"] is True and sent(fake) == 1,
+      str(ok.get("blocked_by")))
+
+# Fails closed when the contract size cannot be read.
+fake, route, ledger = install(balance=30.0, free=30.0)
+route.start()
+_orig_symbol_info = fake.symbol_info
+
+
+def _no_contract(name):
+    info = _orig_symbol_info(name)
+    if info is not None:
+        info.trade_contract_size = 0.0
+    return info
+
+
+fake.symbol_info = _no_contract
+outcome = route.open(
+    buy_signal(lots=0.01, stop_loss=4195.0, signal_id="maxrisk-3"),
+    signal_id="maxrisk-3",
+)
+check("a symbol with no contract size is refused by MAX_STOP_RISK",
+      outcome["ok"] is False
+      and outcome["blocked_by"] == "MAX_STOP_RISK",
+      str(outcome.get("blocked_by")))
 check("  and nothing is sent", sent(fake) == 0)
 
 fake, route, ledger = install()
@@ -1085,6 +1198,39 @@ ok, reason = ledger.clear_halt("CLEAR MT5 HALT")
 check("the deliberate phrase clears the halt", ok is True)
 check("  and the ledger is no longer halted",
       ledger.status()["halted"] is False)
+
+# A DAILY_LOSS_LIMIT halt is an operator-review requirement, not a
+# day-scoped figure. It must survive the day roll until the phrase.
+ledger = new_ledger()
+snapshot = ledger.sync(dict(ACCOUNT), [], [], [
+    ledger_deal(1, 5001, 0),
+    ledger_deal(2, 5001, 1, profit=-400.0),
+])
+ledger.check(snapshot)
+check("the daily-loss halt is set before the roll",
+      ledger.status()["halt_code"] == "DAILY_LOSS_LIMIT",
+      str(ledger.status()["halt_code"]))
+ledger.state["day"] = "2000-01-01"
+ledger._roll_day()
+check("the DAILY_LOSS_LIMIT halt survives the day roll",
+      ledger.status()["halted"] is True
+      and ledger.status()["halt_code"] == "DAILY_LOSS_LIMIT",
+      str(ledger.status()))
+ok, _reason = ledger.clear_halt("clear")
+check("  and the wrong phrase still does not release it",
+      ok is False and ledger.status()["halted"] is True)
+ok, _reason = ledger.clear_halt("CLEAR MT5 HALT")
+check("  and CLEAR MT5 HALT releases it after the roll",
+      ok is True and ledger.status()["halted"] is False)
+
+# Other day-scoped halts still clear with the day.
+ledger = new_ledger()
+ledger.halt("stale data", "STALE_DATA")
+ledger.state["day"] = "2000-01-01"
+ledger._roll_day()
+check("a non-daily-loss halt still clears at the day roll",
+      ledger.status()["halted"] is False,
+      str(ledger.status()["halt_code"]))
 
 
 # ============================================================

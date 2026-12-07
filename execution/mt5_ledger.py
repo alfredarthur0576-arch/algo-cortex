@@ -296,11 +296,22 @@ class MT5Ledger:
         account, and a day-scoped halt is cleared. The closure history
         and the consecutive-loss streak are kept, because a streak is
         not a daily figure.
+
+        Exception: a DAILY_LOSS_LIMIT halt is NOT day-scoped. It is an
+        operator-review requirement, not a convenience of the calendar,
+        so it survives the roll until "CLEAR MT5 HALT" is typed. All
+        other day-scoped halts still clear with the day.
         """
         today = _today(now)
 
         if self.state.get("day") == today:
             return False
+
+        held_halt = (
+            bool(self.state.get("halted")),
+            self.state.get("halt_reason"),
+            self.state.get("halt_code"),
+        )
 
         self.state.update({
             "day": today,
@@ -310,6 +321,11 @@ class MT5Ledger:
             "halt_reason": None,
             "halt_code": None,
         })
+
+        if held_halt[0] and held_halt[2] == "DAILY_LOSS_LIMIT":
+            self.state["halted"] = True
+            self.state["halt_reason"] = held_halt[1]
+            self.state["halt_code"] = held_halt[2]
 
         # Keep the recent record bounded. Closures are used for the
         # streak and for reconciliation, not as an archive.

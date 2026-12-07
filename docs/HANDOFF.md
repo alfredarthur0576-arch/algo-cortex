@@ -71,6 +71,66 @@ and the FOMC coverage warning; 0h for the risk feed.
 
 ---
 
+## 0x. 2026-12-07 - MAX_STOP_RISK + PERSISTENT DAILY HALT; $30 ACCOUNT NOT LOADED
+
+> ## STATUS: STEP 1 IS BUILT AND TESTED. STEP 2 IS BLOCKED. THE ROUTE IS
+> ## UNARMED AND NO ORDER HAS BEEN SENT.
+> ### The configured EXNESS terminal still reports `81753474 / Zero /
+> ### 677396.21`, not `477958804 / Perez / ~30.00`. Preflight therefore
+> ### cannot pass `Dedicated demo account`. Nothing was armed.
+
+### 1. What was added (Step 1)
+
+| item | location | behaviour |
+|---|---|---|
+| `MAX_STOP_RISK` | `core/gate_policy.py`, `execution/mt5_autopilot.py` | SAFETY gate; refuses a pre-send order whose broker stop would lose more than `MT5_ROUTE_MAX_STOP_RISK_PERCENT` of the current balance. Fails closed on unreadable balance, contract size or quote. |
+| 40% test value | `config.py` | `MT5_ROUTE_MAX_STOP_RISK_PERCENT = 40.0`, explicitly labelled a **TEST VALUE**, not an approved policy. |
+| daily-loss persistence | `execution/mt5_ledger.py` `_roll_day` | A `DAILY_LOSS_LIMIT` halt now survives the day roll; only `CLEAR MT5 HALT` releases it. Other day-scoped halts still clear. |
+| preflight symbol report | `execution/mt5_autopilot.py` | Reports exact symbol, volume min/step/max, contract size, leverage, stops/freeze, spread, digits, Algo Trading, trade/expert permissions, ledger persistence and risk-data readability. |
+| typical stop-risk | `config.py`, preflight | Reports `MT5_ROUTE_TYPICAL_STOP_DISTANCE = 9.8151` at 0.01 lots in dollars, as a percent of balance, and the 3% daily-limit dollar value. |
+
+Unchanged: 3.0% daily loss, fixed 0.01 lot, exact server `Exness-MT5Trial10`.
+
+Tests (fake terminal only, nothing armed):
+`test_mt5_autopilot 226/0`, `test_autopilot 95/0`, `test_stage0a_mt5 95/0`.
+
+### 2. The blocker at preflight
+
+The configured terminal is
+`C:\Program Files\MetaTrader 5 EXNESS\terminal64.exe` (PID `16236`). Its
+`config/common.ini` still reads `Login=81753474`, and `account_info()`
+returns `81753474 / Zero / 677396.21 / Exness-MT5Trial10`, DEMO. The plain
+`C:\Program Files\MetaTrader 5\terminal64.exe` is on
+`MetaQuotes-Demo / 10012983685`. Neither running terminal reports
+`477958804 / Perez`.
+
+`Dedicated demo account` fails because `81753474` is on
+`MT5_ROUTE_PHONE_LOGINS`. The route stays unarmed until the dedicated
+account is actually loaded into the configured terminal.
+
+### 3. Runtime note
+
+The app process on `127.0.0.1:8000` (PID `18072`) started at `00:52`, before
+the route commit at `07:29`, so it does not expose
+`/api/control/mt5-route`. It must be restarted after the correct account is
+loaded; there are 0 open positions, so a restart is allowed then.
+
+### 4. State at this entry
+
+```
+MT5_ENABLED              False
+route armed              False
+armed-route lock         absent
+MT5 ledger (real)        absent
+order / ticket sent      none
+paper autopilot          OFF
+ALLOW_LIVE_ACCOUNT       False
+ALLOW_CONTEST_ACCOUNT    False
+MAX_DAILY_LOSS_PERCENT   3.0
+```
+
+---
+
 ## 0w. 2026-12-07 - GUARDED EXNESS DEMO ROUTE, STILL UNARMED
 
 > ## STATUS: IMPLEMENTED, TESTED, AND OFF. NO ORDER HAS EVER BEEN SENT.

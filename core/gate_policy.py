@@ -179,6 +179,12 @@ GATE_CLASSES = {
     # with NO stop counts at the full per-trade size, so removing a stop
     # can never make the cap easier to pass.
     "OPEN_RISK_CAP": SAFETY,
+    # Pre-send stop-risk ceiling. An order whose broker-held stop would
+    # lose more than the configured percent of the current balance is
+    # refused outright, not resized. SAFETY on its merits: it caps the
+    # money a single order can lose if the stop is hit. It fails closed
+    # when the balance, contract size or quote is unreadable.
+    "MAX_STOP_RISK": SAFETY,
     # One setup, one position. Not an opinion about the market: a
     # duplicate is a second copy of a position that already exists, so
     # the account's risk is doubled without its consent and the second

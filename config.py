@@ -1143,6 +1143,25 @@ MT5_ROUTE_FIXED_LOTS = 0.01
 # never produce a second one, even after the first has closed.
 MT5_ROUTE_MAX_POSITIONS = 1
 
+# Pre-send STOP-RISK cap (SAFETY). An order is refused if the broker
+# stop would lose more than this percentage of the CURRENT account
+# balance. The check fails closed: if the balance, the contract size
+# or the current quote cannot be read, the order is refused rather
+# than sized on a guess or passed.
+#
+# 40.0 is a LABELLED TEST VALUE, not an approved policy. The operator
+# set it for the $30 demo validation so a typical ~$9.5-$10.1 stop
+# (32-34% of $30) can pass while an oversized stop is refused. Do not
+# treat 40.0 as a rule for any other account or balance.
+MT5_ROUTE_MAX_STOP_RISK_PERCENT = 40.0
+
+# Reporting only. The median broker stop distance of the 717 distinct
+# recent XAUUSD signal plans was 9.8151 price units (2026-10 data).
+# Preflight uses it to state the dollar loss at a typical stop at 0.01
+# lots as a percent of the current balance. It is not a gate and not a
+# sizing input.
+MT5_ROUTE_TYPICAL_STOP_DISTANCE = 9.8151
+
 # Logins that belong to the operator's phone (or any other account they
 # do not want the bot touching). The route refuses to arm on one of
 # these, because the bot must run on a DEDICATED demo account. 81753474
