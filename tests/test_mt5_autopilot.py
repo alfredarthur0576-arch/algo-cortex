@@ -489,9 +489,10 @@ def open_position_at(ticket, magic, symbol="XAUUSDz", profit=0.0,
     )
 
 
-def pending_order_at(ticket, symbol="XAUUSDz"):
+def pending_order_at(ticket, symbol="XAUUSDz", magic=None):
     return types.SimpleNamespace(
-        ticket=ticket, symbol=symbol, magic=config.MT5_MAGIC,
+        ticket=ticket, symbol=symbol,
+        magic=config.MT5_MAGIC if magic is None else magic,
         volume_current=0.01, volume_initial=0.01, type=2,
         price_open=4000.0, sl=0.0, tp=0.0, time_setup=time.time(),
         comment="pending",
@@ -635,6 +636,37 @@ report = route.preflight()
 check("a startup pending order is refused", report["ok"] is False)
 check("  and the pending-order check names it",
       check_named(report, "No pending orders")["pass"] is False)
+
+# Manual positions/orders (magic 0, e.g. from a phone) do NOT block
+# START: the route arms with them open and visible, managing them only
+# via the profit rule. Bot-magic ones (above) still block.
+fake, route, ledger = install(
+    positions=[open_position_at(9105, 0)],
+    orders=[pending_order_at(9106, magic=0)],
+)
+report = route.preflight()
+check("a manual startup position does not block preflight",
+      report["ok"] is True, str(report.get("reason")))
+check("  and Startup flat passes for bot positions",
+      check_named(report, "Startup flat")["pass"] is True)
+check("  and No pending orders passes for bot orders",
+      check_named(report, "No pending orders")["pass"] is True)
+start = route.start()
+check("  START arms with a manual position open",
+      start["ok"] is True and route.is_armed() is True,
+      str(start.get("reason")))
+check("  and sends no order", sent(fake) == 0)
+route.stop()
+
+# A bot-magic position still blocks START outright.
+fake, route, ledger = install(
+    positions=[open_position_at(9107, config.MT5_MAGIC)]
+)
+start = route.start()
+check("a bot-magic startup position blocks START",
+      start["ok"] is False and route.is_armed() is False,
+      str(start.get("reason")))
+check("  and leaves MT5_ENABLED False", config.MT5_ENABLED is False)
 
 fake, route, ledger = install()
 paper_autopilot.get_autopilot().enabled = True

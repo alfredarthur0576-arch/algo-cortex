@@ -761,19 +761,46 @@ class MT5Route:
             positions = market["positions"]
             orders = market["orders"]
 
-            self._check(
-                checks, "Startup flat", not positions,
-                "No open positions." if not positions else
-                f"{len(positions)} open position(s). The route only "
-                "starts on a flat account.",
-            )
+            # Bot-only flat start: manual positions/orders (any magic
+            # other than this bot's) are visible but ignored. Only a
+            # bot-owned position or pending order blocks START, so the
+            # operator can arm the route while a phone trade is open;
+            # the route then manages it only via the profit rule.
+            bot_magic = int(config.MT5_MAGIC)
+            bot_positions = [
+                p for p in positions
+                if int(p.get("magic") or 0) == bot_magic
+            ]
+            bot_orders = [
+                o for o in orders
+                if int(o.get("magic") or 0) == bot_magic
+            ]
 
             self._check(
-                checks, "No pending orders", not orders,
-                "No pending orders." if not orders else
-                f"{len(orders)} pending order(s). The route only starts "
-                "with none.",
+                checks, "Startup flat", not bot_positions,
+                "No bot-owned open positions." if not bot_positions else
+                f"{len(bot_positions)} bot-owned open position(s). "
+                "The route only starts with no bot position open.",
             )
+
+            if positions and not bot_positions:
+                checks[-1]["detail"] += (
+                    f" {len(positions)} manual/other position(s) "
+                    "present; ignored by the route."
+                )
+
+            self._check(
+                checks, "No pending orders", not bot_orders,
+                "No bot-owned pending orders." if not bot_orders else
+                f"{len(bot_orders)} bot-owned pending order(s). "
+                "The route only starts with none.",
+            )
+
+            if orders and not bot_orders:
+                checks[-1]["detail"] += (
+                    f" {len(orders)} manual/other pending order(s) "
+                    "present; ignored by the route."
+                )
 
             try:
                 symbol, info = self._resolve_symbol(market["mt5"])
@@ -2049,6 +2076,12 @@ class MT5Route:
                     ),
                     "halted": snapshot.get("halted"),
                     "halt_reason": snapshot.get("halt_reason"),
+                    "close_loss_usd": getattr(
+                        config, "MT5_ROUTE_CLOSE_LOSS_USD", None
+                    ),
+                    "close_profit_usd": getattr(
+                        config, "MT5_ROUTE_CLOSE_PROFIT_USD", None
+                    ),
                     "reconciled_at": snapshot.get("reconciled_at"),
                 }
 
