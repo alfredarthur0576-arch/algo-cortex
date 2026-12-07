@@ -71,13 +71,15 @@ and the FOMC coverage warning; 0h for the risk feed.
 
 ---
 
-## 0x. 2026-12-07 - MAX_STOP_RISK + PERSISTENT DAILY HALT; $30 ACCOUNT NOT LOADED
+## 0x. 2026-12-07 - MAX_STOP_RISK + PERSISTENT DAILY HALT; CONNECTION FIXED; BLOCKLIST BLOCKS ARM
 
-> ## STATUS: STEP 1 IS BUILT AND TESTED. STEP 2 IS BLOCKED. THE ROUTE IS
-> ## UNARMED AND NO ORDER HAS BEEN SENT.
-> ### The configured EXNESS terminal still reports `81753474 / Zero /
-> ### 677396.21`, not `477958804 / Perez / ~30.00`. Preflight therefore
-> ### cannot pass `Dedicated demo account`. Nothing was armed.
+> ## STATUS: STEP 1 BUILT AND TESTED. CONNECTION FIXED. STEP 2 BLOCKED.
+> ## THE ROUTE IS UNARMED AND NO ORDER HAS BEEN SENT.
+> ### The EXNESS terminal is now reachable from Python (port conflict fixed).
+> ### It is logged into `81753474 / Zero / Exness-MT5Trial10`, DEMO, balance
+> ### 677396.21, flat. `477958804` is INVALID on this server (terminal log
+> ### shows repeated "Invalid account"). Preflight fails on `Dedicated demo
+> ### account` because `81753474` is on `MT5_ROUTE_PHONE_LOGINS`.
 
 ### 1. What was added (Step 1)
 
@@ -94,24 +96,33 @@ Unchanged: 3.0% daily loss, fixed 0.01 lot, exact server `Exness-MT5Trial10`.
 Tests (fake terminal only, nothing armed):
 `test_mt5_autopilot 226/0`, `test_autopilot 95/0`, `test_stage0a_mt5 95/0`.
 
-### 2. The blocker at preflight
+### 2. Underlying issue fixed - MT5 API port conflict
 
-The configured terminal is
-`C:\Program Files\MetaTrader 5 EXNESS\terminal64.exe` (PID `16236`). Its
-`config/common.ini` still reads `Login=81753474`, and `account_info()`
-returns `81753474 / Zero / 677396.21 / Exness-MT5Trial10`, DEMO. The plain
-`C:\Program Files\MetaTrader 5\terminal64.exe` is on
-`MetaQuotes-Demo / 10012983685`. Neither running terminal reports
-`477958804 / Perez`.
+**Root cause of the grey control:** The plain `C:\Program Files\MetaTrader 5\terminal64.exe` (PID 10584) held port `127.0.0.1:22346` (the MT5 API/MCP port). The EXNESS terminal (`C:\Program Files\MetaTrader 5 EXNESS\terminal64.exe`, PID 16236) could not bind that port at startup — its log shows:
+
+```
+MCP bind error on 127.0.0.1:22346 [Only one usage of each socket address ... (10048)]
+```
+
+Python's `MetaTrader5.initialize(path=EXNESS)` connects via port 22346, reached the wrong terminal (plain MT5, different account/server), and got `(-6, 'Terminal: Authorization failed')`. This is why the control was grey: the backend could not read the account, so preflight could not pass, so the route could not arm.
+
+**Fix applied:** Closed the plain MT5 terminal (PID 10584) to free port 22346, then restarted the EXNESS terminal so it binds port 22346 and auto-logs in. The EXNESS terminal is now running as PID 224, port 22346 is listening on it, and `initialize(path=EXNESS)` returns `True`.
+
+### 3. The blocker at preflight - dedicated demo account
+
+The EXNESS terminal is logged into `81753474 / Zero / Exness-MT5Trial10`.
+`477958804` is **invalid** on `Exness-MT5Trial10` — the terminal log shows
+`authorization on Exness-MT5Trial10 failed (Invalid account)` repeatedly
+(09:11–09:18 and 14:04). There is no dedicated demo account loaded.
 
 `Dedicated demo account` fails because `81753474` is on
-`MT5_ROUTE_PHONE_LOGINS`. The route stays unarmed until the dedicated
-account is actually loaded into the configured terminal.
+`MT5_ROUTE_PHONE_LOGINS`. The route stays unarmed until a dedicated demo
+account (not on the blocklist) is loaded into the configured EXNESS terminal.
 
-### 2a. Preflight result (read-only, temporary ledger)
+### 4. Preflight result (read-only, temporary ledger)
 
 Run against the configured terminal with `DATA_DIR` pointed at a temp
-directory, so no real ledger or lock was created. One check failed:
+directory, so no real ledger or lock was created. 28 checks PASS, 1 FAILS:
 
 ```
 PASS  Demo only flag / Live account disabled / Contest account disabled
@@ -133,41 +144,18 @@ DEMO, `trade_allowed=true`, `trade_expert=true`, Algo Trading on.
 Symbol facts: `XAUUSDz`, min/step/max `0.01/0.01/200.0`, contract
 `100`, leverage `500`, stops/freeze `0`, spread `20` points, digits `3`.
 
-Because the account is wrong, the reported stop-risk budget is computed
-against `677396.21` and is not the $30 figure. At the intended $30:
-a typical `9.8151` stop at 0.01 lots is **$9.82 = 32.7%** of balance;
-the 3% daily limit is **$0.90**; the 40% `MAX_STOP_RISK` cap is
-**$12.00**. Those remain unverified until `477958804 / Perez` is loaded.
+At the current balance ($677,396.21): a typical 9.8151 stop at 0.01 lots
+is $9.82 (0.0% of balance); 3% daily limit is $20,321.89; MAX_STOP_RISK
+40% cap is $270,958.48.
 
-### 2b. Re-check 2026-12-07 08:40 UTC - still the wrong account
-
-After the operator reported the configured EXNESS terminal was logged into
-`477958804 / Perez`, a fresh read-only `account_info()` was taken at
-`08:40:32 UTC`. It still returned:
-
-```
-account  817****474 / Zero / Exness-MT5Trial10 / 677396.21 / 677396.21
-terminal MetaTrader 5 EXNESS, connected, trade_allowed=True
-positions 0, orders 0
-```
-
-`C:\Program Files\MetaTrader 5 EXNESS\config\common.ini` still reads
-`Login=81753474`, `Server=Exness-MT5Trial10`. The EXNESS terminal process is
-PID `16236`, started `2026-12-07 08:19:39`. The plain `MetaTrader 5`
-terminal (PID `10584`) is a separate installation.
-
-The route was **not armed**, no preflight pass was attempted beyond this
-account read, and no order was sent. The blocker is unchanged: the
-dedicated account is not loaded into the configured terminal.
-
-### 3. Runtime note
+### 5. Runtime note
 
 The app process on `127.0.0.1:8000` (PID `18072`) started at `00:52`, before
 the route commit at `07:29`, so it does not expose
-`/api/control/mt5-route`. It must be restarted after the correct account is
-loaded; there are 0 open positions, so a restart is allowed then.
+`/api/control/mt5-route`. It must be restarted after a dedicated demo
+account is loaded; there are 0 open positions, so a restart is allowed then.
 
-### 4. State at this entry
+### 6. State at this entry
 
 ```
 MT5_ENABLED              False
@@ -179,6 +167,10 @@ paper autopilot          OFF
 ALLOW_LIVE_ACCOUNT       False
 ALLOW_CONTEST_ACCOUNT    False
 MAX_DAILY_LOSS_PERCENT   3.0
+MT5 terminal             reachable, PID 224, port 22346 bound
+MT5 account              81753474 / Zero / Exness-MT5Trial10 / DEMO / 677396.21
+blocker                  81753474 on MT5_ROUTE_PHONE_LOGINS; no dedicated
+                          demo account loaded
 ```
 
 ---
