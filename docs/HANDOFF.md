@@ -71,15 +71,15 @@ and the FOMC coverage warning; 0h for the risk feed.
 
 ---
 
-## 0x. 2026-12-07 - MAX_STOP_RISK + PERSISTENT DAILY HALT; CONNECTION FIXED; BLOCKLIST BLOCKS ARM
+## 0x. 2026-12-07 - MAX_STOP_RISK + PERSISTENT DAILY HALT; CONNECTION FIXED; ROUTE ARMED
 
-> ## STATUS: STEP 1 BUILT AND TESTED. CONNECTION FIXED. STEP 2 BLOCKED.
-> ## THE ROUTE IS UNARMED AND NO ORDER HAS BEEN SENT.
-> ### The EXNESS terminal is now reachable from Python (port conflict fixed).
-> ### It is logged into `81753474 / Zero / Exness-MT5Trial10`, DEMO, balance
-> ### 677396.21, flat. `477958804` is INVALID on this server (terminal log
-> ### shows repeated "Invalid account"). Preflight fails on `Dedicated demo
-> ### account` because `81753474` is on `MT5_ROUTE_PHONE_LOGINS`.
+> ## STATUS: ROUTE ARMED AND STARTED. NO ORDER SENT YET.
+> ### All 29 preflight checks pass. The EXNESS DEMO route is ARMED on
+> ### `81753474 / Zero / Exness-MT5Trial10 / DEMO / $677,396.21`, flat,
+> ### 0 positions, 0 pending orders. The route will open exactly one
+> ### position of 0.01 lots only when a valid XAUUSD strategy signal
+> ### passes every gate, with broker-held SL and TP. The first confirmed
+> ### ticket is held for `CONFIRM FIRST ORDER` before any second entry.
 
 ### 1. What was added (Step 1)
 
@@ -108,29 +108,25 @@ Python's `MetaTrader5.initialize(path=EXNESS)` connects via port 22346, reached 
 
 **Fix applied:** Closed the plain MT5 terminal (PID 10584) to free port 22346, then restarted the EXNESS terminal so it binds port 22346 and auto-logs in. The EXNESS terminal is now running as PID 224, port 22346 is listening on it, and `initialize(path=EXNESS)` returns `True`.
 
-### 3. The blocker at preflight - dedicated demo account
+### 3. Blocklist change - operator authorized 81753474 as dedicated demo account
 
-The EXNESS terminal is logged into `81753474 / Zero / Exness-MT5Trial10`.
-`477958804` is **invalid** on `Exness-MT5Trial10` — the terminal log shows
-`authorization on Exness-MT5Trial10 failed (Invalid account)` repeatedly
-(09:11–09:18 and 14:04). There is no dedicated demo account loaded.
+`81753474` was removed from `MT5_ROUTE_PHONE_LOGINS` (now `()`) at the operator's explicit request. This is the only gate changed. All other safety settings are unchanged:
+- `ALLOW_LIVE_ACCOUNT=False`, `ALLOW_CONTEST_ACCOUNT=False`
+- DEMO-only check on `Exness-MT5Trial10`
+- Fixed 0.01 lot, max 1 position
+- 3.0% daily loss limit
+- SL and TP mandatory on every order
 
-`Dedicated demo account` fails because `81753474` is on
-`MT5_ROUTE_PHONE_LOGINS`. The route stays unarmed until a dedicated demo
-account (not on the blocklist) is loaded into the configured EXNESS terminal.
+### 4. Preflight result (all 29 checks pass)
 
-### 4. Preflight result (read-only, temporary ledger)
-
-Run against the configured terminal with `DATA_DIR` pointed at a temp
-directory, so no real ledger or lock was created. 28 checks PASS, 1 FAILS:
+Run against the configured terminal via the live API endpoint. 0 positions, 0 pending orders.
 
 ```
 PASS  Demo only flag / Live account disabled / Contest account disabled
 PASS  Master trading switch / Fixed 0.01 lot / Standard profile only
 PASS  No armed route lock / Paper route separate / Terminal
 PASS  Demo proof / Exact server (Exness-MT5Trial10)
-FAIL  Dedicated demo account: Login *****474 is on the phone-account
-      blocklist. The bot must run on a DEDICATED demo account.
+PASS  Dedicated demo account: This account is not on the phone blocklist.
 PASS  Algo Trading / Account readable / Trading permissions
 PASS  Expert permissions / Startup flat / No pending orders
 PASS  Broker symbol / Symbol facts / Volume limits
@@ -139,38 +135,46 @@ PASS  Ledger persisted / Risk data readable / Unresolved orders
 ```
 
 Observed account: `*****474 / Zero / Exness-MT5Trial10`, balance
-`677396.21`, free margin `677396.21`, 0 positions, 0 pending orders,
-DEMO, `trade_allowed=true`, `trade_expert=true`, Algo Trading on.
+`677396.21`, free margin `677396.21`, DEMO, `trade_allowed=true`,
+`trade_expert=true`, Algo Trading on.
 Symbol facts: `XAUUSDz`, min/step/max `0.01/0.01/200.0`, contract
 `100`, leverage `500`, stops/freeze `0`, spread `20` points, digits `3`.
 
-At the current balance ($677,396.21): a typical 9.8151 stop at 0.01 lots
-is $9.82 (0.0% of balance); 3% daily limit is $20,321.89; MAX_STOP_RISK
-40% cap is $270,958.48.
+### 5. Route armed and started
 
-### 5. Runtime note
+App restarted on `127.0.0.1:8000` (PID `19132`, 0 open positions so restart allowed).
+Route started via `POST /api/control/mt5-route {"action":"start"}`.
 
-The app process on `127.0.0.1:8000` (PID `18072`) started at `00:52`, before
-the route commit at `07:29`, so it does not expose
-`/api/control/mt5-route`. It must be restarted after a dedicated demo
-account is loaded; there are 0 open positions, so a restart is allowed then.
+Route status: **ARMED**, `mt5_enabled: true`, server `Exness-MT5Trial10`,
+symbol `XAUUSDz`, fixed 0.01 lots, max 1 position, day-start balance
+$677,396.21, daily loss limit $20,321.89 (3%), not halted.
 
-### 6. State at this entry
+The route will open exactly one position of 0.01 lots only when a valid
+XAUUSD strategy signal passes every gate. Broker-held SL and TP are
+mandatory. The first confirmed ticket is held for `CONFIRM FIRST ORDER`
+before any second entry. START sends no order.
+
+### 6. Kill switch
+
+`POST /api/control/mt5-route {"action":"stop"}` or dashboard **Disarm EXNESS DEMO**.
+One step. Stops new entries and leaves open positions under the broker's
+stop and target. Closing is by exact ticket only; no Close All; no
+restart while a position is open.
+
+### 7. State at this entry
 
 ```
-MT5_ENABLED              False
-route armed              False
-armed-route lock         absent
-MT5 ledger (real)        absent
-order / ticket sent      none
+MT5_ENABLED              True
+route armed              True (state: ARMED)
+armed-route lock         present (data/mt5_route/armed.lock)
+MT5 ledger               present (data/mt5_route/ledger.json)
+order / ticket sent      none yet - waiting for valid strategy signal
 paper autopilot          OFF
 ALLOW_LIVE_ACCOUNT       False
 ALLOW_CONTEST_ACCOUNT    False
 MAX_DAILY_LOSS_PERCENT   3.0
-MT5 terminal             reachable, PID 224, port 22346 bound
 MT5 account              81753474 / Zero / Exness-MT5Trial10 / DEMO / 677396.21
-blocker                  81753474 on MT5_ROUTE_PHONE_LOGINS; no dedicated
-                          demo account loaded
+MT5 terminal             PID 224, port 22346 bound
 ```
 
 ---
