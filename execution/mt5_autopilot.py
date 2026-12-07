@@ -1307,20 +1307,16 @@ class MT5Route:
                     "until it closes."
                 ), checks
 
-            # The book rules are separation rules, not risk limits:
-            # another position or a pending order means the route no
-            # longer knows what the account holds.
-            if snapshot.get("unexpected_positions"):
-                return False, (
-                    "The account holds a position without this bot's "
-                    "magic. Refusing to trade an account that is not "
-                    "clean."
-                ), checks
+            # Positions and orders without this bot's magic belong to
+            # the operator (e.g. placed from a phone). The route reads
+            # them for visibility but never counts them toward its cap,
+            # never blocks on them, and never closes them.
+            bot_pending = int(snapshot.get("bot_pending_orders") or 0)
 
-            if snapshot.get("pending_orders"):
+            if bot_pending > 0:
                 return False, (
-                    "The account has pending orders. The route refuses "
-                    "while any exist."
+                    f"The route holds {bot_pending} bot-owned pending "
+                    "order(s). Refusing a new entry until they resolve."
                 ), checks
 
             return True, "All MT5 route gates passed.", checks

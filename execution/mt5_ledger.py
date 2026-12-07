@@ -811,6 +811,10 @@ class MT5Ledger:
             "bot_positions": bot_positions,
             "unexpected_positions": other_positions,
             "pending_orders": pending,
+            "bot_pending_orders": [
+                o for o in (orders or [])
+                if int(o.get("magic") or 0) == int(config.MT5_MAGIC)
+            ],
             "closures": closures or [],
             "unmatched": unmatched or [],
             "first_order": self.state.get("first_order"),
@@ -959,21 +963,22 @@ class MT5Ledger:
         unexpected = list(snapshot.get("unexpected_positions") or [])
 
         add(
-            "Unexpected positions", not unexpected,
+            "Unexpected positions", True,
             (
-                f"{len(unexpected)} position(s) without this bot's magic. "
-                "The route will not trade an account holding them."
+                f"{len(unexpected)} position(s) without this bot's magic "
+                "(manual or other route). They are visible but do not "
+                "block entries, count toward the cap, or get closed."
             ) if unexpected else "None.",
         )
 
-        pending = list(snapshot.get("pending_orders") or [])
+        bot_pending = list(snapshot.get("bot_pending_orders") or [])
 
         add(
-            "Pending orders", not pending,
+            "Pending orders", not bot_pending,
             (
-                f"{len(pending)} pending order(s). The route refuses "
-                "while any exist."
-            ) if pending else "None.",
+                f"{len(bot_pending)} bot-owned pending order(s). "
+                "The route refuses while any exist."
+            ) if bot_pending else "None.",
         )
 
         failed = [c for c in checks if not c["pass"]]

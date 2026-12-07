@@ -553,8 +553,11 @@ check("the fixed strategy lot is 0.01, not a balance percentage",
       str(config.FIXED_LOT_SIZE))
 check("the route allows one position at a time",
       int(config.MT5_ROUTE_MAX_POSITIONS) == 1)
-check("the phone account is on the refusal list",
-      81753474 in tuple(config.MT5_ROUTE_PHONE_LOGINS),
+check("the phone account is removed from the refusal list",
+      81753474 not in tuple(config.MT5_ROUTE_PHONE_LOGINS),
+      str(config.MT5_ROUTE_PHONE_LOGINS))
+check("  and the blocklist is now empty",
+      len(tuple(config.MT5_ROUTE_PHONE_LOGINS)) == 0,
       str(config.MT5_ROUTE_PHONE_LOGINS))
 
 from core import gate_policy as gate_policy
@@ -642,22 +645,27 @@ check("START is refused while the paper autopilot is on",
       str(report.get("reason")))
 check("  and no order is sent", sent(fake) == 0)
 
-# The phone account must never arm. The bot is wanted on a dedicated
-# demo account, and 81753474 is treated as the phone until confirmed.
+# The phone account was authorized as the dedicated demo account.
+# It is no longer on the blocklist, so preflight passes and START arms.
 fake, route, ledger = install(login=81753474)
 report = route.preflight()
-check("the phone login is refused",
-      report["ok"] is False
-      and check_named(report, "Dedicated demo account")["pass"] is False,
+check("the phone login passes preflight",
+      report["ok"] is True,
       str(report.get("reason")))
-check("  and the refusal names the dedicated-account requirement",
-      "dedicated" in str(report.get("reason")).lower(),
+check("  and the dedicated-account check passes",
+      check_named(report, "Dedicated demo account")["pass"] is True,
       str(report.get("reason")))
+check("  and preflight sends no order", sent(fake) == 0)
+check("  and preflight leaves the route unarmed", route.is_armed() is False)
 start = route.start()
-check("  START on the phone login does not arm",
-      start["ok"] is False and route.is_armed() is False)
-check("  and leaves MT5_ENABLED False", config.MT5_ENABLED is False)
+check("  START on the authorized login arms",
+      start["ok"] is True and route.is_armed() is True,
+      str(start.get("reason")))
+check("  and sets MT5_ENABLED True", config.MT5_ENABLED is True)
 check("  and sends no order", sent(fake) == 0)
+route.stop()
+check("  STOP disarms again", route.is_armed() is False)
+check("  and leaves MT5_ENABLED False", config.MT5_ENABLED is False)
 
 # The explorer relaxes gates and the experiment changes attribution.
 # Neither profile may be in force on a broker order.
@@ -1023,9 +1031,10 @@ fake.__state__["positions"].append(
     open_position_at(9101, config.MT5_MAGIC + 1)
 )
 allowed, reason, _checks = route.may_open()
-check("an unexpected position refuses a new entry", allowed is False)
-check("  and the reason names the foreign magic",
-      "magic" in reason.lower(), reason)
+check("an unexpected position does not block a new entry", allowed is True)
+check("  and the reason names the bot's own position",
+      "bot position" in reason.lower() or "route gates passed" in reason.lower(),
+      reason)
 check("  and no order is sent", sent(fake) == 0)
 
 fake, route, ledger = install()
@@ -1036,6 +1045,28 @@ check("a pending order refuses a new entry", allowed is False)
 check("  and the reason names pending orders",
       "pending" in reason.lower(), reason)
 check("  and no order is sent", sent(fake) == 0)
+
+
+# ---- manual positions are invisible to the route ---------------------
+#
+# The route reads every position but only counts, tracks and closes its
+# own. A manual position (magic 0, e.g. placed from a phone) does not
+# block entries, does not count toward the one-position cap, and is
+# never closed by the route.
+
+fake, route, ledger = install()
+route.start()
+fake.__state__["positions"].append(
+    open_position_at(9103, 0)  # manual position, magic 0
+)
+allowed, reason, _checks = route.may_open()
+check("a manual position does not count toward the route cap", allowed is True)
+check("  and no order is sent", sent(fake) == 0)
+
+# close_owned must refuse a manual position.
+close_result = route.close_owned(9103, reason="MANUAL POSITION TEST")
+check("close_owned refuses a manual position", close_result["ok"] is False)
+check("  and names NOT_OWNED", close_result.get("code") == "NOT_OWNED")
 
 
 # ---- fail-closed on a changed terminal, mid-session --------------
