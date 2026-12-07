@@ -1164,10 +1164,11 @@ MT5_ROUTE_TYPICAL_STOP_DISTANCE = 9.8151
 
 # Logins that belong to the operator's phone (or any other account they
 # do not want the bot touching). The route refuses to arm on one of
-# these, because the bot must run on a DEDICATED demo account. 81753474
-# is the account named in docs/HANDOFF.md; unconfirmed but treated as
-# the phone account until the operator says otherwise. Fail closed.
-MT5_ROUTE_PHONE_LOGINS = (81753474,)
+# these, because the bot must run on a DEDICATED demo account. The
+# operator has explicitly authorized 81753474 as the dedicated demo
+# account this route trades, so it is removed from this list. Fail closed:
+# adding a login here again will refuse to arm on it.
+MT5_ROUTE_PHONE_LOGINS = ()
 
 # The phrase the operator must type to release the first-order hold.
 MT5_ROUTE_FIRST_ORDER_CONFIRM = "CONFIRM FIRST ORDER"
