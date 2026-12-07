@@ -1075,6 +1075,8 @@ close_result = route.close_any(9103, reason="MANUAL POSITION TEST")
 check("close_any closes a manual position", close_result["ok"] is True)
 check("  and returns the ticket", close_result.get("ticket") == 9103)
 check("  and sent the close order", sent(fake) == 1)
+check("  and the ledger is not halted by the manual close",
+      ledger.status()["halted"] is False, str(ledger.status()))
 
 # close_any also closes a bot-owned position.
 fake, route, ledger = install()
@@ -1092,6 +1094,19 @@ close_result = route3.close_any(99999, reason="NONEXISTENT TEST")
 check("close_any refuses a non-existent ticket", close_result["ok"] is False)
 check("  and names NOT_OPEN", close_result.get("code") == "NOT_OPEN")
 check("  and sends no order", sent(fake3) == 0)
+
+# A bot-magic closing deal for a manually opened position - what the
+# backend produced when it closed one at the operator's request -
+# must not halt the ledger or count as bot realised P&L.
+ledger = new_ledger()
+snapshot = ledger.sync(dict(ACCOUNT), [], [], [
+    ledger_deal(9201, 9201, 0, profit=0.0, magic=0),
+    ledger_deal(9202, 9201, 1, profit=49.05),
+])
+check("a manual position closed by the backend does not halt",
+      ledger.status()["halted"] is False, str(ledger.status()))
+check("  and its profit is excluded from bot realised P&L",
+      snapshot.get("realised") == 0.0, str(snapshot.get("realised")))
 
 
 # ---- fail-closed on a changed terminal, mid-session --------------

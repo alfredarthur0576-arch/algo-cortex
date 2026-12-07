@@ -1906,7 +1906,10 @@ class MT5Route:
                     "ticket": None,
                 }
 
-            result = self.backend.close(int(ticket), reason=reason)
+            result = self.backend.close(
+                int(ticket), reason=reason,
+                magic=int(found.get("magic") or 0),
+            )
 
             if result.ok:
                 self.reconcile()

@@ -840,7 +840,7 @@ def build_market_request(mt5, account: mt5_account.DemoAccount,
 
 def build_close_request(mt5, account: mt5_account.DemoAccount,
                         symbol, ticket, position_type=None,
-                        volume=None):
+                        volume=None, magic=None):
     """
     A validated close-at-market request for one ticket.
 
@@ -895,7 +895,12 @@ def build_close_request(mt5, account: mt5_account.DemoAccount,
         "volume": float(volume),
         "price": 0.0,
         "deviation": int(config.MT5_DEVIATION_POINTS),
-        "magic": _check_magic(),
+        # The closing deal takes the magic of the REQUEST. Closing a
+        # manual position must therefore send that position's own magic,
+        # not this bot's: a bot-magic closing deal for a manual opening
+        # is indistinguishable in history from a bot trade the ledger
+        # never recorded, and it halted the route as UNRECONCILED_DEAL.
+        "magic": _check_magic() if magic is None else int(magic),
         "type_time": int(getattr(mt5, "ORDER_TIME_GTC", 0)),
         "type_filling": filling,
         "type": opposite,
@@ -1597,7 +1602,8 @@ class MT5Backend:
 
     # ---- closing -----------------------------------------------
 
-    def close(self, ticket: int, reason: str = "MANUAL") -> OrderResult:
+    def close(self, ticket: int, reason: str = "MANUAL",
+              magic=None) -> OrderResult:
         """
         Close one position, if the gate allows it.
 
@@ -1626,9 +1632,10 @@ class MT5Backend:
                 reason=blocked.reason, account="blocked",
             )
 
-        return self._close(ticket, reason)
+        return self._close(ticket, reason, magic=magic)
 
-    def _close(self, ticket: int, reason: str = "MANUAL") -> OrderResult:
+    def _close(self, ticket: int, reason: str = "MANUAL",
+               magic=None) -> OrderResult:
         audit.record("close_attempt", extra={"ticket": ticket,
                                              "reason": reason})
 
@@ -1681,6 +1688,7 @@ class MT5Backend:
                 mt5, account, symbol, ticket,
                 position_type=int(position.type),
                 volume=float(position.volume),
+                magic=magic,
             )
 
         except (ExecutionError, LiveTradingBlocked) as error:

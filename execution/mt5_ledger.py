@@ -649,6 +649,14 @@ class MT5Ledger:
         unmatched = []
         new_closures = []
 
+        opening_magic = {}
+
+        for deal in normalised:
+            if deal["entry"] == DEAL_ENTRY_IN:
+                opening_magic[
+                    str(deal["position_id"] or deal["ticket"])
+                ] = deal["magic"]
+
         for deal in bot_deals:
             if deal["entry"] == DEAL_ENTRY_IN:
                 continue
@@ -657,6 +665,17 @@ class MT5Ledger:
                 continue
 
             key = str(deal["position_id"] or "")
+
+            # A closing deal carrying this bot's magic for a position
+            # opened manually is the backend having closed that manual
+            # position at the operator's request (close_any / profit
+            # threshold). It is not a bot closure: never record it,
+            # never count it in realised P&L, never halt over it.
+            found_magic = opening_magic.get(key)
+
+            if found_magic is not None and found_magic != magic:
+                continue
+
             matched = key in opened_index
 
             closure = {
