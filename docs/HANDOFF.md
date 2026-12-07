@@ -177,6 +177,34 @@ MT5 account              81753474 / Zero / Exness-MT5Trial10 / DEMO / 677396.21
 MT5 terminal             PID 224, port 22346 bound
 ```
 
+### 8. Manual close-any + P&L thresholds (commit `404c840`)
+
+The operator can close ANY open position by exact ticket from the dashboard,
+including manual positions opened from a phone (magic ≠ 20260001), without
+stopping the bot:
+
+- `POST /api/control/mt5-route {"action":"close-any","ticket":N}` calls
+  `MT5Route.close_any()` — no magic check, exact ticket only, still goes
+  through the broker backend's demo/gate checks; audited as `route_close_any`.
+  `close-owned` is unchanged and still refuses non-bot positions.
+- Optional P&L thresholds in config (`MT5_ROUTE_CLOSE_LOSS_USD`,
+  `MT5_ROUTE_CLOSE_PROFIT_USD`, default `None` = disabled) or at runtime via
+  `{"action":"set-thresholds"}`: on every scan pass while armed, the scanner
+  closes the first position whose floating P&L hits the loss/profit threshold.
+  One close per pass; failures never stop the scanner.
+- Route status now exposes `bot_positions` and `all_positions` (bot + manual)
+  so the dashboard can list every ticket with a Close button.
+- Unchanged: demo-only on `Exness-MT5Trial10`, `ALLOW_LIVE/CONTEST=False`,
+  fixed 0.01 lot, max 1 bot position, 3.0% daily loss (bot P&L only),
+  mandatory broker SL/TP, `CONFIRM FIRST ORDER`, one-step kill switch.
+- Tests: `close_any` proven against magic-0 and bot positions, non-existent
+  ticket refused (`NOT_OPEN`). Suites unarmed: `test_mt5_autopilot 243/0`,
+  `test_autopilot 95/0`, `test_stage0a_mt5 95/0`, `test_scan_decisions_logging 27/0`.
+- After the commit the route was disarmed, the app restarted once at
+  0 positions (new PID recorded in the status check), frontend rebuilt,
+  preflight re-run (every check PASS), and the route re-armed. No order
+  was sent by START or by these notes.
+
 ---
 
 ## 0w. 2026-12-07 - GUARDED EXNESS DEMO ROUTE, STILL UNARMED
