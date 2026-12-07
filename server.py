@@ -723,6 +723,116 @@ def _mig_snapshot(now=None):
     }
 
 
+def _mt5_route_status():
+    """Route status for the health payload, without raising."""
+    try:
+        from execution.mt5_autopilot import get_route
+
+        return get_route().status()
+
+    except Exception as error:
+        return {
+            "enabled": False,
+            "venue": "EXNESS DEMO",
+            "paper_venue": "PAPER SIMULATOR",
+            "label": "EXNESS DEMO: OFF",
+            "error": str(error),
+        }
+
+
+def _apply_mt5_route(body):
+    """
+    The deliberate EXNESS DEMO start/stop control.
+
+    Kept separate from `_apply_paper_trading` on purpose. The two
+    venues have different books, different risk ledgers and different
+    exit mechanisms, and one switch that chose between them would be a
+    switch that could silently move money from one to the other.
+    """
+    from execution.mt5_autopilot import get_route
+
+    route = get_route()
+    action = str(body.get("action") or "status").strip().lower()
+
+    if action == "status":
+        return route.status()
+
+    if action == "preflight":
+        return route.preflight()
+
+    if action == "start":
+        result = route.start()
+
+        if not result.get("ok"):
+            return result
+
+        # START means "trade", not "arm a flag while the scanner is
+        # stopped". If the scanner cannot run, the route is disarmed
+        # again so the screen cannot read ARMED with nothing behind it.
+        scanner = get_scanner()
+
+        if scanner.running:
+            scanner_result = {
+                "ok": True,
+                "reason": "The scanner was already running.",
+            }
+
+        else:
+            ok, reason = scanner.start()
+            scanner_result = {"ok": ok, "reason": reason}
+
+        if not scanner_result.get("ok"):
+            route.stop()
+
+            return {
+                **result,
+                "ok": False,
+                "reason": (
+                    "The route was disarmed again because the scanner "
+                    f"could not start: {scanner_result.get('reason')}"
+                ),
+                "scanner": scanner_result,
+            }
+
+        return {**result, "scanner": scanner_result}
+
+    if action == "stop":
+        return route.stop()
+
+    if action == "clear-halt":
+        ok, reason = route.ledger.clear_halt(body.get("confirm"))
+
+        return {
+            "ok": ok,
+            "reason": reason,
+            **route.status(),
+        }
+
+    if action == "confirm-first":
+        return route.confirm_first_order(body.get("confirm"))
+
+    if action == "close-owned":
+        ticket = body.get("ticket")
+
+        if not ticket:
+            return {
+                "ok": False,
+                "reason": "No ticket supplied.",
+            }
+
+        return route.close_owned(
+            int(ticket), reason=body.get("reason") or "ROUTE EXIT",
+        )
+
+    return {
+        "ok": False,
+        "reason": (
+            'Unknown action. Use "status", "preflight", "start", '
+            '"stop", "clear-halt", "confirm-first" or "close-owned".'
+        ),
+    }
+
+
 def _apply_paper_trading(enabled):
     """
     The one implementation of the entries switch.
@@ -1178,6 +1288,18 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(get_autopilot().status())
                 return
 
+            if path == "/api/control/mt5-route/status":
+                # Same rule for the EXNESS DEMO route: the panel reads
+                # the engine's state, never the click's local state.
+                self._json(_apply_mt5_route({"action": "status"}))
+                return
+
+            if path == "/api/control/mt5-route/preflight":
+                # Read-only. Refuses to send anything by construction:
+                # the route's preflight has no order call in it.
+                self._json(_apply_mt5_route({"action": "preflight"}))
+                return
+
             # ---- MiG: read-only status, never a file -----------------
             #
             # All three read the snapshot the engine already holds. The
@@ -1418,6 +1540,30 @@ class Handler(BaseHTTPRequestHandler):
                     body.get("reason", "Disarmed from the dashboard.")
                 )
                 get_scanner().stop()
+
+                # The kill switch is one step for the whole process.
+                # If the EXNESS DEMO route is armed, disarm it too;
+                # leaving it "armed" while the master switch is off
+                # would show a misleading status and leave the
+                # armed-route lock behind.
+                try:
+                    from execution.mt5_autopilot import get_route
+
+                    route = get_route()
+
+                    if route.is_armed():
+                        stopped = route.stop()
+                        result = {
+                            **result,
+                            "mt5_route": {
+                                "ok": stopped.get("ok"),
+                                "reason": stopped.get("reason"),
+                            },
+                        }
+
+                except Exception as error:
+                    result = {**result, "mt5_route_error": str(error)}
+
                 self._json(result)
                 return
 
@@ -1473,6 +1619,14 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/control/paper-trading/status":
                 self._json(get_autopilot().status())
+                return
+
+            # ---- Guarded Exness DEMO route ----
+            #
+            # A separate control from paper trading. START runs the
+            # preflight and only arms when every check is green.
+            if path == "/api/control/mt5-route":
+                self._json(_apply_mt5_route(body))
                 return
 
             if path == "/api/control/stop":
@@ -1770,6 +1924,10 @@ class Handler(BaseHTTPRequestHandler):
             "scanner": scanner.status(),
             "safety": guard.full_report(),
             "account_mode": config.ACCOUNT_MODE,
+            # The two venues are reported separately and by name, so a
+            # screen can never show one book's state under the other's
+            # label. When the route is off this reads no terminal.
+            "mt5_route": _mt5_route_status(),
             "open_positions": len(broker.open_positions()),
             "feeds": _feeds_payload(),
             "data": _data_freshness_payload(),

@@ -1303,7 +1303,7 @@ class MT5Backend:
                                    f"{request.lots} lots."
                         ),
                         account=account.label(),
-                        raw=dict(data, report=report),
+                        raw=dict(data, report=report, position=position),
                     )
 
                     audit.record("place_filled", request=request,

@@ -92,6 +92,25 @@ export const api = {
   paperTrading: () => get('/api/control/paper-trading/status'),
   setPaperTrading: (enabled) =>
     post('/api/control/paper-trading', { enabled }),
+  // Guarded EXNESS DEMO route. A separate switch from paper trading:
+  // it runs a preflight, and only a complete pass arms it in-process.
+  // The label is read back from the engine, never assumed from a click.
+  mt5Route: () => get('/api/control/mt5-route/status'),
+  mt5RoutePreflight: () => get('/api/control/mt5-route/preflight'),
+  setMt5Route: (action, extra) =>
+    post('/api/control/mt5-route', { action, ...(extra || {}) }),
+  // The first confirmed ticket is held until the operator types the
+  // exact phrase. Deliberately separate from START: arming is not the
+  // same decision as accepting the first fill's broker terms.
+  mt5ConfirmFirst: (confirm) =>
+    post('/api/control/mt5-route', { action: 'confirm-first', confirm }),
+  // Closing is exact-ticket only. There is no Close All on this route.
+  mt5CloseOwned: (ticket, reason) =>
+    post('/api/control/mt5-route', {
+      action: 'close-owned',
+      ticket,
+      reason,
+    }),
   // Every position the bot opened and every one it closed, with the
   // entry, stop, target and reason. This is the record you read to
   // find out whether the strategy works.

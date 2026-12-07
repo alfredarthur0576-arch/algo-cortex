@@ -1,0 +1,1886 @@
+"""
+Guarded autonomous Exness DEMO route
+====================================
+
+One deliberately-started route from the existing signal engine to the
+broker's demo account. It is not the paper autopilot and it does not
+replace it.
+
+The shape of the guarantee
+--------------------------
+The scanner keeps making every existing decision: provenance, score,
+trend, location, session, spread, cooldown, AI veto and the strategy's
+own plan. This module is reached only after all of them have passed,
+and it applies the remaining account-level rules on the broker's own
+book:
+
+    exact server          Exness-MT5Trial10, in addition to DEMO
+    flat start            no positions and no pending orders
+    one position          at most one bot-owned position ever
+    one per setup         one confirmed fill per setup identity, persisted
+    fixed size            exactly 0.01 lots; a larger request is refused
+    broker-held exit      stop loss and take profit are mandatory
+    first order hold      the first confirmed fill waits for confirmation
+    risk ledger           3% daily loss, 20 trades, 4 losses in a row
+    standard profile      no explorer or experiment profile may be active
+    phone account         a configured phone login refuses to arm
+    fail closed           missing, stale or unreconciled data refuses
+
+There is no live path. `mt5_account.demo_account()` is the only way a
+request can be built, and it refuses unless the broker reports DEMO.
+The route adds the exact-server check on top; that is a second lock,
+not a replacement for the first.
+
+What "start" and "stop" mean
+----------------------------
+START is a deliberate operator action. It runs the read-only preflight,
+and only when every check passes does it set `config.MT5_ENABLED` in
+memory and allow entries. Nothing is armed at import; a restart comes
+back unarmed.
+
+STOP prevents new entries. It does not close a position: the broker
+holds the stop and target, and flattening on a switch press would be a
+decision the operator did not make. Reconciliation continues so the
+ledger can record the broker's own exit.
+
+The paper exit manager never runs against this book. `core.signals`
+enforce_exits and the basket manager remain paper-only; the scanner
+skips them when the route is armed. MT5 exits are the broker's stop and
+target, plus this module's reconciliation of the resulting deals.
+"""
+
+import json
+import math
+import os
+import threading
+import time
+from datetime import datetime, timedelta
+
+import config
+
+from execution import audit, intents, mt5_account, mt5_backend
+from execution.contract import OrderRequest
+from execution.mt5_backend import MT5Backend
+from execution.mt5_ledger import (
+    LedgerError,
+    MT5Ledger,
+    get_ledger,
+    lock_path,
+    mask_login,
+)
+
+
+VENUE = "EXNESS DEMO"
+PAPER_VENUE = "PAPER SIMULATOR"
+
+
+def _get(obj, name, default=None):
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+
+    return getattr(obj, name, default)
+
+
+def _account_dict(info):
+    balance = _get(info, "balance")
+    equity = _get(info, "equity")
+
+    try:
+        balance = float(balance)
+        equity = float(equity)
+
+    except (TypeError, ValueError):
+        balance = None
+        equity = None
+
+    return {
+        "login": _get(info, "login"),
+        "server": str(_get(info, "server", "") or ""),
+        "currency": str(_get(info, "currency", "") or ""),
+        "balance": balance,
+        "equity": equity,
+        "leverage": int(_get(info, "leverage", 0) or 0),
+        "name": str(_get(info, "name", "") or ""),
+        "trade_allowed": bool(_get(info, "trade_allowed", 0)),
+        "trade_expert": bool(_get(info, "trade_expert", 0)),
+        "margin_free": float(_get(info, "margin_free", 0) or 0.0),
+    }
+
+
+def _position_dict(position):
+    return {
+        "ticket": int(_get(position, "ticket", 0) or 0),
+        "symbol": str(_get(position, "symbol", "") or ""),
+        "magic": int(_get(position, "magic", 0) or 0),
+        "volume": float(_get(position, "volume", 0) or 0.0),
+        "type": int(_get(position, "type", -1)),
+        "price_open": float(_get(position, "price_open", 0) or 0.0),
+        "price_current": float(_get(position, "price_current", 0) or 0.0),
+        "sl": float(_get(position, "sl", 0) or 0.0),
+        "tp": float(_get(position, "tp", 0) or 0.0),
+        "profit": float(_get(position, "profit", 0) or 0.0),
+        "time": float(_get(position, "time", 0) or 0.0),
+        "comment": str(_get(position, "comment", "") or ""),
+    }
+
+
+def _order_dict(order):
+    return {
+        "ticket": int(_get(order, "ticket", 0) or 0),
+        "symbol": str(_get(order, "symbol", "") or ""),
+        "magic": int(_get(order, "magic", 0) or 0),
+        "volume": float(_get(order, "volume_current", 0)
+                        or _get(order, "volume_initial", 0) or 0.0),
+        "type": int(_get(order, "type", -1)),
+        "price_open": float(_get(order, "price_open", 0) or 0.0),
+        "sl": float(_get(order, "sl", 0) or 0.0),
+        "tp": float(_get(order, "tp", 0) or 0.0),
+        "time_setup": float(_get(order, "time_setup", 0) or 0.0),
+        "comment": str(_get(order, "comment", "") or ""),
+    }
+
+
+# ============================================================
+# THE ARMED-ROUTE LOCK
+# ============================================================
+#
+# A route armed in one process must not be tested, restarted or armed
+# again by another. The lock is written only when the terminal is REAL
+# (not the in-memory fake), and it is removed by the one-step STOP. A
+# stale lock is fail-closed: the operator must inspect it rather than
+# have the tests ignore it. This is the cross-process half of "no tests
+# while armed".
+
+def route_lock_present():
+    return lock_path().exists()
+
+
+def route_lock_record():
+    try:
+        return json.loads(lock_path().read_text(encoding="utf-8"))
+
+    except Exception:
+        return None
+
+
+def write_route_lock(server, login):
+    path = lock_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    record = {
+        "pid": os.getpid(),
+        "server": str(server or ""),
+        "login": mask_login(login),
+        "started_at": time.time(),
+    }
+
+    path.write_text(json.dumps(record, indent=2), encoding="utf-8")
+
+    return path
+
+
+def clear_route_lock():
+    """
+    Remove the lock, but only if it belongs to this process.
+
+    A lock written by another process is not this process's to delete:
+    claiming it would be a way for a second engine to look disarmed
+    while the first is still sending.
+    """
+    path = lock_path()
+
+    if not path.exists():
+        return False
+
+    record = route_lock_record() or {}
+
+    if int(record.get("pid") or 0) != os.getpid():
+        return False
+
+    try:
+        path.unlink()
+
+    except OSError:
+        return False
+
+    return True
+
+
+def tests_allowed():
+    """
+    (ok, reason) for running the test suite.
+
+    Tests use a fake terminal and never send an order, but a real
+    armed route in another process means an order may be in flight.
+    The operator asked for no test runs while armed, so this is the
+    guard the suite calls before it starts.
+    """
+    if route_lock_present():
+        record = route_lock_record() or {}
+
+        return False, (
+            "A REAL Exness DEMO route is armed (pid "
+            f"{record.get('pid')}, server {record.get('server')}, "
+            f"login {record.get('login')}). The operator rule is: no "
+            "tests run while armed. Disarm with STOP first. If the "
+            f"process is gone, inspect and remove {lock_path()}."
+        )
+
+    return True, "No armed route lock is present."
+
+
+def assert_tests_allowed():
+    ok, reason = tests_allowed()
+
+    if not ok:
+        raise RuntimeError(reason)
+
+    return True
+
+
+
+class MT5Route:
+    """
+    The guarded demo route.
+
+    Built with injectable backend and ledger so the whole thing can be
+    exercised against a fake terminal, with no broker reachable.
+    """
+
+    def __init__(self, backend=None, ledger=None):
+        self.backend = backend or MT5Backend()
+        self.ledger = ledger or get_ledger()
+
+        self._lock = threading.RLock()
+        self._armed = False
+        self._in_flight = False
+        self._recent = {}
+        self._last_snapshot = None
+        self._last_error = None
+        self._started_at = None
+        self._passes = 0
+        self._opened = 0
+        self._last_risk_checks = []
+        self.last_decisions = {}
+        self._lock_written = False
+        self._terminal_is_fake = True
+
+    # ---- small terminal reads ----------------------------------
+
+    def _binding(self):
+        mt5 = mt5_account._binding()
+
+        if mt5 is None:
+            raise LedgerError(
+                "NO_BINDING",
+                "The MetaTrader5 package is not installed, so the route "
+                "cannot read or trade the demo account.",
+            )
+
+        if not mt5_account.ensure_initialised():
+            raise LedgerError(
+                "NO_CONNECTION",
+                "Could not connect to MetaTrader 5. Open the terminal and "
+                "log in to the Exness demo account.",
+            )
+
+        return mt5
+
+    def _read_account(self, mt5):
+        try:
+            info = mt5.account_info()
+
+        except Exception as error:
+            raise LedgerError(
+                "NO_ACCOUNT",
+                f"account_info() failed: {error}",
+            )
+
+        if info is None:
+            raise LedgerError(
+                "NO_ACCOUNT",
+                "No account is logged in. The route refuses to guess.",
+            )
+
+        return _account_dict(info)
+
+    def _read_positions(self, mt5):
+        getter = getattr(mt5, "positions_get", None)
+
+        if getter is None:
+            raise LedgerError(
+                "POSITIONS_UNAVAILABLE",
+                "This terminal has no positions_get(), so the open book "
+                "cannot be read. Refusing.",
+            )
+
+        try:
+            raw = getter()
+
+        except Exception as error:
+            raise LedgerError(
+                "POSITIONS_UNAVAILABLE",
+                f"positions_get() failed: {error}",
+            )
+
+        if raw is None:
+            raise LedgerError(
+                "POSITIONS_UNAVAILABLE",
+                "positions_get() returned nothing, which is not the same "
+                "as an empty book. Refusing rather than assuming flat.",
+            )
+
+        return [_position_dict(position) for position in raw]
+
+    def _read_orders(self, mt5):
+        getter = getattr(mt5, "orders_get", None)
+
+        if getter is None:
+            raise LedgerError(
+                "ORDERS_UNAVAILABLE",
+                "This terminal has no orders_get(), so pending orders "
+                "cannot be ruled out. Refusing.",
+            )
+
+        try:
+            raw = getter()
+
+        except Exception as error:
+            raise LedgerError(
+                "ORDERS_UNAVAILABLE",
+                f"orders_get() failed: {error}",
+            )
+
+        if raw is None:
+            raise LedgerError(
+                "ORDERS_UNAVAILABLE",
+                "orders_get() returned nothing, which is not the same as "
+                "no pending orders. Refusing.",
+            )
+
+        return [_order_dict(order) for order in raw]
+
+    def _read_deals(self, mt5, now=None):
+        getter = getattr(mt5, "history_deals_get", None)
+
+        if getter is None:
+            raise LedgerError(
+                "DEALS_UNAVAILABLE",
+                "This terminal has no history_deals_get(), so the loss "
+                "ledger cannot be reconciled. Refusing.",
+            )
+
+        now = time.time() if now is None else now
+        days = int(getattr(config, "MT5_ROUTE_HISTORY_DAYS", 30))
+        start = datetime.fromtimestamp(now - days * 86400)
+        end = datetime.now() + timedelta(seconds=5)
+
+        try:
+            raw = getter(start, end)
+
+        except Exception as error:
+            raise LedgerError(
+                "DEALS_UNAVAILABLE",
+                f"history_deals_get() failed: {error}",
+            )
+
+        if raw is None:
+            raise LedgerError(
+                "DEALS_UNAVAILABLE",
+                "history_deals_get() returned nothing, which is not the "
+                "same as no deals. Refusing rather than losing the loss "
+                "history.",
+            )
+
+        return list(raw)
+
+    def _read_market(self, now=None):
+        mt5 = self._binding()
+        account = self._read_account(mt5)
+
+        return {
+            "mt5": mt5,
+            "account": account,
+            "positions": self._read_positions(mt5),
+            "orders": self._read_orders(mt5),
+            "deals": self._read_deals(mt5, now),
+            "read_at": time.time() if now is None else now,
+        }
+
+    def _resolve_symbol(self, mt5):
+        """
+        The broker symbol, verified from both directions.
+
+        The resolver decides what the backend will actually send. The
+        terminal decides what exists. Both must name the exact symbol
+        this route was written for.
+        """
+        expected = str(config.MT5_ROUTE_BROKER_SYMBOL)
+
+        try:
+            resolved = mt5_backend._broker_symbol(
+                config.MT5_ROUTE_SYMBOL
+            )
+
+        except Exception as error:
+            raise LedgerError(
+                "SYMBOL_UNRESOLVED",
+                f"The broker symbol could not be resolved: {error}",
+            )
+
+        if str(resolved) != expected:
+            raise LedgerError(
+                "SYMBOL_UNRESOLVED",
+                f"The resolver maps {config.MT5_ROUTE_SYMBOL} to "
+                f"{resolved}, but this route only trades {expected}.",
+            )
+
+        try:
+            info = mt5.symbol_info(expected)
+
+        except Exception:
+            info = None
+
+        if info is None:
+            raise LedgerError(
+                "SYMBOL_UNAVAILABLE",
+                f"The terminal does not offer {expected}.",
+            )
+
+        select = getattr(mt5, "symbol_select", None)
+
+        if callable(select):
+            try:
+                select(expected, True)
+
+            except Exception:
+                pass
+
+        if not bool(_get(info, "visible", True)):
+            raise LedgerError(
+                "SYMBOL_NOT_VISIBLE",
+                f"{expected} is not visible in Market Watch.",
+            )
+
+        return expected, info
+
+    # ---- preflight ---------------------------------------------
+
+    def _check(self, checks, name, passed, detail):
+        checks.append({
+            "name": name,
+            "pass": bool(passed),
+            "detail": str(detail),
+        })
+
+        return bool(passed)
+
+    def preflight(self):
+        """
+        Read-only start check. It does not arm anything.
+
+        Every check is reported, including the ones after a failure, so
+        the operator sees the whole picture rather than the first
+        refusal. No password is read, stored, logged or returned.
+        """
+        checks = []
+
+        self._check(
+            checks, "Demo only flag",
+            bool(getattr(config, "DEMO_ONLY", False)),
+            f"DEMO_ONLY={getattr(config, 'DEMO_ONLY', None)}",
+        )
+
+        self._check(
+            checks, "Live account disabled",
+            not bool(getattr(config, "ALLOW_LIVE_ACCOUNT", True)),
+            "ALLOW_LIVE_ACCOUNT is False."
+            if not getattr(config, "ALLOW_LIVE_ACCOUNT", True)
+            else "ALLOW_LIVE_ACCOUNT is True.",
+        )
+
+        self._check(
+            checks, "Contest account disabled",
+            not bool(getattr(config, "ALLOW_CONTEST_ACCOUNT", True)),
+            "ALLOW_CONTEST_ACCOUNT is False."
+            if not getattr(config, "ALLOW_CONTEST_ACCOUNT", True)
+            else "ALLOW_CONTEST_ACCOUNT is True.",
+        )
+
+        self._check(
+            checks, "Master trading switch",
+            bool(getattr(config, "TRADING_ENABLED", False)),
+            f"TRADING_ENABLED={getattr(config, 'TRADING_ENABLED', None)}",
+        )
+
+        # The size is not a strategy output on this route. It is a
+        # fixed operator setting, and the two constants that say so
+        # must agree. A mismatch is refused rather than resolved.
+        fixed = float(getattr(config, "MT5_ROUTE_FIXED_LOTS", 0) or 0)
+        cap = float(getattr(config, "MT5_ROUTE_MAX_LOTS", 0) or 0)
+
+        self._check(
+            checks, "Fixed 0.01 lot",
+            fixed == 0.01 and cap == 0.01,
+            f"Fixed {fixed}, cap {cap}. Both must be 0.01.",
+        )
+
+        # Standard profile only. The explorer relaxes gates and the
+        # experiment changes the strategy's attribution; neither may
+        # be in force on a broker order. Checked three ways because a
+        # profile can be on disk, in the environment, or both.
+        explorer_active = False
+        experiment_active = False
+
+        try:
+            import explorer as _explorer
+
+            explorer_active = bool(
+                _explorer.flag_active()
+                or _explorer.intent_active()
+                or _explorer.active()
+            )
+
+        except Exception:
+            explorer_active = False
+
+        try:
+            import experiment as _experiment
+
+            experiment_active = bool(
+                _experiment.flag_active()
+                or _experiment.intent_active()
+            )
+
+        except Exception:
+            experiment_active = False
+
+        self._check(
+            checks, "Standard profile only",
+            not explorer_active and not experiment_active,
+            "Standard profile." if not explorer_active and not experiment_active
+            else (
+                "The explorer profile is active."
+                if explorer_active else
+                "The experiment profile is active."
+            ) + " Only the Standard profile may arm the broker route.",
+        )
+
+        # Another process already armed on a real terminal, or a
+        # previous one crashed without disarming. Either way, this
+        # process must not become the second sender.
+        self._check(
+            checks, "No armed route lock", not route_lock_present(),
+            "No armed route lock." if not route_lock_present() else (
+                "Another route process is armed, or a previous one did "
+                f"not disarm. Inspect {lock_path()} before starting."
+            ),
+        )
+
+        paper_on = False
+
+        try:
+            from paper.autopilot import get_autopilot
+
+            paper_on = bool(get_autopilot().is_on())
+
+        except Exception:
+            paper_on = False
+
+        self._check(
+            checks, "Paper route separate", not paper_on,
+            "Paper autopilot is off." if not paper_on else
+            "Paper autopilot is ON. Stop it before starting the MT5 "
+            "route so the two books cannot mix.",
+        )
+
+        # ---- account ------------------------------------------
+        mt5 = None
+        account = None
+        market = None
+
+        try:
+            mt5 = self._binding()
+
+        except LedgerError as error:
+            self._check(checks, "Terminal", False, error.reason)
+
+        if mt5 is not None:
+            self._check(checks, "Terminal", True, "Connected.")
+
+            # A fake terminal is the test harness. It never earns the
+            # armed-route lock, because there is no real order it can
+            # send. Anything else is treated as real.
+            self._terminal_is_fake = bool(
+                getattr(mt5, "__is_fake__", False)
+            )
+
+            try:
+                proof = mt5_account.demo_account()
+
+                account = {
+                    "login": proof.login,
+                    "server": proof.server,
+                    "currency": proof.currency,
+                    "balance": proof.balance,
+                    "equity": proof.equity,
+                    "leverage": proof.leverage,
+                    "name": proof.name,
+                    "trade_allowed": True,
+                    "trade_expert": True,
+                }
+
+                self._check(
+                    checks, "Demo proof", True,
+                    f"Broker reports DEMO for {mask_login(proof.login)} "
+                    f"on {proof.server}.",
+                )
+
+                exact = str(proof.server) == str(config.MT5_ROUTE_SERVER)
+
+                self._check(
+                    checks, "Exact server", exact,
+                    f"Connected to {proof.server}; this route requires "
+                    f"{config.MT5_ROUTE_SERVER}."
+                    if not exact else
+                    f"Connected to the required server "
+                    f"{config.MT5_ROUTE_SERVER}.",
+                )
+
+                blocked = {
+                    int(login) for login in (
+                        getattr(config, "MT5_ROUTE_PHONE_LOGINS", ()) or ()
+                    )
+                }
+
+                try:
+                    this_login = int(proof.login)
+
+                except (TypeError, ValueError):
+                    this_login = None
+
+                self._check(
+                    checks, "Dedicated demo account",
+                    this_login is not None and this_login not in blocked,
+                    (
+                        f"Login {mask_login(proof.login)} is on the "
+                        "phone-account blocklist. The bot must run on a "
+                        "DEDICATED demo account; do not arm this one."
+                    ) if this_login in blocked else (
+                        "This account is not on the phone blocklist."
+                        if this_login is not None else
+                        "The login could not be read."
+                    ),
+                )
+
+            except Exception as error:
+                self._check(
+                    checks, "Demo proof", False,
+                    getattr(error, "reason", str(error)),
+                )
+
+            try:
+                market = self._read_market()
+                account = market["account"]
+
+                self._check(
+                    checks, "Account readable", True,
+                    f"Balance {account.get('balance')} "
+                    f"{account.get('currency')}.",
+                )
+
+            except LedgerError as error:
+                self._check(checks, "Account readable", False,
+                            error.reason)
+
+        # ---- book ---------------------------------------------
+        if market is not None:
+            positions = market["positions"]
+            orders = market["orders"]
+
+            self._check(
+                checks, "Startup flat", not positions,
+                "No open positions." if not positions else
+                f"{len(positions)} open position(s). The route only "
+                "starts on a flat account.",
+            )
+
+            self._check(
+                checks, "No pending orders", not orders,
+                "No pending orders." if not orders else
+                f"{len(orders)} pending order(s). The route only starts "
+                "with none.",
+            )
+
+            try:
+                symbol, info = self._resolve_symbol(market["mt5"])
+
+                self._check(
+                    checks, "Broker symbol", True,
+                    f"{config.MT5_ROUTE_SYMBOL} resolves to {symbol}.",
+                )
+
+                minimum = float(_get(info, "volume_min", 0) or 0)
+                maximum = float(_get(info, "volume_max", 0) or 0)
+                cap = float(config.MT5_ROUTE_MAX_LOTS)
+
+                self._check(
+                    checks, "Volume limits",
+                    minimum <= cap and (maximum <= 0 or maximum >= minimum),
+                    f"Broker min {minimum}, max {maximum}; route cap "
+                    f"{cap}.",
+                )
+
+            except LedgerError as error:
+                self._check(checks, "Broker symbol", False, error.reason)
+
+        else:
+            self._check(checks, "Startup flat", False,
+                        "The open book could not be read.")
+            self._check(checks, "No pending orders", False,
+                        "Pending orders could not be read.")
+            self._check(checks, "Broker symbol", False,
+                        "The broker symbol could not be verified.")
+
+        # ---- ledger -------------------------------------------
+        if market is not None:
+            try:
+                snapshot = self.ledger.sync(
+                    market["account"],
+                    market["positions"],
+                    market["orders"],
+                    market["deals"],
+                )
+
+                self._last_snapshot = snapshot
+
+                risk_ok, risk_reason, risk_checks = self.ledger.check(
+                    snapshot, armed=True
+                )
+
+                self._check(
+                    checks, "Risk ledger", not snapshot.get("halted"),
+                    snapshot.get("halt_reason") or
+                    "Ledger reconciled.",
+                )
+
+                self._check(
+                    checks, "Risk gates", risk_ok,
+                    risk_reason,
+                )
+
+                self._check(
+                    checks, "Daily loss limit",
+                    snapshot.get("loss_limit") is not None,
+                    f"Day-start balance {snapshot.get('day_start_balance')}"
+                    f", limit {snapshot.get('loss_limit')}.",
+                )
+
+                if risk_checks:
+                    self._last_risk_checks = risk_checks
+
+            except LedgerError as error:
+                self._check(checks, "Risk ledger", False, error.reason)
+
+        # ---- unresolved orders --------------------------------
+        halted = intents.halt_reason()
+
+        self._check(
+            checks, "Unresolved orders", halted is None,
+            halted or "No unresolved order.",
+        )
+
+        failed = [c for c in checks if not c["pass"]]
+
+        report = {
+            "ok": not failed,
+            "ready": not failed,
+            "venue": VENUE,
+            "paper_venue": PAPER_VENUE,
+            "server": (
+                account.get("server") if account else None
+            ) or config.MT5_ROUTE_SERVER,
+            "login": mask_login(account.get("login")) if account else None,
+            "name": account.get("name") if account else None,
+            "symbol": config.MT5_ROUTE_BROKER_SYMBOL,
+            "canonical": config.MT5_ROUTE_SYMBOL,
+            "max_lots": config.MT5_ROUTE_MAX_LOTS,
+            "fixed_lots": getattr(config, "MT5_ROUTE_FIXED_LOTS",
+                                  config.MT5_ROUTE_MAX_LOTS),
+            "max_positions": config.MT5_ROUTE_MAX_POSITIONS,
+            "used_setups": (
+                self._last_snapshot.get("used_setups")
+                if self._last_snapshot else 0
+            ),
+            "first_order": (
+                self._last_snapshot.get("first_order")
+                if self._last_snapshot else None
+            ),
+            "first_order_confirmed": bool(
+                self._last_snapshot.get("first_order_confirmed")
+                if self._last_snapshot else False
+            ),
+            "kill_switch": (
+                'POST /api/control/mt5-route {"action": "stop"} — '
+                "one step; it stops new entries and leaves open "
+                "positions under the broker's stop and target."
+            ),
+            "checks": checks,
+            "reason": (
+                failed[0]["detail"] if failed
+                else "Every Exness DEMO preflight check passed."
+            ),
+            "note": (
+                "No order is sent by preflight. START arms the route "
+                "in this process only; a restart comes back unarmed."
+            ),
+        }
+
+        return report
+
+    # ---- start and stop ----------------------------------------
+
+    def start(self):
+        """
+        The deliberate operator action.
+
+        Preflight first. Only a complete pass arms the route.
+        """
+        with self._lock:
+            if self._armed:
+                return {
+                    "ok": True,
+                    "reason": "The Exness DEMO route is already started.",
+                    **self.status(),
+                }
+
+            report = self.preflight()
+
+            if not report.get("ok"):
+                return {
+                    **report,
+                    "ok": False,
+                    "reason": (
+                        "PREFLIGHT REFUSED: "
+                        + str(report.get("reason") or "a check failed.")
+                    ),
+                }
+
+            # The send-site gate reads this flag on every order. It is
+            # set only here, after the checks above, and only in this
+            # process.
+            config.MT5_ENABLED = True
+
+            self._armed = True
+            self._started_at = time.time()
+            self._last_error = None
+
+            # The cross-process lock. Only a real terminal earns one:
+            # a fake is the test harness and cannot send an order.
+            if not self._terminal_is_fake:
+                try:
+                    write_route_lock(
+                        report.get("server"), report.get("login")
+                    )
+                    self._lock_written = True
+
+                except Exception as error:
+                    # Could not prove that this process is the only
+                    # armed one. Undo the arming rather than run
+                    # without the proof.
+                    self._armed = False
+                    config.MT5_ENABLED = False
+                    self._started_at = None
+                    self._last_error = (
+                        f"Could not write the armed-route lock: {error}"
+                    )
+
+                    return {
+                        "ok": False,
+                        "reason": (
+                            "The route was not armed: the armed-route "
+                            f"lock could not be written ({error})."
+                        ),
+                        **self.status(),
+                    }
+
+            audit.record(
+                "route_started",
+                extra={
+                    "venue": VENUE,
+                    "server": report.get("server"),
+                    "login": report.get("login"),
+                    "symbol": config.MT5_ROUTE_BROKER_SYMBOL,
+                    "max_lots": config.MT5_ROUTE_MAX_LOTS,
+                    "fixed_lots": getattr(
+                        config, "MT5_ROUTE_FIXED_LOTS",
+                        config.MT5_ROUTE_MAX_LOTS,
+                    ),
+                },
+            )
+
+            return {
+                "ok": True,
+                "reason": (
+                    "Exness DEMO route started. The next qualifying "
+                    "XAUUSD signal may open one position of exactly "
+                    f"{getattr(config, 'MT5_ROUTE_FIXED_LOTS', config.MT5_ROUTE_MAX_LOTS)} "
+                    "lots. The first confirmed ticket is held for your "
+                    "confirmation before any second entry. No position "
+                    "was opened by START."
+                ),
+                **self.status(),
+            }
+
+    def stop(self):
+        """
+        Prevent new entries. Positions stay open under the broker's
+        own stop and target.
+
+        This is the one-step kill switch. It also releases the
+        armed-route lock this process wrote, so a test run or a
+        restart is no longer blocked by it.
+        """
+        with self._lock:
+            was_armed = self._armed
+
+            self._armed = False
+            config.MT5_ENABLED = False
+
+            lock_cleared = False
+
+            if self._lock_written:
+                lock_cleared = clear_route_lock()
+                self._lock_written = False
+
+            audit.record(
+                "route_stopped",
+                extra={
+                    "venue": VENUE,
+                    "was_armed": was_armed,
+                    "lock_cleared": lock_cleared,
+                },
+            )
+
+            return {
+                "ok": True,
+                "reason": (
+                    "Exness DEMO route stopped. New entries are "
+                    "disabled. Open positions were not touched: the "
+                    "broker still holds their stop and target. "
+                    "This was the one-step disarm."
+                ),
+                **self.status(),
+            }
+
+    def is_armed(self):
+        return bool(self._armed)
+
+    # ---- reconciliation and gates ------------------------------
+
+    def _failed(self, error, account=None):
+        snapshot = self.ledger.error_snapshot(error, account=account)
+
+        self.ledger.halt(error.reason, error.code)
+        self._last_snapshot = snapshot
+        self._last_error = error.reason
+
+        return snapshot
+
+    def reconcile(self):
+        """
+        Read the broker, update the ledger, and register cooldowns for
+        bot-owned closes.
+
+        Never sends or closes anything.
+        """
+        with self._lock:
+            try:
+                market = self._read_market()
+
+            except LedgerError as error:
+                return self._failed(error)
+
+            account = market["account"]
+
+            # The exact-server rule is a precondition of every entry,
+            # not only of START. A terminal switched to another demo
+            # server mid-session must stop the route.
+            if str(account.get("server")) != str(config.MT5_ROUTE_SERVER):
+                error = LedgerError(
+                    "WRONG_SERVER",
+                    f"Terminal reports {account.get('server')}, but the "
+                    f"route requires {config.MT5_ROUTE_SERVER}.",
+                )
+
+                return self._failed(error, account)
+
+            snapshot = self.ledger.sync(
+                account,
+                market["positions"],
+                market["orders"],
+                market["deals"],
+            )
+
+            self._last_snapshot = snapshot
+            self._last_error = snapshot.get("halt_reason")
+
+            self._register_closed_cooldowns(market["mt5"], snapshot)
+
+            return snapshot
+
+    def _register_closed_cooldowns(self, mt5, snapshot):
+        """
+        Start the existing cooldown for a bot-owned close.
+
+        The paper close path does this in `core.signals`; the MT5 route
+        never runs that path, so it has to do the same thing when the
+        broker's deal history shows a close. A failure here is not
+        fatal: the cooldown is a strategy rule, not a money control, and
+        the pre-trade decision still runs its own gates.
+        """
+        closures = snapshot.get("closures") or []
+
+        if not closures:
+            return
+
+        try:
+            from core import session as session_filters
+
+        except Exception:
+            return
+
+        for closure in closures:
+            # The route trades exactly one canonical instrument, so a
+            # close is registered under that name. Using the broker's
+            # symbol here (XAUUSDz) would stamp a cooldown the
+            # strategy never checks, because the strategy keys every
+            # cooldown on the canonical name.
+            canonical = config.MT5_ROUTE_SYMBOL
+
+            try:
+                session_filters.register_close(canonical)
+
+            except Exception:
+                pass
+
+    def _stale(self, snapshot, now=None):
+        if not snapshot:
+            return "No broker read has succeeded."
+
+        at = snapshot.get("reconciled_at")
+
+        if not at:
+            return "No reconciliation time was recorded."
+
+        age = (time.time() if now is None else now) - float(at)
+
+        if age > float(config.MT5_ROUTE_DATA_MAX_AGE_SECONDS):
+            return (
+                f"The last broker read is {age:.0f}s old. The route "
+                "refuses entries on stale data."
+            )
+
+        return None
+
+    def may_open(self, check_in_flight=True):
+        """
+        (allowed, reason, checks) for a new entry, right now.
+
+        Always re-reads the broker. A check made earlier in the pass is
+        a statement about an earlier moment, and every figure here is
+        time-varying.
+
+        `check_in_flight` exists for one caller: `open()` sets the
+        in-flight flag before it evaluates its own gates, so the order
+        that owns the flag must not refuse itself. The scanner's
+        pre-check uses the default and is still stopped by a different
+        order in flight.
+        """
+        with self._lock:
+            if not self._armed:
+                return False, "The Exness DEMO route is not started.", []
+
+            if not bool(getattr(config, "MT5_ENABLED", False)):
+                return False, (
+                    "MT5_ENABLED is False, so the send-site gate would "
+                    "refuse any order. The route is not armed."
+                ), []
+
+            if check_in_flight and self._in_flight:
+                return False, (
+                    "A route order is already in flight. Refusing a "
+                    "second entry until it resolves."
+                ), []
+
+            snapshot = self.reconcile()
+
+            if snapshot.get("error"):
+                return False, snapshot["error"]["reason"], []
+
+            stale = self._stale(snapshot)
+
+            if stale:
+                self.ledger.halt(stale, "STALE_DATA")
+
+                return False, stale, []
+
+            allowed, reason, checks = self.ledger.check(
+                snapshot, armed=self._armed
+            )
+
+            if not allowed:
+                return False, reason, checks
+
+            # "No room for another" is a refusal for this pass, not a
+            # halt. One open position is the route working exactly as
+            # designed; standing itself down for holding it would mean
+            # the route needed a manual reset after every trade.
+            open_count = int(snapshot.get("open_positions") or 0)
+            max_positions = int(config.MT5_ROUTE_MAX_POSITIONS)
+
+            if open_count >= max_positions:
+                return False, (
+                    f"The route already holds {open_count} of at most "
+                    f"{max_positions} bot position(s). No new entry "
+                    "until it closes."
+                ), checks
+
+            # The book rules are separation rules, not risk limits:
+            # another position or a pending order means the route no
+            # longer knows what the account holds.
+            if snapshot.get("unexpected_positions"):
+                return False, (
+                    "The account holds a position without this bot's "
+                    "magic. Refusing to trade an account that is not "
+                    "clean."
+                ), checks
+
+            if snapshot.get("pending_orders"):
+                return False, (
+                    "The account has pending orders. The route refuses "
+                    "while any exist."
+                ), checks
+
+            return True, "All MT5 route gates passed.", checks
+
+    # ---- entry -------------------------------------------------
+
+    def _cap_lots(self, info, requested):
+        """
+        The one fixed size, or a refusal.
+
+        The route does not resize a larger request down to the cap:
+        that would hide that the strategy asked for more risk than the
+        operator approved. A request above 0.01 is refused outright.
+        A valid request is always submitted at the fixed 0.01 lot.
+        """
+        cap = float(getattr(config, "MT5_ROUTE_MAX_LOTS", 0.01))
+        fixed = float(getattr(config, "MT5_ROUTE_FIXED_LOTS", cap))
+
+        if fixed != cap:
+            raise LedgerError(
+                "LOT_CONFIG_MISMATCH",
+                f"MT5_ROUTE_FIXED_LOTS is {fixed}, but "
+                f"MT5_ROUTE_MAX_LOTS is {cap}. Refusing a size whose "
+                "ceiling and fixed value disagree.",
+            )
+
+        if fixed != 0.01 or cap != 0.01:
+            raise LedgerError(
+                "LOT_CONFIG_NOT_APPROVED",
+                f"The route's approved size is 0.01, but config says "
+                f"fixed {fixed} and cap {cap}. Refusing.",
+            )
+
+        try:
+            requested = float(requested)
+
+        except (TypeError, ValueError):
+            raise LedgerError(
+                "BAD_LOTS",
+                f"The requested size is not a number ({requested!r}).",
+            )
+
+        if requested <= 0:
+            raise LedgerError(
+                "BAD_LOTS",
+                f"The requested size is {requested}; it must be greater "
+                "than zero.",
+            )
+
+        if requested > cap + 1e-9:
+            raise LedgerError(
+                "LOTS_OVER_ROUTE_CAP",
+                f"The requested size {requested} is above the approved "
+                f"{cap}. The route refuses rather than silently resizing "
+                "a larger risk request.",
+            )
+
+        lots = fixed
+
+        step = float(_get(info, "volume_step", 0.01) or 0.01)
+        minimum = float(_get(info, "volume_min", 0.01) or 0.01)
+        maximum = float(_get(info, "volume_max", 0) or 0)
+
+        if step > 0:
+            lots = math.floor((lots + 1e-9) / step) * step
+
+        lots = round(lots, 8)
+
+        if lots < minimum:
+            raise LedgerError(
+                "LOTS_BELOW_MINIMUM",
+                f"The fixed size {lots} is below the broker minimum "
+                f"{minimum}.",
+            )
+
+        if maximum > 0 and lots > maximum:
+            raise LedgerError(
+                "LOTS_ABOVE_MAXIMUM",
+                f"The fixed size {lots} is above the broker maximum "
+                f"{maximum}.",
+            )
+
+        if lots > cap + 1e-9 or lots != fixed:
+            raise LedgerError(
+                "LOTS_OVER_ROUTE_CAP",
+                f"The fixed size {lots} is not the approved {fixed}.",
+            )
+
+        return lots
+
+    def _refusal(self, reason, code="ROUTE_REFUSED", signal=None,
+                 checks=None, decision="BLOCKED_BY_ROUTE"):
+        return {
+            "ok": False,
+            "opened": False,
+            "decision": decision,
+            "venue": VENUE,
+            "reason": reason,
+            "blocked_by": code,
+            "signal": signal,
+            "checks": checks or [],
+            # No ticket on a refusal. A ticket is only ever set from a
+            # fill the broker confirmed.
+            "ticket": None,
+        }
+
+    def open(self, signal, analysis=None, signal_id=None):
+        """
+        Take an already-decided signal to the broker.
+
+        Called only from `core.signals.open_position` after the plan,
+        the risk gates and the AI veto have all passed. It does not
+        recompute the strategy and cannot force an entry.
+        """
+        with self._lock:
+            if self._in_flight:
+                return self._refusal(
+                    "A route order is already in flight.", "IN_FLIGHT",
+                    signal,
+                )
+
+            self._in_flight = True
+
+            try:
+                return self._open_locked(signal, analysis, signal_id)
+
+            finally:
+                self._in_flight = False
+
+    def _open_locked(self, signal, analysis, signal_id):
+        # `check_in_flight=False`: open() already set the flag for this
+        # very order, and an order must not refuse itself.
+        allowed, reason, checks = self.may_open(check_in_flight=False)
+
+        if not allowed:
+            return self._refusal(reason, "ROUTE_GATE", signal, checks)
+
+        plan = (signal or {}).get("plan") or {}
+        direction = str(
+            (signal or {}).get("direction") or plan.get("direction") or ""
+        ).upper()
+
+        if direction not in ("BUY", "SELL"):
+            return self._refusal(
+                f"Direction must be BUY or SELL, not {direction!r}.",
+                "BAD_DIRECTION", signal, checks,
+            )
+
+        stop_loss = (signal or {}).get("stop_loss")
+        take_profit = (signal or {}).get("take_profit")
+
+        if stop_loss in (None, "", 0, 0.0):
+            return self._refusal(
+                "A stop loss is required. No route order is sent without "
+                "one.", "NO_STOP", signal, checks,
+            )
+
+        if take_profit in (None, "", 0, 0.0):
+            return self._refusal(
+                "A take profit is required. The broker holds the whole "
+                "exit.", "NO_TAKE_PROFIT", signal, checks,
+            )
+
+        try:
+            stop_loss = float(stop_loss)
+            take_profit = float(take_profit)
+            requested = float((signal or {}).get("lots") or 0.0)
+
+        except (TypeError, ValueError):
+            return self._refusal(
+                "The plan's size, stop or target is not a number.",
+                "BAD_PLAN", signal, checks,
+            )
+
+        # One position per setup, enforced at the route and persisted
+        # in the ledger. The decision layer also has a duplicate-setup
+        # gate, but that gate is a strategy rule with a time window;
+        # this one is a money rule that survives a restart and a
+        # closed position.
+        setup_id = (signal or {}).get("setup_id")
+
+        if setup_id in (None, ""):
+            return self._refusal(
+                "A setup identity is required. The route will not open "
+                "a position it cannot prove is a new setup.",
+                "MISSING_SETUP_ID", signal, checks,
+            )
+
+        setup_id = str(setup_id).strip()
+
+        if self.ledger.setup_used(setup_id):
+            return self._refusal(
+                f"Setup {setup_id} has already produced a confirmed "
+                "fill. The route allows one position per setup.",
+                "SETUP_ALREADY_TRADED", signal, checks,
+            )
+
+        try:
+            mt5 = self._binding()
+            symbol, info = self._resolve_symbol(mt5)
+
+        except LedgerError as error:
+            self.ledger.halt(error.reason, error.code)
+
+            return self._refusal(error.reason, error.code, signal, checks)
+
+        try:
+            lots = self._cap_lots(info, requested)
+
+        except LedgerError as error:
+            return self._refusal(error.reason, error.code, signal, checks)
+
+        # A duplicate protection that does not depend on the broker:
+        # the same decision cannot be sent twice in a short window even
+        # if a caller invokes this twice in one pass. The one-position
+        # cap would catch the second after a confirmed fill; this
+        # catches it before.
+        identity = setup_id
+        key = f"{config.MT5_ROUTE_SYMBOL}|{direction}|{lots:.2f}|{identity}"
+
+        now = time.time()
+        recent = self._recent.get(key)
+
+        if recent is not None and now - recent < 120:
+            return self._refusal(
+                "An identical route order was attempted in the last two "
+                "minutes. Refusing a duplicate.", "DUPLICATE", signal,
+                checks,
+            )
+
+        self._recent[key] = now
+
+        request = OrderRequest(
+            canonical=config.MT5_ROUTE_SYMBOL,
+            direction=direction,
+            lots=lots,
+            stop_loss=stop_loss,
+            take_profit=take_profit,
+            comment=config.MT5_COMMENT,
+            magic=config.MT5_MAGIC,
+            idempotency_key=key,
+        )
+
+        result = self.backend.place(request)
+
+        # The backend's ambiguous path halts intents. The route must
+        # inherit that halt in its own ledger, or the next start would
+        # look clean while an order may still be live. An ambiguous
+        # result is marked UNKNOWN, never "refused but maybe filled".
+        unresolved = intents.halt_reason()
+
+        if unresolved:
+            self.ledger.halt(unresolved, "UNRESOLVED_ORDER")
+
+        if not result.ok:
+            return self._refusal(
+                result.reason or "The broker refused the order.",
+                "AMBIGUOUS" if unresolved else (
+                    f"BROKER_{result.retcode}"
+                    if result.retcode is not None else "BROKER_REFUSED"
+                ),
+                signal,
+                checks,
+                decision="UNKNOWN" if unresolved else "BLOCKED_BY_ROUTE",
+            )
+
+        ticket = result.ticket
+
+        if ticket is None:
+            reason = (
+                "The broker reported a fill without a ticket. The route "
+                "cannot tell which position is its own, so it halts."
+            )
+
+            self.ledger.halt(reason, "FILL_WITHOUT_TICKET")
+            self._last_error = reason
+
+            return self._refusal(
+                reason, "FILL_WITHOUT_TICKET", signal, checks,
+                decision="UNKNOWN",
+            )
+
+        # The terms the broker actually holds, not only what we asked
+        # for. `_confirm_fill` returns the position it saw; the backend
+        # attaches that to the result so the first-order report can
+        # quote broker values rather than the request.
+        raw = getattr(result, "raw", None) or {}
+        report = raw.get("report") or {}
+        position = raw.get("position") or {}
+
+        broker_sl = position.get("sl")
+        broker_tp = position.get("tp")
+        broker_volume = position.get("volume")
+        actual_lots = float(
+            broker_volume if broker_volume not in (None, "")
+            else (result.lots or lots)
+        )
+
+        spread_points = report.get("spread_points")
+        spread_pips = report.get("spread_pips")
+
+        if spread_points is None:
+            try:
+                raw_spread = _get(info, "spread", None)
+
+                if raw_spread is not None and int(raw_spread) > 0:
+                    point = float(_get(info, "point", 0.001) or 0.001)
+                    pip = float(
+                        (config.INSTRUMENTS.get(
+                            config.MT5_ROUTE_SYMBOL) or {}
+                        ).get("pip", 0.10) or 0.10
+                    )
+                    spread_points = int(raw_spread)
+                    spread_pips = round(spread_points * point / pip, 2)
+
+            except Exception:
+                spread_points = None
+                spread_pips = None
+
+        try:
+            self.ledger.record_fill(
+                ticket=ticket,
+                position_id=ticket,
+                symbol=result.broker_symbol or symbol,
+                lots=actual_lots,
+                direction=direction,
+                entry=result.entry,
+                stop_loss=result.stop_loss,
+                take_profit=result.take_profit,
+                signal_id=signal_id,
+                setup_id=setup_id,
+                retcode=result.retcode,
+                retcode_comment=result.retcode_comment,
+                spread_points=spread_points,
+                spread_pips=spread_pips,
+                broker_stop_loss=broker_sl,
+                broker_take_profit=broker_tp,
+            )
+
+        except LedgerError as error:
+            # The fill is real and must be reported, but the route can
+            # no longer track it safely. Halt and say so.
+            self.ledger.halt(error.reason, error.code)
+            self._last_error = error.reason
+
+        self._opened += 1
+
+        # A fill larger than the approved size is a broker/book
+        # anomaly, not a reason to send another. It is recorded and
+        # then halts new entries so the operator can reconcile it.
+        over_cap = actual_lots > float(
+            getattr(config, "MT5_ROUTE_MAX_LOTS", 0.01)
+        ) + 1e-9
+
+        if over_cap:
+            reason = (
+                f"The broker filled {actual_lots} lots on ticket "
+                f"{int(ticket)}, above the approved 0.01. The route "
+                "halts new entries until this is reviewed."
+            )
+
+            self.ledger.halt(reason, "FILL_OVER_LOT_CAP")
+            self._last_error = reason
+
+        first_order = self.ledger.state.get("first_order")
+        first_hold = self.ledger.first_order_pending()
+
+        audit.record(
+            "route_filled",
+            request=request,
+            result=result,
+            extra={
+                "venue": VENUE,
+                "signal_id": signal_id,
+                "setup_id": setup_id,
+                "ticket": int(ticket),
+                "spread_points": spread_points,
+                "spread_pips": spread_pips,
+                "first_order_hold": first_hold,
+            },
+        )
+
+        reason = (
+            f"Opened {direction} {actual_lots} lots of "
+            f"{(signal or {}).get('label') or config.MT5_ROUTE_SYMBOL} "
+            f"on {VENUE} at {result.entry}. Broker ticket {int(ticket)}."
+        )
+
+        if first_hold and first_order:
+            reason += (
+                " FIRST ORDER HELD: review ticket "
+                f"{first_order.get('ticket')} with broker SL "
+                f"{first_order.get('stop_loss')}, TP "
+                f"{first_order.get('take_profit')}, lot "
+                f"{first_order.get('lots')}, retcode "
+                f"{first_order.get('retcode')}, spread "
+                f"{first_order.get('spread_points')} points. No second "
+                "entry until you confirm."
+            )
+
+        if over_cap:
+            reason += " " + self._last_error
+
+        return {
+            "ok": True,
+            "opened": True,
+            "decision": "OPENED",
+            "venue": VENUE,
+            "ticket": int(ticket),
+            "broker_symbol": result.broker_symbol or symbol,
+            "canonical": config.MT5_ROUTE_SYMBOL,
+            "direction": direction,
+            "lots": actual_lots,
+            "entry": result.entry,
+            "stop_loss": (
+                broker_sl if broker_sl not in (None, "", 0, 0.0)
+                else result.stop_loss
+            ),
+            "take_profit": (
+                broker_tp if broker_tp not in (None, "", 0, 0.0)
+                else result.take_profit
+            ),
+            "retcode": result.retcode,
+            "retcode_comment": result.retcode_comment,
+            "spread_points": spread_points,
+            "spread_pips": spread_pips,
+            "setup_id": setup_id,
+            "first_order_hold": first_hold,
+            "first_order": first_order,
+            "halted": bool(self.ledger.state.get("halted")),
+            "signal": signal,
+            "signal_id": signal_id,
+            "reason": reason,
+            "checks": checks,
+        }
+
+    # ---- exit attribution --------------------------------------
+
+    def close_owned(self, ticket, reason="ROUTE EXIT"):
+        """
+        Close one position, only if it is demonstrably ours.
+
+        The paper exit manager never calls this. It exists for a
+        deliberate route-level exit and for the rule that a strategy
+        exit may only ever close a bot-owned MT5 position.
+        """
+        with self._lock:
+            try:
+                positions = self._read_positions(self._binding())
+
+            except LedgerError as error:
+                return {
+                    "ok": False,
+                    "reason": error.reason,
+                    "code": error.code,
+                    "ticket": None,
+                }
+
+            found = next(
+                (p for p in positions
+                 if int(p.get("ticket") or 0) == int(ticket)),
+                None,
+            )
+
+            if found is None:
+                return {
+                    "ok": False,
+                    "reason": f"No open position with ticket {ticket}.",
+                    "code": "NOT_OPEN",
+                    "ticket": None,
+                }
+
+            if int(found.get("magic") or 0) != int(config.MT5_MAGIC):
+                return {
+                    "ok": False,
+                    "reason": (
+                        f"Ticket {ticket} does not carry this bot's "
+                        "magic. The route will not close a position it "
+                        "did not open."
+                    ),
+                    "code": "NOT_OWNED",
+                    "ticket": None,
+                }
+
+            result = self.backend.close(int(ticket), reason=reason)
+
+            if result.ok:
+                self.reconcile()
+
+            audit.record(
+                "route_close_owned",
+                extra={
+                    "venue": VENUE,
+                    "ticket": int(ticket),
+                    "reason": reason,
+                    "ok": bool(result.ok),
+                    "retcode": result.retcode,
+                    "note": (
+                        "Exact-ticket close only. The route has no "
+                        "Close All."
+                    ),
+                },
+            )
+
+            return {
+                "ok": bool(result.ok),
+                "reason": result.reason,
+                "code": result.retcode,
+                "ticket": int(ticket) if result.ok else None,
+                "venue": VENUE,
+            }
+
+    def confirm_first_order(self, confirm):
+        """
+        Release the first-order hold, after the operator has seen the
+        ticket and its broker-held terms.
+
+        Deliberately separate from START: arming says "you may trade",
+        this says "I have reviewed the first fill". A restart cannot
+        satisfy it by accident.
+        """
+        with self._lock:
+            ok, reason = self.ledger.confirm_first_order(confirm)
+
+            audit.record(
+                "route_first_order_confirmed" if ok
+                else "route_first_order_refused",
+                extra={"venue": VENUE, "reason": reason},
+            )
+
+            return {
+                "ok": bool(ok),
+                "reason": reason,
+                **self.status(),
+            }
+
+    # ---- reporting --------------------------------------------
+
+    def record_pass(self, outcome):
+        self._passes += 1
+        self.last_decisions = dict(
+            (outcome or {}).get("decisions") or {}
+        )
+
+        return {"passes": self._passes}
+
+    def status(self):
+        """
+        The route's state for the dashboard.
+
+        When unarmed this deliberately does not read the terminal. A
+        status poll must not be the thing that connects to a broker.
+        """
+        with self._lock:
+            snapshot = self._last_snapshot
+
+            if self._armed:
+                try:
+                    snapshot = self.reconcile()
+
+                except Exception as error:
+                    self._last_error = str(error)
+
+            ledger_status = self.ledger.status()
+
+            account = None
+            risk = None
+            unknown = False
+
+            halt_code = str(ledger_status.get("halt_code") or "")
+
+            unknown = bool(ledger_status.get("halted")) and halt_code in (
+                "NO_BINDING",
+                "NO_CONNECTION",
+                "NO_ACCOUNT",
+                "POSITIONS_UNAVAILABLE",
+                "ORDERS_UNAVAILABLE",
+                "DEALS_UNAVAILABLE",
+                "DATA_UNAVAILABLE",
+                "UNRESOLVED_ORDER",
+                "FILL_WITHOUT_TICKET",
+                "FILL_OVER_LOT_CAP",
+            )
+
+            if snapshot:
+                account = {
+                    "login": snapshot.get("login"),
+                    "name": snapshot.get("name"),
+                    "server": snapshot.get("server"),
+                    "currency": snapshot.get("currency"),
+                    "balance": snapshot.get("balance"),
+                    "equity": snapshot.get("equity"),
+                    "day_start_balance": snapshot.get(
+                        "day_start_balance"
+                    ),
+                }
+
+                risk = {
+                    "realised": snapshot.get("realised"),
+                    "floating": snapshot.get("floating"),
+                    "loss_used": snapshot.get("loss_used"),
+                    "loss_limit": snapshot.get("loss_limit"),
+                    "loss_remaining": snapshot.get("loss_remaining"),
+                    "trades_today": snapshot.get("trades_today"),
+                    "max_daily_trades": snapshot.get(
+                        "max_daily_trades"
+                    ),
+                    "consecutive_losses": snapshot.get(
+                        "consecutive_losses"
+                    ),
+                    "max_consecutive_losses": snapshot.get(
+                        "max_consecutive_losses"
+                    ),
+                    "open_positions": snapshot.get("open_positions"),
+                    "pending_orders": len(
+                        snapshot.get("pending_orders") or []
+                    ),
+                    "unexpected_positions": len(
+                        snapshot.get("unexpected_positions") or []
+                    ),
+                    "halted": snapshot.get("halted"),
+                    "halt_reason": snapshot.get("halt_reason"),
+                    "reconciled_at": snapshot.get("reconciled_at"),
+                }
+
+            first_order = ledger_status.get("first_order")
+            first_hold = bool(
+                first_order and not ledger_status.get(
+                    "first_order_confirmed"
+                )
+            )
+
+            if unknown:
+                state = "UNKNOWN"
+                label = f"{VENUE}: UNKNOWN - HALTED"
+            elif first_hold:
+                state = "FIRST_ORDER_HOLD"
+                label = f"{VENUE}: FIRST ORDER HELD"
+            elif snapshot and snapshot.get("halted"):
+                state = "HALTED"
+                label = f"{VENUE}: HALTED"
+            elif self._armed:
+                state = "ARMED"
+                label = f"{VENUE}: ARMED"
+            else:
+                state = "OFF"
+                label = f"{VENUE}: OFF"
+
+            return {
+                "enabled": bool(self._armed),
+                "armed": bool(self._armed),
+                "state": state,
+                "unknown": unknown,
+                "venue": VENUE,
+                "paper_venue": PAPER_VENUE,
+                "label": label,
+                "separate_from_paper": True,
+                "server": config.MT5_ROUTE_SERVER,
+                "canonical": config.MT5_ROUTE_SYMBOL,
+                "symbol": config.MT5_ROUTE_BROKER_SYMBOL,
+                "max_lots": config.MT5_ROUTE_MAX_LOTS,
+                "fixed_lots": getattr(
+                    config, "MT5_ROUTE_FIXED_LOTS",
+                    config.MT5_ROUTE_MAX_LOTS,
+                ),
+                "max_positions": config.MT5_ROUTE_MAX_POSITIONS,
+                "max_daily_trades": config.MT5_ROUTE_MAX_DAILY_TRADES,
+                "max_daily_loss_percent": config.MAX_DAILY_LOSS_PERCENT,
+                "max_consecutive_losses": config.MAX_CONSECUTIVE_LOSSES,
+                "mt5_enabled": bool(config.MT5_ENABLED),
+                "account": account,
+                "risk": risk,
+                "ledger": ledger_status,
+                "used_setups": ledger_status.get("used_setups", 0),
+                "first_order": first_order,
+                "first_order_confirmed": bool(
+                    ledger_status.get("first_order_confirmed")
+                ),
+                "first_order_hold": first_hold,
+                "kill_switch": (
+                    'POST /api/control/mt5-route {"action": "stop"}, '
+                    'or press "Disarm EXNESS DEMO". One step. It stops '
+                    "new entries and leaves positions under the broker "
+                    "stop and target."
+                ),
+                "passes": self._passes,
+                "opened": self._opened,
+                "last_error": self._last_error,
+                "started_at": self._started_at,
+                "last_decisions": self.last_decisions,
+                "note": (
+                    "EXNESS DEMO is a separate venue from PAPER "
+                    "SIMULATOR. Every order is exactly 0.01 lots, one "
+                    "position, one per setup, with broker-held SL and "
+                    "TP. The first confirmed ticket is held for your "
+                    "confirmation before any second entry. START sends "
+                    "no order."
+                ),
+            }
+
+
+# ============================================================
+# SINGLETON
+# ============================================================
+
+_route = None
+
+
+def get_route():
+    global _route
+
+    if _route is None:
+        _route = MT5Route(ledger=get_ledger())
+
+    return _route
+
+
+def reset_route(backend=None, ledger=None):
+    """Test helper. Not used by the running engine."""
+    global _route
+
+    _route = MT5Route(backend=backend, ledger=ledger)
+
+    return _route

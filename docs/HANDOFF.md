@@ -1,6 +1,6 @@
 # HANDOFF — ALgO-CORTEX paper trading
 
-Paper only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, broker routing disabled.
+Paper and guarded demo only. `MT5_ENABLED=False`, `ALLOW_LIVE_ACCOUNT=False`, `ALLOW_CONTEST_ACCOUNT=False`, broker routing disabled. The guarded EXNESS DEMO route is implemented, tested and **OFF**; it has never sent an order.
 
 **Section 0u is dated 2026-11-20, not 29 Oct** because the project was idle
 for three weeks and the held study's forward bars only became available
@@ -68,6 +68,119 @@ and the FOMC coverage warning; 0h for the risk feed.
 >
 > Both figures are now on screen together, the honest one labelled as the one to
 > quote. **No profit figure from this ledger is a result of the strategy yet.**
+
+---
+
+## 0w. 2026-12-07 - GUARDED EXNESS DEMO ROUTE, STILL UNARMED
+
+> ## STATUS: IMPLEMENTED, TESTED, AND OFF. NO ORDER HAS EVER BEEN SENT.
+> ### `MT5_ENABLED=False`. Route `armed=false`. No terminal account read,
+> ### no MT5 ledger file, paper OFF, `TRADING_ENABLED=True`.
+> ### The documented phone login `81753474` is REFUSED. A dedicated demo
+> ### account must be supplied before this route can arm.
+
+### 1. What exists
+
+A separate venue from the paper simulator: `execution/mt5_autopilot.py`
+(the route) and `execution/mt5_ledger.py` (its own persistent risk book).
+`paper/autopilot.py` is untouched and remains paper-only. The scanner
+chooses exactly one venue, and the two switches refuse each other in both
+directions.
+
+The route is reached only after every existing signal, risk, spread,
+session, cooldown, AI and plan gate. It cannot force an entry and it does
+not recompute the strategy. It adds the broker-account rules:
+
+| rule | value / behaviour |
+|---|---|
+| server | exactly `Exness-MT5Trial10`, in addition to broker DEMO mode |
+| account | dedicated demo only; phone logins refused |
+| profile | Standard only; explorer and experiment profiles refuse START |
+| start | account flat, zero pending orders, readable account/positions/orders/deal history |
+| size | exactly **0.01** lots for every order; a request above 0.01 is REFUSED, not resized |
+| positions | at most **1** bot position, and at most **1** per setup identity |
+| setup identity | required; once a setup has a confirmed fill it can never fill again, even after its position closes |
+| exit | broker-held **SL and TP are mandatory**; an order missing either is refused |
+| magic | `20260001` |
+| risk book | 3.0% daily loss (realised + floating), 20 trades, 4 consecutive losses |
+| first order | the first confirmed ticket is HELD until `CONFIRM FIRST ORDER` |
+| ambiguity | a disconnect, sleep, unresolved send or invisible fill is marked **UNKNOWN**, halts the route, and sends nothing else |
+
+### 2. The phone account is blocked
+
+`config.MT5_ROUTE_PHONE_LOGINS = (81753474,)`. The login documented in this
+file is treated as the operator's phone account until they say otherwise.
+Preflight refuses it with `Dedicated demo account`, and START cannot arm on
+it. **Do not arm `81753474`.** A dedicated demo account is wanted.
+
+### 3. Arming, in order
+
+1. Supply a dedicated demo account in the terminal, logged into
+   `Exness-MT5Trial10`, flat, with no pending orders.
+2. Open the dashboard and press **Preflight**. Every check must read PASS,
+   including `Dedicated demo account`, `Exact server`, `Fixed 0.01 lot`,
+   `Standard profile only` and `No armed route lock`.
+3. Press **Start Exness DEMO**. This sends no order. It sets
+   `MT5_ENABLED=True` in-process only and writes the armed-route lock.
+4. The first qualifying XAUUSD signal may open one position of exactly 0.01
+   lots. Its ticket, broker SL, broker TP, lot, retcode and spread are
+   reported, and the route then stops taking new entries.
+5. Review that ticket at the broker. Type `CONFIRM FIRST ORDER` to release
+   the hold. Only then may a different setup be considered.
+
+### 4. Kill switch and exit
+
+- **Disarm Exness DEMO** on the dashboard, or
+  `POST /api/control/mt5-route {"action":"stop"}`, is the one-step kill
+  switch. It stops new entries and removes the lock; it does not close a
+  position. The global dashboard DISARM also stops this route.
+- Positions remain under the broker's own SL and TP. There is **no Close
+  All** on this route. A deliberate close is exact-ticket only
+  (`close-owned`), is audited, and verifies the bot's magic first.
+- No restart while any position is open.
+- No test run while armed. The route writes
+  `data/mt5_route/armed.lock` on a real terminal; the suite calls
+  `assert_tests_allowed()` and refuses to start while that lock exists.
+  STOP removes the lock in one step.
+
+### 5. Verification
+
+All drills use a fake `MetaTrader5` module; no test reaches a terminal, a
+broker, a socket or an account.
+
+```
+test_mt5_autopilot      204 passed, 0 failed
+test_autopilot           95 passed, 0 failed
+test_stage0a_mt5         95 passed, 0 failed
+test_manual_origin        9 passed, 0 failed
+test_experiment_restart  45 passed, 0 failed
+frontend build           vite build, 49 modules, OK
+```
+
+Known pre-existing failures elsewhere are unchanged: `test_execution`
+203/1 (position-shape assertion), `test_rules` 73/4 (stale `INTO_TREND`),
+and the stale legacy universe/history suites listed in 0v and earlier.
+
+### 6. Unarmed state at handoff
+
+```
+MT5_ENABLED              False
+route armed              False
+route state              OFF
+armed-route lock         absent
+MT5 ledger file          absent
+terminal account read    none
+order / ticket sent      none
+paper autopilot          OFF
+TRADING_ENABLED          True
+ALLOW_LIVE_ACCOUNT       False
+ALLOW_CONTEST_ACCOUNT    False
+MAX_DAILY_LOSS_PERCENT   3.0
+```
+
+Next action is the operator's: supply and confirm a dedicated demo account,
+then preflight. Nothing arms automatically and a restart always returns
+unarmed.
 
 ---
 

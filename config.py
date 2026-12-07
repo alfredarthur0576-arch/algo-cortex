@@ -878,15 +878,16 @@ RISK_PER_TRADE_PERCENT = 0.5
 # A constant lot size that REPLACES percentage sizing, on instruction.
 #
 # None means size by RISK_PER_TRADE_PERCENT, which is the original
-# behaviour and the safer of the two. Set to a number and every trade
-# is that size regardless of how wide its stop is.
+# behaviour. Set to a number and every trade is that size regardless of
+# how wide its stop is.
 #
-# At a one-ATR stop, 0.07 is close to what 0.5% of a 10,000 account
-# produced anyway, so this is not a large increase in typical risk. The
-# real difference is the tail: percentage sizing halves the position
-# when the stop doubles, and this does not. On gold a 0.07 lot is 7 oz,
-# so a 1-point stop costs $7 and a 20-point stop costs $140.
-FIXED_LOT_SIZE = 0.07
+# 0.01 is the broker's minimum and the size the operator approved. It
+# is deliberately NOT a percentage of balance: a balance-sized lot is a
+# lot that grows after a winning run and shrinks after a losing one, and
+# the operator asked for a fixed, auditable size instead. On gold a
+# 0.01 lot is 1 oz, so a 1-point stop costs $1 and a 20-point stop
+# costs $20. The guarded MT5 route refuses any request above 0.01.
+FIXED_LOT_SIZE = 0.01
 MAX_DAILY_LOSS_PERCENT = 3.0
 MAX_CONSECUTIVE_LOSSES = 4
 MAX_OPEN_POSITIONS = 6
@@ -1094,7 +1095,89 @@ MT5_EXPECTED_SERVER = None
 #
 # No dashboard switch exists for this. Changing it requires editing this
 # line and restarting, which is deliberate friction.
+#
+# The guarded autonomous Exness DEMO route below is the exception: its
+# deliberate START action runs a read-only preflight and only then sets
+# this flag inside the running process. It is never set at import, so a
+# restart always comes back unarmed.
 MT5_ENABLED = False
+
+
+# ============================================================
+# GUARDED EXNESS DEMO AUTOPILOT
+# ============================================================
+#
+# A separate, opt-in route for the ONE instrument this project has
+# verified broker-side facts for. It is not the paper autopilot and it
+# does not change the paper path. The scanner chooses exactly one of
+# the two, never both, and the route is armed only by the deliberate
+# dashboard action, only after its preflight returns every check green.
+#
+# The values below are deliberately in config.py rather than
+# core/tuning.py. A dashboard control that can raise the lot cap or
+# the daily loss limit is a control that changes what a mistake costs.
+
+# Exact server. Refused unless the terminal reports this string, in
+# addition to the broker reporting ACCOUNT_TRADE_MODE_DEMO.
+MT5_ROUTE_SERVER = "Exness-MT5Trial10"
+
+# Canonical instrument and the broker's own name for it. The route
+# refuses if the terminal resolves the canonical to anything else.
+MT5_ROUTE_SYMBOL = "XAUUSD"
+MT5_ROUTE_BROKER_SYMBOL = "XAUUSDz"
+
+# Hard cap on a single route order, independent of strategy sizing.
+# The route does not clamp a larger request down to this number: a
+# request above it is REFUSED, because a silent resize hides that the
+# strategy asked for more risk than the operator approved. Every order
+# is submitted at MT5_ROUTE_FIXED_LOTS, which must equal this cap.
+MT5_ROUTE_MAX_LOTS = 0.01
+
+# The one lot size the route will ever submit. Fixed on instruction;
+# not a percentage of balance and not a function of the stop distance.
+MT5_ROUTE_FIXED_LOTS = 0.01
+
+# At most one bot-owned position at a time, across the whole account,
+# and at most one position per setup identity. The setup ceiling is
+# persistent: a setup that has already produced a confirmed fill can
+# never produce a second one, even after the first has closed.
+MT5_ROUTE_MAX_POSITIONS = 1
+
+# Logins that belong to the operator's phone (or any other account they
+# do not want the bot touching). The route refuses to arm on one of
+# these, because the bot must run on a DEDICATED demo account. 81753474
+# is the account named in docs/HANDOFF.md; unconfirmed but treated as
+# the phone account until the operator says otherwise. Fail closed.
+MT5_ROUTE_PHONE_LOGINS = (81753474,)
+
+# The phrase the operator must type to release the first-order hold.
+MT5_ROUTE_FIRST_ORDER_CONFIRM = "CONFIRM FIRST ORDER"
+
+# Mirrors risk/governor.py's daily trade ceiling. Kept here so the
+# route's ledger can enforce it without reaching into the paper
+# governor's state, which is a different account.
+MT5_ROUTE_MAX_DAILY_TRADES = 20
+
+# How far back deal history is read for reconciliation. The daily loss
+# figure still only counts today's deals; the longer window is what
+# lets a position opened yesterday and closed today be matched to its
+# opening deal.
+MT5_ROUTE_HISTORY_DAYS = 30
+
+# A route pass whose last successful broker read is older than this is
+# treated as stale and refuses new entries.
+MT5_ROUTE_DATA_MAX_AGE_SECONDS = 120
+
+# Persistent route ledger. None resolves at call time to
+# DATA_DIR/mt5_route/ledger.json, so test redirection of DATA_DIR
+# works even though config was imported earlier.
+MT5_ROUTE_LEDGER_FILE = None
+
+# The armed-route lock. Written when a REAL terminal is armed and
+# removed by the one-step STOP. It exists so a second process (a test
+# run, a second engine) can refuse to start while this one may send
+# orders. None resolves under DATA_DIR like the ledger.
+MT5_ROUTE_LOCK_FILE = None
 
 
 # ============================================================

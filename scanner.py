@@ -38,6 +38,7 @@ from paper.autopilot import get_autopilot
 from paper.broker import BOT, get_broker
 from providers import resolver
 from storage.db import get_db
+from execution.mt5_autopilot import get_route
 
 
 # ============================================================
@@ -913,6 +914,22 @@ class Scanner:
         db = get_db()
         autopilot = get_autopilot()
 
+        # The guarded MT5 route is an alternative venue, never a
+        # second one. When it is armed the scanner analyses exactly the
+        # one instrument it is allowed to trade, and every paper-only
+        # action below (exposure caps, basket taking, paper exits) is
+        # skipped. The broker holds the MT5 position's stop and target,
+        # so this process does not need to, and must not, run the paper
+        # exit manager against it.
+        route = get_route()
+        route_armed = route.is_armed()
+
+        if route_armed:
+            try:
+                route.reconcile()
+            except Exception:
+                pass
+
         results = {}
         executed = []
         candidates = []
@@ -930,7 +947,16 @@ class Scanner:
         #
         # Deferred instruments stay configured, resolvable and
         # visible. They are simply not offered to the trading path.
-        universe = config.trading_universe()
+        #
+        # While the MT5 route is armed the universe is the one
+        # instrument that route is allowed to trade. Analysing the
+        # other twenty would spend time and AI calls on markets the
+        # route cannot act on, and any paper entry from them would mix
+        # two books in one pass.
+        universe = (
+            [config.MT5_ROUTE_SYMBOL] if route_armed
+            else config.trading_universe()
+        )
 
         # ---- PHASE 1, PARALLEL -----------------------------------
         #
@@ -1110,11 +1136,24 @@ class Scanner:
                 pass
 
             if signal.get("decision") == "SIGNAL":
-                # ---- Autopilot gate ------------------------------------------------
-                allowed, blocked_reason = autopilot.may_open()
+                if route_armed:
+                    # The route gate replaces the paper autopilot and
+                    # the paper group-exposure cap. It has its own
+                    # one-position cap, its own broker-account checks
+                    # and its own ledger, and none of them may be
+                    # bypassed by an exposure calculation made against
+                    # a different book.
+                    allowed, blocked_reason, _route_checks = route.may_open()
+                    exposed, exposure_reason = True, ""
 
-                # ---- Exposure / correlation protection ---------------------------
-                exposed, exposure_reason = may_open_with_exposure(canonical)
+                else:
+                    # ---- Autopilot gate ------------------------------------------
+                    allowed, blocked_reason = autopilot.may_open()
+
+                    # ---- Exposure / correlation protection -----------------------
+                    exposed, exposure_reason = may_open_with_exposure(
+                        canonical
+                    )
 
                 # Allow if BOTH gates pass.  The exposure gate is checked
                 # second so its reason is the one displayed when the
@@ -1174,9 +1213,11 @@ class Scanner:
         # re-checked at the moment of opening.
         ordered = ranking.rank(
             candidates,
-            already_held={
-                p.canonical for p in get_broker().open_positions()
-            },
+            already_held=(
+                set() if route_armed else {
+                    p.canonical for p in get_broker().open_positions()
+                }
+            ),
         )
 
         self._ranking = ranking.explain(ordered)
@@ -1186,31 +1227,44 @@ class Scanner:
         for entry in ordered:
             canonical = entry["canonical"]
 
-            if not autopilot.is_on():
-                break
+            if route_armed:
+                if not route.is_armed():
+                    break
 
-            if len(broker.open_positions()) >= config.MAX_OPEN_POSITIONS:
-                self._decisions[canonical] |= {
-                    "skipped": (
-                        f"Rank {entry['rank']} but the account already "
-                        f"holds {config.MAX_OPEN_POSITIONS} positions."
-                    ),
-                }
-                continue
-
-            exposed, exposure_reason = may_open_with_exposure(
-                canonical
-            )
-
-            if not exposed:
-                record_group_cap_refusal(
-                    self._decisions, canonical, signal, exposure_reason,
+                # The route re-reads the broker and applies the
+                # one-position, pending-order and ledger gates inside
+                # open_position. No paper count or exposure check is
+                # consulted here.
+                outcome = signal_engine.open_position(
+                    entry["analysis"], route=route,
                 )
-                continue
 
-            outcome = signal_engine.open_position(
-                entry["analysis"]
-            )
+            else:
+                if not autopilot.is_on():
+                    break
+
+                if len(broker.open_positions()) >= config.MAX_OPEN_POSITIONS:
+                    self._decisions[canonical] |= {
+                        "skipped": (
+                            f"Rank {entry['rank']} but the account already "
+                            f"holds {config.MAX_OPEN_POSITIONS} positions."
+                        ),
+                    }
+                    continue
+
+                exposed, exposure_reason = may_open_with_exposure(
+                    canonical
+                )
+
+                if not exposed:
+                    record_group_cap_refusal(
+                        self._decisions, canonical, signal, exposure_reason,
+                    )
+                    continue
+
+                outcome = signal_engine.open_position(
+                    entry["analysis"]
+                )
 
             entry["analysis"]["execution"] = outcome
             executed.append(outcome)
@@ -1230,98 +1284,117 @@ class Scanner:
         # hand when a position opened, and before the next scan, so a
         # basket close is never immediately followed by a re-entry
         # into the market it was just shaken out of.
-        try:
-            basket = get_basket_manager()
-
-            # A cooldown is measured in SETUP-TIMEFRAME BARS, not scan
-            # passes. The scan runs every 3 seconds, so calling
-            # basket.tick() once per pass made a 12-bar M15 cooldown
-            # expire after 36 seconds. The analysis already carries the
-            # newest CLOSED bar and its span, so advance each cooldown
-            # by the bars that have actually printed.
-            setup_tf = config.TF_ROLES.get("setup", "M15")
-            bar_clock = {}
-            analyses = {}
-
-            for canonical, entry in (results or {}).items():
-                analysis = (entry or {}).get("analysis") or {}
-                health = (
-                    (analysis.get("timeframe_health") or {}).get(setup_tf)
-                    or {}
-                )
-                last_close = health.get("last_close")
-                span = health.get("span_seconds")
-
-                if analysis:
-                    analyses[canonical] = analysis
-
-                if last_close is not None and span:
-                    bar_clock[canonical] = (last_close, span)
-                    basket.observe(canonical, last_close, span)
-
-            broker = get_broker()
-
-            if broker.open_positions():
-                # The ANALYSES, not the {analysis, signal} envelopes.
-                # The adaptive target reads ATR and key levels out of
-                # each analysis, and an envelope has neither, so the
-                # 70%-near-a-level and 60%-after-2-ATR pullbacks were
-                # silently never applied in the live path.
-                verdict = basket.evaluate(broker, analyses)
-
-                self._basket = verdict
-
-                if verdict["action"] == "CLOSE_ALL":
-                    # The reason names the rule that closed the basket,
-                    # and BOT names who decided. Without both, a basket
-                    # exit was indistinguishable from a person pressing
-                    # CLOSE ALL in the ledger.
-                    records = signal_engine.close_all(
-                        reason="BASKET_PROFIT", closed_by=BOT,
-                    )
-
-                    basket.record_close(
-                        broker, records, "BASKET_PROFIT",
-                        bar_clock=bar_clock,
-                    )
-
-        except Exception as error:
-            # Take-profit failing must never stop the scanner or
-            # prevent a stop loss being honoured. The open positions
-            # are still protected by their own stops.
+        #
+        # PAPER ONLY. The MT5 route's exit is the stop and target the
+        # broker holds; the basket manager reads the paper book and
+        # must never be allowed to reason about, or close, a broker
+        # position.
+        if route_armed:
             self._basket = {
                 "action": "HOLD",
                 "reason": (
-                    f"Profit taking could not be evaluated: {error}"
+                    "Paper basket profit taking is disabled while the "
+                    "EXNESS DEMO route is armed."
                 ),
             }
 
-        # Mark positions to market.
-        try:
-            signal_engine.refresh_positions()
-        except Exception:
-            pass
+        else:
+            try:
+                basket = get_basket_manager()
 
-        # Honour stops and targets.
-        #
-        # Separate from refresh_positions() above, which is
-        # display-only by design. This is the pass that actually closes
-        # a position the market has taken out, and until it existed
-        # nothing in the live loop ever did: a stop could be breached
-        # and the position stayed open, showing a stop it had already
-        # violated.
-        #
-        # It runs after the basket decision rather than before, so a
-        # basket close and a stop-out cannot both fire on the same
-        # position in one pass - and it runs last so a stop is always
-        # honoured even when the basket logic has thrown.
-        try:
-            stopped = signal_engine.enforce_exits()
+                # A cooldown is measured in SETUP-TIMEFRAME BARS, not scan
+                # passes. The scan runs every 3 seconds, so calling
+                # basket.tick() once per pass made a 12-bar M15 cooldown
+                # expire after 36 seconds. The analysis already carries the
+                # newest CLOSED bar and its span, so advance each cooldown
+                # by the bars that have actually printed.
+                setup_tf = config.TF_ROLES.get("setup", "M15")
+                bar_clock = {}
+                analyses = {}
 
-            if stopped:
-                self._exits = len(stopped)
-        except Exception:
-            pass
+                for canonical, entry in (results or {}).items():
+                    analysis = (entry or {}).get("analysis") or {}
+                    health = (
+                        (analysis.get("timeframe_health") or {}).get(
+                            setup_tf
+                        ) or {}
+                    )
+                    last_close = health.get("last_close")
+                    span = health.get("span_seconds")
+
+                    if analysis:
+                        analyses[canonical] = analysis
+
+                    if last_close is not None and span:
+                        bar_clock[canonical] = (last_close, span)
+                        basket.observe(canonical, last_close, span)
+
+                broker = get_broker()
+
+                if broker.open_positions():
+                    # The ANALYSES, not the {analysis, signal} envelopes.
+                    # The adaptive target reads ATR and key levels out of
+                    # each analysis, and an envelope has neither, so the
+                    # 70%-near-a-level and 60%-after-2-ATR pullbacks were
+                    # silently never applied in the live path.
+                    verdict = basket.evaluate(broker, analyses)
+
+                    self._basket = verdict
+
+                    if verdict["action"] == "CLOSE_ALL":
+                        # The reason names the rule that closed the basket,
+                        # and BOT names who decided. Without both, a basket
+                        # exit was indistinguishable from a person pressing
+                        # CLOSE ALL in the ledger.
+                        records = signal_engine.close_all(
+                            reason="BASKET_PROFIT", closed_by=BOT,
+                        )
+
+                        basket.record_close(
+                            broker, records, "BASKET_PROFIT",
+                            bar_clock=bar_clock,
+                        )
+
+            except Exception as error:
+                # Take-profit failing must never stop the scanner or
+                # prevent a stop loss being honoured. The open positions
+                # are still protected by their own stops.
+                self._basket = {
+                    "action": "HOLD",
+                    "reason": (
+                        f"Profit taking could not be evaluated: {error}"
+                    ),
+                }
+
+        # Mark positions to market, and honour paper stops and targets.
+        #
+        # Both are PAPER ONLY. A broker position is marked by the
+        # terminal and exited by its own SL/TP, and the route's
+        # reconciliation records the deal. Running the paper exit
+        # manager here would look for that ticket in a book that has
+        # never heard of it.
+        if not route_armed:
+            try:
+                signal_engine.refresh_positions()
+            except Exception:
+                pass
+
+            try:
+                stopped = signal_engine.enforce_exits()
+
+                if stopped:
+                    self._exits = len(stopped)
+            except Exception:
+                pass
+
+        else:
+            # The stop or target may have fired in the terminal while
+            # this pass was running. Record it before the next scan so
+            # the ledger and the cooldown are current.
+            try:
+                route.reconcile()
+            except Exception:
+                pass
 
         # A new candle may have closed during this pass, so the
         # chart cache is dropped rather than served stale for its
@@ -1351,8 +1424,22 @@ class Scanner:
         except Exception:
             pass
 
-        autopilot.last_decisions = dict(self._decisions)
-        autopilot.record_pass(self._outcome(len(results), signals, executed))
+        if route_armed:
+            # The paper autopilot's counters stay untouched, so the
+            # dashboard can show one venue's activity without the
+            # other's numbers moving underneath it.
+            route.record_pass({
+                "instruments": len(results),
+                "signals": signals,
+                "opened": sum(1 for e in executed if e.get("opened")),
+                "decisions": dict(self._decisions),
+            })
+
+        else:
+            autopilot.last_decisions = dict(self._decisions)
+            autopilot.record_pass(
+                self._outcome(len(results), signals, executed)
+            )
 
         return {
             "ok": True,

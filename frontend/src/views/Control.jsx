@@ -397,6 +397,65 @@ export default function Control({ toast, reload }) {
   const autopilot = paper.data || {};
   const paperOn = autopilot.enabled === true;
 
+  const mt5 = usePoll(api.mt5Route, 3000, []);
+  const [mt5Busy, setMt5Busy] = useState(false);
+  const [mt5Notice, setMt5Notice] = useState(null);
+  const [preflight, setPreflight] = useState(null);
+
+  const route = mt5.data || {};
+  const routeOn = route.armed === true || route.enabled === true;
+  const routeRisk = route.risk || {};
+  const routeAccount = route.account || {};
+
+  const runRoute = async (action, extra) => {
+    setMt5Busy(true);
+    setMt5Notice(null);
+
+    try {
+      const result = await api.setMt5Route(action, extra);
+
+      setMt5Notice({
+        kind: result.ok ? 'ok' : 'err',
+        text:
+          result.reason ||
+          (result.ok ? 'Done.' : 'The route refused the action.'),
+      });
+
+      if (action === 'preflight') {
+        setPreflight(result);
+      }
+
+      mt5.reload();
+      reloadControl();
+      reload();
+    } catch (error) {
+      setMt5Notice({ kind: 'err', text: String(error) });
+    } finally {
+      setMt5Busy(false);
+    }
+  };
+
+  const preflightRoute = async () => {
+    setMt5Busy(true);
+    setMt5Notice(null);
+
+    try {
+      const result = await api.mt5RoutePreflight();
+
+      setPreflight(result);
+      setMt5Notice({
+        kind: result.ok ? 'ok' : 'err',
+        text:
+          result.reason ||
+          (result.ok ? 'Every check passed.' : 'A check failed.'),
+      });
+    } catch (error) {
+      setMt5Notice({ kind: 'err', text: String(error) });
+    } finally {
+      setMt5Busy(false);
+    }
+  };
+
   const togglePaper = async () => {
     setBusy(true);
     setNotice(null);
@@ -601,6 +660,305 @@ export default function Control({ toast, reload }) {
               : 'not written yet'}
             ). Balance, open positions and history survive a restart.
           </p>
+        )}
+      </Panel>
+
+      {/* ---- Guarded EXNESS DEMO route ---- */}
+      <Panel
+        title="Exness DEMO Trading"
+        subtitle="A separate venue from PAPER SIMULATOR. It trades only XAUUSDz on Exness-MT5Trial10, exactly 0.01 lots, one position at a time, one per setup, only after a full preflight, and holds the first ticket for your confirmation."
+      >
+        <div
+          className="row spread"
+          style={{ marginBottom: 14, alignItems: 'center' }}
+        >
+          <div>
+            <div
+              style={{
+                fontSize: 22,
+                fontWeight: 700,
+                letterSpacing: '0.5px',
+                color: routeOn ? 'var(--warn)' : undefined,
+              }}
+            >
+              {route.label || 'EXNESS DEMO: OFF'}
+            </div>
+
+            <div className="tiny faint" style={{ marginTop: 4 }}>
+              {route.server || 'Exness-MT5Trial10'} ·{' '}
+              {route.symbol || 'XAUUSDz'} · fixed{' '}
+              {route.fixed_lots ?? route.max_lots ?? 0.01} lot ·{' '}
+              {route.max_positions ?? 1} position · 1 per setup
+            </div>
+          </div>
+
+          <div className="row" style={{ gap: 8 }}>
+            <button
+              className="btn"
+              disabled={mt5Busy}
+              onClick={preflightRoute}
+            >
+              Preflight
+            </button>
+
+            <button
+              className={`btn lg ${routeOn ? 'danger' : 'primary'}`}
+              disabled={mt5Busy || (!routeOn && paperOn)}
+              onClick={() => {
+                if (routeOn) {
+                  if (
+                    window.confirm(
+                      'Stop EXNESS DEMO entries? Open positions stay open under the broker stop and target.'
+                    )
+                  ) {
+                    runRoute('stop');
+                  }
+                  return;
+                }
+
+                if (
+                  !window.confirm(
+                    `Start EXNESS DEMO trading on ${route.server || 'Exness-MT5Trial10'}? ` +
+                      `It will trade ${route.symbol || 'XAUUSDz'} only, exactly ${route.fixed_lots ?? route.max_lots ?? 0.01} lots, one position, one per setup. ` +
+                      'The first confirmed ticket is held until you confirm it. ' +
+                      'This is a real demo broker account, not the paper simulator.'
+                  )
+                ) {
+                  return;
+                }
+
+                runRoute('start');
+              }}
+            >
+              {routeOn ? 'Disarm Exness DEMO (kill switch)' : 'Start Exness DEMO'}
+            </button>
+          </div>
+        </div>
+
+        {!armed && (
+          <div className="notice warn" style={{ marginBottom: 12 }}>
+            The bot is disarmed, so the route cannot send anything. Arm
+            the bot below first.
+          </div>
+        )}
+
+        {paperOn && (
+          <div className="notice warn" style={{ marginBottom: 12 }}>
+            Autonomous paper trading is ON. Stop it before starting the
+            EXNESS DEMO route; the two books must not run at once.
+          </div>
+        )}
+
+        <div className={`notice ${routeOn ? 'warn' : ''}`} style={{ marginBottom: 12 }}>
+          {route.last_error
+            ? route.last_error
+            : route.note ||
+              'The route is off. No MT5 connection is opened by this panel while it is off.'}
+        </div>
+
+        <div className="stats">
+          <div className="stat">
+            <span className="k">Venue</span>
+            <span className="v" style={{ fontSize: 14 }}>
+              {route.venue || 'EXNESS DEMO'}
+            </span>
+          </div>
+
+          <div className="stat">
+            <span className="k">Account</span>
+            <span className="v" style={{ fontSize: 14 }}>
+              {routeAccount.login || '—'}
+              {routeAccount.name ? ` · ${routeAccount.name}` : ''}
+            </span>
+          </div>
+
+          <div className="stat">
+            <span className="k">Balance</span>
+            <span className="v">
+              {routeAccount.balance == null
+                ? '—'
+                : `$${Number(routeAccount.balance).toLocaleString()}`}
+            </span>
+          </div>
+
+          <div className="stat">
+            <span className="k">Day start</span>
+            <span className="v">
+              {routeAccount.day_start_balance == null
+                ? '—'
+                : `$${Number(routeAccount.day_start_balance).toLocaleString()}`}
+            </span>
+          </div>
+
+          <div className="stat">
+            <span className="k">Loss used</span>
+            <span
+              className="v"
+              style={{
+                color:
+                  routeRisk.loss_limit != null &&
+                  routeRisk.loss_used >= routeRisk.loss_limit
+                    ? 'var(--neg)'
+                    : undefined,
+              }}
+            >
+              {routeRisk.loss_limit == null
+                ? '—'
+                : `$${Number(routeRisk.loss_used || 0).toFixed(2)} / $${Number(
+                    routeRisk.loss_limit
+                  ).toFixed(2)}`}
+            </span>
+          </div>
+
+          <div className="stat">
+            <span className="k">Trades today</span>
+            <span className="v">
+              {routeRisk.trades_today ?? 0} /{' '}
+              {routeRisk.max_daily_trades ?? 20}
+            </span>
+          </div>
+
+          <div className="stat">
+            <span className="k">Loss streak</span>
+            <span className="v">
+              {routeRisk.consecutive_losses ?? 0} /{' '}
+              {routeRisk.max_consecutive_losses ?? 4}
+            </span>
+          </div>
+
+          <div className="stat">
+            <span className="k">Open now</span>
+            <span className="v">
+              {routeRisk.open_positions ?? 0} /{' '}
+              {route.max_positions ?? 1}
+            </span>
+          </div>
+
+          <div className="stat">
+            <span className="k">Passes</span>
+            <span className="v">{route.passes ?? 0}</span>
+          </div>
+        </div>
+
+        {route.unknown && (
+          <div className="notice warn" style={{ marginTop: 12 }}>
+            ORDER RESULT UNKNOWN. An order may be live even though no
+            ticket was confirmed. Send nothing else. Reconcile the
+            broker's positions and history before clearing anything.
+          </div>
+        )}
+
+        {route.first_order && (
+          <div
+            className={`notice ${route.first_order_hold ? 'warn' : ''}`}
+            style={{ marginTop: 12 }}
+          >
+            <strong>
+              {route.first_order_hold
+                ? 'FIRST ORDER HELD — awaiting your confirmation'
+                : 'FIRST ORDER CONFIRMED'}
+            </strong>
+
+            <div className="tiny" style={{ marginTop: 6 }}>
+              Ticket {route.first_order.ticket} ·{' '}
+              {route.first_order.direction} {route.first_order.lots} lots
+              @ {route.first_order.entry} · broker SL{' '}
+              {route.first_order.stop_loss ?? '—'} · broker TP{' '}
+              {route.first_order.take_profit ?? '—'} · retcode{' '}
+              {route.first_order.retcode ?? '—'} · spread{' '}
+              {route.first_order.spread_points ?? '—'} points
+            </div>
+
+            {route.first_order_hold && (
+              <div style={{ marginTop: 8 }}>
+                <button
+                  className="btn"
+                  disabled={mt5Busy}
+                  onClick={() => {
+                    const typed = window.prompt(
+                      'Type CONFIRM FIRST ORDER to release the hold. ' +
+                        'Check the ticket and its broker-held SL and TP first.'
+                    );
+
+                    if (typed === 'CONFIRM FIRST ORDER') {
+                      runRoute('confirm-first', { confirm: typed });
+                    }
+                  }}
+                >
+                  Confirm first order
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {routeRisk.halted && (
+          <div className="notice warn" style={{ marginTop: 12 }}>
+            ROUTE HALTED: {routeRisk.halt_reason || 'a risk gate refused.'}
+            <div style={{ marginTop: 8 }}>
+              <button
+                className="btn"
+                disabled={mt5Busy}
+                onClick={() => {
+                  const typed = window.prompt(
+                    'This clears an MT5 risk halt. Type CLEAR MT5 HALT to confirm.'
+                  );
+
+                  if (typed === 'CLEAR MT5 HALT') {
+                    runRoute('clear-halt', { confirm: typed });
+                  }
+                }}
+              >
+                Clear MT5 halt
+              </button>
+            </div>
+          </div>
+        )}
+
+        {preflight && (
+          <div style={{ marginTop: 14 }}>
+            <div className="tiny faint" style={{ marginBottom: 8 }}>
+              {preflight.login
+                ? `Preflight for ${preflight.login} @ ${preflight.server}`
+                : 'Preflight'}
+            </div>
+
+            <div className="col" style={{ marginBottom: 8 }}>
+              {(preflight.checks || []).map((c, i) => (
+                <Gate key={i} name={c.name} pass={c.pass} detail={c.detail} />
+              ))}
+            </div>
+
+            <div className={`notice ${preflight.ok ? '' : 'warn'}`}>
+              {preflight.reason}
+            </div>
+          </div>
+        )}
+
+        <div className="notice" style={{ marginTop: 12 }}>
+          This is a real Exness demo account, not the paper simulator.
+          Every order is exactly{' '}
+          {route.fixed_lots ?? route.max_lots ?? 0.01} lots, one position,
+          and one position per setup. START sends no order: the first
+          ticket appears here only after the broker confirms a fill, and
+          that first ticket is held until you confirm it. The broker holds
+          the stop and target. Disarming stops new entries without closing
+          a position; there is no Close All on this route.
+        </div>
+
+        {route.kill_switch && (
+          <div className="tiny faint" style={{ marginTop: 8 }}>
+            Kill switch: {route.kill_switch}
+          </div>
+        )}
+
+        {mt5Notice && (
+          <div
+            className={`notice ${mt5Notice.kind === 'ok' ? '' : 'warn'}`}
+            style={{ marginTop: 8 }}
+          >
+            {mt5Notice.text}
+          </div>
         )}
       </Panel>
 

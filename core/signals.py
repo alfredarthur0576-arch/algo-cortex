@@ -492,12 +492,15 @@ def build_signal_plan(analysis, decision_threshold=None,
 # EXECUTION
 # ============================================================
 
-def open_position(analysis, decision_threshold=None, allow_ai_veto=True):
+def open_position(analysis, decision_threshold=None, allow_ai_veto=True,
+                  route=None):
     """
-    Take a signal through to a paper position.
+    Take a signal through to a position.
 
-    Returns a result dict with a reason either way, so the caller
-    can log it and show it.
+    With no `route`, this is the paper path exactly as before. With a
+    route, every gate above still runs and the plan is handed to the
+    guarded MT5 adapter instead of the paper broker. The two venues are
+    never mixed in one call.
     """
     canonical = analysis.get("canonical")
     signal = build_signal_plan(analysis, decision_threshold)
@@ -618,6 +621,13 @@ def open_position(analysis, decision_threshold=None, allow_ai_veto=True):
             ),
             "signal_id": signal_id,
         }
+
+    # The guarded MT5 route. Reached only after the plan and every
+    # gate above, and it applies the broker-account rules itself.
+    if route is not None:
+        return _open_via_route(
+            route, analysis, signal, signal_id, db, ai,
+        )
 
     position = broker.open_position(
         canonical=canonical,
@@ -773,6 +783,62 @@ def open_position(analysis, decision_threshold=None, allow_ai_veto=True):
             f"{signal['label']} at {position.entry}."
         ),
     }
+
+
+def _open_via_route(route, analysis, signal, signal_id, db, ai):
+    """
+    Hand an already-decided plan to the guarded MT5 route.
+
+    The route owns the broker call, the broker-held stop and target,
+    the lot cap and the route ledger. This function owns the records
+    that belong to the signal engine: the signal outcome and the trade
+    row, and it only writes a ticket after the route says the broker
+    confirmed the fill.
+    """
+    canonical = signal.get("canonical")
+    outcome = route.open(
+        signal=signal, analysis=analysis, signal_id=signal_id,
+    )
+
+    outcome.setdefault("signal", signal)
+    outcome.setdefault("signal_id", signal_id)
+    outcome.setdefault("venue", "EXNESS DEMO")
+
+    if outcome.get("opened"):
+        ticket = outcome.get("ticket")
+
+        db.mark_signal_taken(signal_id, decision="TAKEN")
+
+        db.log_trade({
+            "signal_id": signal_id,
+            "timestamp": time.time(),
+            "canonical": canonical,
+            "broker_symbol": outcome.get("broker_symbol"),
+            "direction": signal["direction"],
+            "lots": outcome.get("lots", signal["lots"]),
+            "entry_price": outcome.get("entry"),
+            "stop_loss": signal["stop_loss"],
+            "take_profit": signal["take_profit"],
+            "ticket": ticket,
+            "status": "OPEN",
+            "comment": "EXNESS DEMO",
+        })
+
+        return outcome
+
+    db.mark_signal_taken(signal_id, decision="BLOCKED_BY_ROUTE")
+
+    db.log_signal({
+        "timestamp": time.time(),
+        "canonical": canonical,
+        "direction": signal["direction"],
+        "score": signal["score"],
+        "decision": "BLOCKED_BY_ROUTE",
+        "ai_verdict": ai.get("verdict"),
+        "ai_confidence": ai.get("confidence"),
+    })
+
+    return outcome
 
 
 def get_governor():

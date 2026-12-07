@@ -522,11 +522,21 @@ scanner_source = inspect.getsource(
     __import__("scanner", fromlist=["scan_once"])
 )
 
-check("the scanner does not import the execution layer either",
-      "from execution" not in scanner_source,
-      "scanner imports execution")
+# The paper autopilot itself still cannot reach execution. The scanner
+# now imports the guarded MT5 route deliberately, but only to hand an
+# already-decided signal to it when the operator has started that
+# route. It must not import the backend, the terminal binding or any
+# order-sending primitive.
+check("the paper autopilot still has no execution import",
+      "execution" not in code)
 
-check("and it gates on the autopilot before opening",
+check("the scanner imports only the guarded route from execution",
+      "from execution.mt5_autopilot import get_route" in scanner_source
+      and "mt5_backend" not in scanner_source
+      and "mt5_account" not in scanner_source
+      and "order_send" not in scanner_source)
+
+check("the paper path still gates on the autopilot before opening",
       "autopilot.may_open()" in scanner_source)
 
 check("MT5 routing is disabled in config",
@@ -546,9 +556,30 @@ signals_source = inspect.getsource(
     __import__("core.signals", fromlist=["open_position"])
 )
 
+# The signal engine may now hand an already-decided plan to the
+# guarded DEMO route, but only when the caller passes one explicitly.
+# The paper path is still the default and still has no broker call of
+# its own: `route=None` means paper, and neither the execution layer
+# nor the terminal binding is imported here.
 check("the scanner's only remaining barrier is the autopilot switch",
-      "DRY_RUN" in signals_source and "MT5" not in signals_source,
-      "signals.py references MT5")
+      "DRY_RUN" in signals_source
+      and "def open_position(" in signals_source
+      and "route=None" in signals_source
+      and "if route is not None:" in signals_source,
+      "signals.py changed shape around the route handoff")
+
+check("the paper path still defaults to the paper broker",
+      "route=None" in signals_source
+      and "broker.open_position(" in signals_source,
+      "signals.py no longer falls through to the paper broker")
+
+check("signals.py cannot reach the terminal or send an order itself",
+      "order_send" not in signals_source
+      and "from execution" not in signals_source
+      and "import execution" not in signals_source
+      and "mt5_backend" not in signals_source
+      and "mt5_account" not in signals_source,
+      "signals.py imports execution")
 
 
 # ============================================================

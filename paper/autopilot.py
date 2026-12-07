@@ -284,6 +284,24 @@ class Autopilot:
         """
         from scanner import get_scanner
 
+        # One venue at a time. The guarded EXNESS DEMO route raises
+        # MT5_ENABLED in-process while it is armed; it is the only
+        # thing in the project that sets that flag at runtime. The
+        # scanner already prefers the route over the paper autopilot,
+        # but a switch that reads ON while the other venue is trading
+        # is a misleading screen, and a misleading safety screen is
+        # worse than no screen. Refuse the second one outright.
+        if bool(getattr(config, "MT5_ENABLED", False)):
+            self.enabled = False
+            self.state = OFF
+            self.status_detail = (
+                "The EXNESS DEMO route is armed. Stop it before "
+                "enabling autonomous paper trading: the two venues "
+                "must not run at once."
+            )
+
+            return False, self.status_detail
+
         self.enabled = True
         self.state = WAITING
         self.last_error = None
