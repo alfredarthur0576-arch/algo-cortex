@@ -5320,6 +5320,7 @@ clean at `b51915a` before this section. No restart was performed.
 | D19 | Six of 54 closed trades are missing from `outcomes`; all STOP, -326.90 | `core/signals.py:1136-1151` (old `broker.positions.get` bug); `storage/db.py:459` | MONEY / REPORT - DB performance understates losses | Missing 1000008, 1000009, 1000020, 1000021, 1000026, 1000027; journal has ENTRY, no EXIT | S | D03 | yes |
 | D20 | `total_pips` is absent from `db.performance()`, so the Overview tile is always blank | `storage/db.py:527-540`; `frontend/src/views/Overview.jsx:73` | REPORT | No key in the returned dict | S | D02 | no |
 | D21 | Duplicate `STATE_CONSISTENCY` key in `GATE_CLASSES` | `core/gate_policy.py:116,120` | HYGIENE | Duplicate dict key; last wins, same value today | S | D13 | no |
+| D22 | Test isolation imports `risk.governor` before redirecting its state, so a test run can roll and rewrite the live `logs/governor.json` and clear a live halt | `tests/_isolation.py` (`_isolate_governor`); `risk/governor.py` (`Governor.__init__` -> `_roll_day_if_needed` -> `_save`) | RISK / MONEY - a test run can silently lift the daily-loss halt on the live risk ledger | A run on 2026-12-06 rewrote live state to `day=2026-12-06`, `starting_balance=null`, `cumulative_realised_pnl=186.35`, `halted=false`; the import happens before `state_path` is redirected | S | none | no |
 
 ### 3. Strategy problems, not defects
 
