@@ -125,8 +125,23 @@ def write(record):
         decision = record.get("decision")
         direction = record.get("direction")
         blocking_rule = record.get("blocking_rule")
-        confidence = record.get("confidence") or {}
-        confidence_score = confidence.get("score") if isinstance(confidence, dict) else None
+        # The scanner hands us the confidence SCORE (a number) while
+        # older callers and tests hand us the whole assessment dict.
+        # Accept both, never assume one: when this only understood a
+        # dict, every production row logged confidence=null because the
+        # scanner had already extracted the number, which also disabled
+        # the "within 10 points of the bar" write rule.
+        confidence = record.get("confidence")
+
+        if isinstance(confidence, dict):
+            confidence = confidence.get("score")
+
+        try:
+            confidence_score = (
+                float(confidence) if confidence is not None else None
+            )
+        except (TypeError, ValueError):
+            confidence_score = None
         confidence_bar = record.get("confidence_bar")
         quality = record.get("quality") or {}
         missing_factors = quality.get("missing") if isinstance(quality, dict) else None

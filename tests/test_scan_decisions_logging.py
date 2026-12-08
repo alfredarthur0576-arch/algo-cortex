@@ -238,6 +238,48 @@ check("two instruments each written once", len(lines) == 2, f"got {len(lines)} l
 instruments_written = {json.loads(l).get("instrument") for l in lines}
 check("both instruments present", instruments_written == {"INST_A", "INST_B"})
 
+section("11. NUMERIC CONFIDENCE IS LOGGED (PRODUCTION SHAPE)")
+
+# The scanner passes the confidence SCORE as a number, not the whole
+# assessment dict. The logger must record it and apply the near-bar
+# rule on it; when it only understood dicts, every production row was
+# written with confidence=null.
+scan_decisions._STATE = {}
+scan_decisions._PATH = tmp_dir / "scan_decisions_numeric.jsonl"
+
+numeric = dict(RECORD)
+numeric.update({
+    "instrument": "NUMERIC",
+    "direction": "BUY",
+    "confidence": 41.5,          # 3.5 points from the bar -> near bar
+    "confidence_bar": 45.0,
+    "decision": "BLOCKED",
+    "blocking_rule": "ENTRY_LOCATION",
+})
+
+scan_decisions.write(numeric)
+lines = scan_decisions.log_path().read_text(encoding="utf-8").strip().splitlines()
+check("numeric confidence writes a record", len(lines) == 1,
+      f"got {len(lines)} lines")
+
+record = json.loads(lines[0])
+check("blocked decision keeps its numeric confidence",
+      record.get("confidence") == 41.5, str(record.get("confidence")))
+check("blocked decision stays BLOCKED",
+      record.get("decision") == "BLOCKED")
+check("blocked decision keeps its gate",
+      record.get("blocking_rule") == "ENTRY_LOCATION")
+
+# Same record again: counts as within 10 points of the bar, so it must
+# be written even though nothing changed and no minute has passed.
+scan_decisions.write(numeric)
+lines_after = len(
+    scan_decisions.log_path().read_text(encoding="utf-8").strip().splitlines()
+)
+check("numeric confidence within 10 points forces a write",
+      lines_after == len(lines) + 1,
+      f"before={len(lines)} after={lines_after}")
+
 section("SUMMARY")
 print()
 print(f"RESULT: {_results['pass']} passed, {_results['fail']} failed")
