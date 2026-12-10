@@ -294,6 +294,114 @@ def _round_score(value):
         return value
 
 
+# ============================================================
+# AUTOMATIC P&L THRESHOLD CLOSE
+# ============================================================
+
+def _threshold_close_reason(position, loss_usd, profit_usd, bot_magic=None):
+    """
+    The automatic P&L rule's verdict for one position.
+
+    Returns the close reason, or None. A bot-owned position is refused
+    here rather than at the caller: the $1 rule is for manual trades,
+    and a bot position is left to its broker stop or target.
+
+    `bot_magic` is injectable so a test can name the magic it is
+    testing instead of depending on whatever config shipped with.
+    """
+    if bot_magic is None:
+        bot_magic = int(getattr(config, "MT5_MAGIC", 20260001))
+
+    try:
+        magic = int(position.get("magic") or 0)
+    except (TypeError, ValueError):
+        magic = 0
+
+    if magic == int(bot_magic):
+        return None
+
+    try:
+        pnl = float(position.get("profit") or 0.0)
+    except (TypeError, ValueError):
+        return None
+
+    if loss_usd is not None and pnl <= -abs(float(loss_usd)):
+        return (
+            f"Position down ${abs(pnl):.2f}, "
+            f"loss threshold ${abs(loss_usd):.2f}."
+        )
+
+    if profit_usd is not None and pnl >= abs(float(profit_usd)):
+        return (
+            f"Position up ${pnl:.2f}, "
+            f"profit threshold ${abs(profit_usd):.2f}."
+        )
+
+    return None
+
+
+def _threshold_close_candidates(snapshot, loss_usd, profit_usd,
+                                bot_magic=None):
+    """
+    (ticket, reason) for each position the automatic rule may close.
+
+    Bot-owned positions are excluded. The caller closes only the first
+    candidate per pass, so snapshot order is preserved.
+    """
+    if not snapshot:
+        return []
+
+    out = []
+
+    for position in (
+        (snapshot.get("bot_positions") or [])
+        + (snapshot.get("unexpected_positions") or [])
+    ):
+        reason = _threshold_close_reason(
+            position, loss_usd, profit_usd, bot_magic=bot_magic
+        )
+
+        if reason is None:
+            continue
+
+        try:
+            ticket = int(position.get("ticket") or 0)
+        except (TypeError, ValueError):
+            continue
+
+        if ticket:
+            out.append((ticket, reason))
+
+    return out
+
+
+def _apply_threshold_close(route, snapshot, loss_usd, profit_usd,
+                           bot_magic=None):
+    """
+    Close at most one position that hits the automatic P&L rule.
+
+    Returns the ticket it tried to close, or None. A bot-owned position
+    is never a candidate, so this rule cannot take a bot trade off its
+    broker stop or target.
+    """
+    candidates = _threshold_close_candidates(
+        snapshot, loss_usd, profit_usd, bot_magic=bot_magic
+    )
+
+    if not candidates:
+        return None
+
+    ticket, reason = candidates[0]
+
+    try:
+        route.close_any(ticket, reason=reason)
+    except Exception:
+        # P&L closing must never stop the scanner.
+        pass
+
+    return ticket
+
+
 class Scanner:
     def __init__(self):
         self.running = False
@@ -1423,52 +1531,20 @@ class Scanner:
             # ---- P&L threshold close -------------------------------
             #
             # If the operator set a close-loss or close-profit threshold,
-            # close any position (bot or manual) that hits it. Runs on
-            # every pass while the route is armed, so a position that
-            # moves against the operator is flattened without waiting
-            # for the operator to click. One close per pass to avoid
-            # churn; the next pass will catch the next one.
+            # close a MANUAL position that hits it. Positions owned by
+            # this bot are excluded by _apply_threshold_close: their exit
+            # belongs to the broker stop or target, never to this rule.
+            # One close per pass to avoid churn; the next pass will catch
+            # the next one.
             if snapshot:
                 try:
                     loss_usd = config.MT5_ROUTE_CLOSE_LOSS_USD
                     profit_usd = config.MT5_ROUTE_CLOSE_PROFIT_USD
 
                     if loss_usd is not None or profit_usd is not None:
-                        for position in (
-                            (snapshot.get("bot_positions") or [])
-                            + (snapshot.get("unexpected_positions") or [])
-                        ):
-                            pnl = float(position.get("profit") or 0.0)
-                            ticket = int(position.get("ticket") or 0)
-
-                            should_close = False
-                            reason = ""
-
-                            if (
-                                loss_usd is not None
-                                and pnl <= -abs(float(loss_usd))
-                            ):
-                                should_close = True
-                                reason = (
-                                    f"Position down ${abs(pnl):.2f}, "
-                                    f"loss threshold ${abs(loss_usd):.2f}."
-                                )
-                            elif (
-                                profit_usd is not None
-                                and pnl >= abs(float(profit_usd))
-                            ):
-                                should_close = True
-                                reason = (
-                                    f"Position up ${pnl:.2f}, "
-                                    f"profit threshold ${abs(profit_usd):.2f}."
-                                )
-
-                            if should_close:
-                                try:
-                                    route.close_any(ticket, reason=reason)
-                                except Exception:
-                                    pass
-                                break
+                        _apply_threshold_close(
+                            route, snapshot, loss_usd, profit_usd
+                        )
 
                 except Exception:
                     # P&L closing must never stop the scanner.

@@ -1143,12 +1143,15 @@ MT5_ROUTE_FIXED_LOTS = 0.01
 # never produce a second one, even after the first has closed.
 MT5_ROUTE_MAX_POSITIONS = 1
 
-# P&L thresholds for closing ANY position (bot or manual), checked on
-# every scan pass while the route is armed. The operator set profit-only
-# closing on 2026-12-07: manual trades are closed once floating profit
-# reaches $1.00, and the loss threshold stays disabled so this rule never
-# closes a position at a loss. Values are in USD, applied to the
-# position's current profit/loss. Set either back to None to disable.
+# P&L thresholds for closing a MANUAL position, checked on every scan
+# pass while the route is armed. Positions owned by this bot (magic
+# MT5_MAGIC, 20260001) are deliberately excluded: a bot position is
+# left to its broker stop or target and is never closed by this rule.
+# The operator set profit-only closing on 2026-12-07: a manual trade
+# is closed once floating profit reaches $1.00, and the loss threshold
+# stays disabled so this rule never closes a position at a loss. Values
+# are in USD, applied to the position's current profit/loss. Set either
+# back to None to disable.
 MT5_ROUTE_CLOSE_LOSS_USD = None
 MT5_ROUTE_CLOSE_PROFIT_USD = 1.0
 
