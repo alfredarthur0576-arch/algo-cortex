@@ -1553,6 +1553,56 @@ TELEGRAM_SIGNAL_TTL_MINUTES = 180
 TELEGRAM_INSTRUMENT = "XAUUSD"
 
 
+# ============================================================
+# SIGNAL FEED — ALERT-ONLY, READ-ONLY
+# ============================================================
+# A multi-timeframe candlestick observer. It writes JSONL, shows a
+# dashboard panel and may send Telegram messages. It does not open,
+# close, size or refuse a trade, and it is not imported by the
+# decision path.
+#
+# The token and chat id are read from the process environment ONLY:
+#
+#   SIGNAL_FEED_TELEGRAM_TOKEN
+#   SIGNAL_FEED_TELEGRAM_CHAT_ID
+#
+# TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are accepted as fallbacks.
+# No token is stored in this file, and no message is sent without one.
+
+SIGNAL_FEED_ENABLED = True
+SIGNAL_FEED_SYMBOL = "XAUUSD"
+
+# M5 is observed and logged, but never alerted on. The approved rule is
+# M15/H1/H4 only for the Telegram channel.
+SIGNAL_FEED_TIMEFRAMES = ("M5", "M15", "H1", "H4")
+SIGNAL_FEED_ALERT_TIMEFRAMES = ("M15", "H1", "H4")
+SIGNAL_FEED_ALERT_TIERS = ("Strong",)
+SIGNAL_FEED_TELEGRAM_ENABLED = True
+
+# Three messages a day is a feed, not a stream. The cap counts
+# successful sends, so a missing token does not consume it.
+SIGNAL_FEED_DAILY_ALERT_CAP = 3
+
+# One poll a minute is enough: the shortest timeframe is five minutes.
+SIGNAL_FEED_POLL_SECONDS = 60
+SIGNAL_FEED_HISTORY_BARS = 400
+
+# A level is "at" the event when it is within half an ATR of the
+# event timeframe.
+SIGNAL_FEED_LEVEL_ATR = 0.5
+
+# News blackout and alert de-duplication. These are feed policy, not
+# trading gates.
+SIGNAL_FEED_NEWS_BLACKOUT_MINUTES = 60
+SIGNAL_FEED_ALERT_COOLDOWN_MINUTES = 15
+SIGNAL_FEED_PER_KEY_BARS = 4
+
+# Follow-through measured in candles after the event, not wall-clock
+# hours. 16 M5 candles and 16 H4 candles are different amounts of time,
+# which is why the dashboard also reports ATR-normalised moves.
+SIGNAL_FEED_OUTCOME_HORIZONS = (4, 8, 16)
+
+
 # Ask the AI, but never wait for it.
 #
 # The AI review writes three fields - ai_verdict, ai_confidence and
