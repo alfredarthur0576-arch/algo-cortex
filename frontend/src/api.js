@@ -55,6 +55,9 @@ export const api = {
   instruments: () => get('/api/instruments'),
   intelligence: () => get('/api/intelligence'),
   signals: () => get('/api/signals'),
+  // Alert-only candlestick feed. Read-only: there is no POST
+  // counterpart, and nothing on this path can open a trade.
+  signalFeed: () => get('/api/signal-feed'),
   positions: () => get('/api/positions'),
   performance: () => get('/api/performance'),
   patterns: () => get('/api/patterns'),

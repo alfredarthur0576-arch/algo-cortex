@@ -8,6 +8,7 @@ import Navigator from './views/Navigator.jsx';
 import Overview from './views/Overview.jsx';
 import Intelligence from './views/Intelligence.jsx';
 import Signals from './views/Signals.jsx';
+import SignalFeed from './views/SignalFeed.jsx';
 import Ideas from './views/Ideas.jsx';
 import Trade from './views/Trade.jsx';
 import Positions from './views/Positions.jsx';
@@ -38,6 +39,7 @@ const TABS = [
   { key: 'intelligence', label: 'Market Intelligence' },
   { key: 'ideas', label: 'Trade Ideas' },
   { key: 'signals', label: 'Signals' },
+  { key: 'signal-feed', label: 'Signal Feed' },
   { key: 'trade', label: 'Trade' },
   { key: 'positions', label: 'Positions' },
   { key: 'monitor', label: 'Monitor' },
@@ -55,6 +57,7 @@ const VIEWS = {
   intelligence: Intelligence,
   ideas: Ideas,
   signals: Signals,
+  'signal-feed': SignalFeed,
   trade: Trade,
   positions: Positions,
   monitor: Monitor,
