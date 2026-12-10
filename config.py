@@ -914,7 +914,7 @@ MIN_REWARD_RISK = 1.5
 # Changing this requires an edit and a restart. It is deliberately not
 # a dashboard control: a control that can silently replace the entry
 # rule is a control that changes what every other number means.
-ENTRY_STRATEGY = "checklist"
+ENTRY_STRATEGY = "ema_cross"
 
 # ---- Entry location ----
 #
