@@ -67,6 +67,8 @@ from mig import audit as mig_audit
 from mig import chat as mig_chat
 from mig import status as mig_status
 from patterns import catalogue
+from signalfeed import api as signal_feed_api
+from signalfeed import start_background as start_signal_feed
 from paper.autopilot import get_autopilot, restore as restore_paper
 from paper.broker import OPERATOR, get_broker
 from providers import resolver
@@ -1097,6 +1099,18 @@ class Handler(BaseHTTPRequestHandler):
 
             if path == "/api/signals":
                 self._json(_signals_payload())
+                return
+
+            # Alert-only candlestick feed. Read path only: it merges
+            # two JSONL files and returns a dict. There is no POST
+            # counterpart and no way to act on an event from here.
+            if path == "/api/signal-feed":
+                self._json(signal_feed_api.api_payload(
+                    limit=query.get("limit", ["200"])[0],
+                    tier=query.get("tier", [None])[0],
+                    timeframe=query.get("timeframe", [None])[0],
+                    pattern=query.get("pattern", [None])[0],
+                ))
                 return
 
             if path == "/api/positions":
@@ -3632,6 +3646,17 @@ def serve(host=None, port=None):
         print("  News        background refresh ON (read-only, logs/news)")
     except Exception as error:
         print("  News        background refresh OFF (%s)" % error)
+
+    # Signal feed: one daemon thread, read-only. It logs candlestick
+    # events and may send Telegram for Strong M15/H1/H4 setups. It has
+    # no route, no gate and no order path.
+    try:
+        if start_signal_feed():
+            print("  Signals     candle feed ON (read-only, logs/signal_feed.jsonl)")
+        else:
+            print("  Signals     candle feed OFF (disabled or already running)")
+    except Exception as error:
+        print("  Signals     candle feed OFF (%s)" % error)
 
     server = ThreadedServer((host, port), Handler)
 
