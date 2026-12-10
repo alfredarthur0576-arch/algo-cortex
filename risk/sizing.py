@@ -707,13 +707,23 @@ def suggested_target(direction, entry, stop, reward_risk=None, pip_size=0.0001):
 
 def build_trade_plan(canonical, instrument=None, direction="BUY",
                      entry=0, support=None, resistance=None,
-                     atr=None, balance=None, risk_percent=None):
+                     atr=None, balance=None, risk_percent=None,
+                     stop_loss=None, take_profit=None):
     """
     The complete order specification: stop, target, size, and
     whether the numbers make sense.
 
     Works with no broker attached, using the per-instrument spec in
     config.INSTRUMENTS for pip value and contract size.
+
+    `stop_loss` and `take_profit` are an OPTIONAL pair. When supplied,
+    the strategy has placed both levels itself (an ATR stop and target,
+    for example) and they are used verbatim instead of the structural
+    stop and MIN_REWARD_RISK target. Both must be supplied together:
+    a strategy that names its stop but leaves the target to a default
+    has not named the trade. The entry is then the strategy's own
+    next-bar open, not a mid adjusted for spread, because the strategy
+    measured its levels from that exact price.
     """
     if not instrument:
         instrument = canonical
@@ -730,62 +740,140 @@ def build_trade_plan(canonical, instrument=None, direction="BUY",
         }
 
     pip_size = economics["pip_size"]
-
-    # Everything below is measured from the price the order will fill
-    # at, not the mid it was planned on. See expected_fill for why:
-    # using the mid here made every wide-spread trade worse than the
-    # reward:risk figure the plan reported, which is the figure the
-    # gate then compared against the minimum.
-    working_entry = expected_fill(canonical, direction, entry)
-
     digits = spec_digits(canonical)
 
-    # Round the fill price before measuring anything from it. The
-    # broker rounds the fill to the instrument's decimals too, so this
-    # is the price the position will actually carry. Measuring risk
-    # from the unrounded figure and comparing against a rounded entry
-    # is how a 1.5000 plan turns into a 1.4978 order.
-    fill_entry = round(working_entry, digits)
+    explicit = stop_loss is not None or take_profit is not None
 
-    stop = suggested_stop(
-        direction, fill_entry, support, resistance, atr, pip_size
-    )
+    if explicit and (stop_loss is None or take_profit is None):
+        return {
+            "ok": False,
+            "reason": (
+                "A strategy stop and target are a pair. One was supplied "
+                "without the other, so the plan was refused rather than "
+                "filling the missing side from a different rule."
+            ),
+        }
 
-    # ---- MICRO_20: the profile's fixed 10-pip stop ---------------
-    #
-    # The recorded structural stops risk 18.5%-59.3% of a 20.00
-    # account at the broker's minimum size, so that profile was
-    # approved with a fixed ten-pip stop instead. The override is
-    # explicit and applies ONLY while micro20 is in force; every other
-    # profile keeps the structural stop. The target below is still
-    # built from MIN_REWARD_RISK, so this stop gets a 15-pip target.
-    try:
-        import micro20 as _micro20
+    if explicit:
+        # Strategy-supplied levels. The entry is the price the strategy
+        # decided on (its next-bar open); there is no second spread
+        # adjustment, because the levels were measured from that price.
+        try:
+            fill_entry = round(float(entry), digits)
+            stop_price = round(float(stop_loss), digits)
+            target_price = round(float(take_profit), digits)
 
-        if _micro20.active():
-            _fixed = _micro20.force_stop(
-                direction, fill_entry, pip_size, digits)
+        except (TypeError, ValueError):
+            return {
+                "ok": False,
+                "reason": "The strategy's entry, stop or target is not a number.",
+            }
 
-            if _fixed:
-                stop = _fixed
+        risk_distance = abs(fill_entry - stop_price)
+        reward_distance = abs(target_price - fill_entry)
 
-    except Exception:
-        # A profile that cannot state its stop must not silently fall
-        # back to a wider one. Leaving the structural stop here is safe
-        # only because MIN_LOT_RISK then measures it and refuses a
-        # plan above 25% of equity.
-        pass
+        if risk_distance <= 0:
+            return {
+                "ok": False,
+                "reason": "The strategy stop is at the entry price.",
+            }
 
-    target = suggested_target(
-        direction, fill_entry, stop["price"], pip_size=pip_size
-    )
+        if direction == "BUY" and not (stop_price < fill_entry < target_price):
+            return {
+                "ok": False,
+                "reason": (
+                    "A BUY needs stop < entry < target; the strategy "
+                    "supplied %r / %r / %r."
+                    % (stop_price, fill_entry, target_price)
+                ),
+            }
 
-    # Push the target out to the next tradable price, so the rounding
-    # the broker will apply cannot leave the order short of the ratio
-    # the gate is about to check.
-    target_price = _round_away(
-        fill_entry, target["price"], direction, digits
-    )
+        if direction == "SELL" and not (target_price < fill_entry < stop_price):
+            return {
+                "ok": False,
+                "reason": (
+                    "A SELL needs target < entry < stop; the strategy "
+                    "supplied %r / %r / %r."
+                    % (target_price, fill_entry, stop_price)
+                ),
+            }
+
+        stop = {
+            "price": stop_price,
+            "distance": round(risk_distance, 5),
+            "pips": (
+                round(risk_distance / pip_size, 1) if pip_size else None
+            ),
+            "reason": "Strategy stop.",
+        }
+
+        target = {
+            "price": target_price,
+            "distance": round(reward_distance, 5),
+            "pips": (
+                round(reward_distance / pip_size, 1) if pip_size else None
+            ),
+            "reward_risk": (
+                round(reward_distance / risk_distance, 4)
+                if risk_distance else 0.0
+            ),
+        }
+
+    else:
+        # Everything below is measured from the price the order will
+        # fill at, not the mid it was planned on. See expected_fill for
+        # why: using the mid here made every wide-spread trade worse
+        # than the reward:risk figure the plan reported, which is the
+        # figure the gate then compared against the minimum.
+        working_entry = expected_fill(canonical, direction, entry)
+
+        # Round the fill price before measuring anything from it. The
+        # broker rounds the fill to the instrument's decimals too, so
+        # this is the price the position will actually carry. Measuring
+        # risk from the unrounded figure and comparing against a
+        # rounded entry is how a 1.5000 plan turns into a 1.4978 order.
+        fill_entry = round(working_entry, digits)
+
+        stop = suggested_stop(
+            direction, fill_entry, support, resistance, atr, pip_size
+        )
+
+        # ---- MICRO_20: the profile's fixed 10-pip stop -----------
+        #
+        # The recorded structural stops risk 18.5%-59.3% of a 20.00
+        # account at the broker's minimum size, so that profile was
+        # approved with a fixed ten-pip stop instead. The override is
+        # explicit and applies ONLY while micro20 is in force; every
+        # other profile keeps the structural stop. The target below is
+        # still built from MIN_REWARD_RISK, so this stop gets a 15-pip
+        # target.
+        try:
+            import micro20 as _micro20
+
+            if _micro20.active():
+                _fixed = _micro20.force_stop(
+                    direction, fill_entry, pip_size, digits)
+
+                if _fixed:
+                    stop = _fixed
+
+        except Exception:
+            # A profile that cannot state its stop must not silently
+            # fall back to a wider one. Leaving the structural stop
+            # here is safe only because MIN_LOT_RISK then measures it
+            # and refuses a plan above 25% of equity.
+            pass
+
+        target = suggested_target(
+            direction, fill_entry, stop["price"], pip_size=pip_size
+        )
+
+        # Push the target out to the next tradable price, so the
+        # rounding the broker will apply cannot leave the order short
+        # of the ratio the gate is about to check.
+        target_price = _round_away(
+            fill_entry, target["price"], direction, digits
+        )
 
     # The ratio the order will actually carry, recomputed from the
     # prices above rather than assumed from the multiplier that placed

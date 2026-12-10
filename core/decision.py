@@ -311,7 +311,8 @@ def _same_quote(a, b):
 
 def evaluate_signal(analysis, canonical, quote, when, open_positions,
                     score_threshold=None, balance=10000.0,
-                    data_source="LIVE", closed_positions=None):
+                    data_source="LIVE", closed_positions=None,
+                    strategy=None):
     """
     Run every entry gate, in order, and say what happened.
 
@@ -324,9 +325,22 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
 
     `data_source` is "LIVE" for everything that trades, and "SIMULATED"
     for the backtest only. See gate 0.
+
+    `strategy` is an optional, already-formed trade idea from an
+    alternate entry strategy (see core/entry_strategy.py). It supplies
+    the DIRECTION, ENTRY, STOP and TARGET; the STRATEGY gates that
+    belong to the checklist - bias, timeframe conflict, entry location,
+    into-trend, regime and quality/confidence - are then skipped,
+    because a different strategy has its own rule for each of them.
+    Every SAFETY gate still runs. When `strategy` is None the checklist
+    path is byte-for-byte the path it was before this parameter
+    existed.
     """
     if score_threshold is None:
         score_threshold = config.MIN_SIGNAL_SCORE
+
+    strategy_active = bool(
+        isinstance(strategy, dict) and strategy.get("ok"))
 
     analysis = analysis or {}
     quote = quote if quote is not None else (analysis.get("quote") or {})
@@ -444,21 +458,23 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
     # measured from real inputs and is recomputed, never invented.
     verdict["confidence"] = None
     verdict["confidence_is_final"] = False
-    try:
-        # `mid` is only bound later in the function (line 648), and
-        # asking for it here raised NameError, which the except below
-        # swallowed - so confidence was silently None on every early
-        # refusal, which is the very thing this was meant to fix.
-        _early_mid = (
-            quote.get("mid") or quote.get("bid")
-            or (analysis.get("quote") or {}).get("close")
-        )
-        verdict["confidence"] = confidence_module.assess(
-            analysis, verdict.get("direction"),
-            quality=None, reward_risk=None, mid=_early_mid,
-        )
-    except Exception:
-        verdict["confidence"] = None
+
+    if not strategy_active:
+        try:
+            # `mid` is only bound later in the function (line 648), and
+            # asking for it here raised NameError, which the except below
+            # swallowed - so confidence was silently None on every early
+            # refusal, which is the very thing this was meant to fix.
+            _early_mid = (
+                quote.get("mid") or quote.get("bid")
+                or (analysis.get("quote") or {}).get("close")
+            )
+            verdict["confidence"] = confidence_module.assess(
+                analysis, verdict.get("direction"),
+                quality=None, reward_risk=None, mid=_early_mid,
+            )
+        except Exception:
+            verdict["confidence"] = None
 
     def refuse(rule, message):
         # SAFETY or STRATEGY, recorded on the verdict itself.
@@ -534,6 +550,17 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
             "data_source": data_source,
         })
         return verdict
+
+    # An alternate strategy that produced no setup is a WAIT, not a
+    # reason to fall back to the checklist. The caller normally filters
+    # this before calling, but the guard is here so no path can turn a
+    # missing cross into a checklist entry.
+    if strategy is not None and not strategy_active:
+        return refuse(
+            "NO_BIAS",
+            (strategy or {}).get("reason")
+            or "The selected entry strategy has no setup.",
+        )
 
     # ---- 0a. PAPER STATE CONSISTENCY ------------------------
     #
@@ -693,33 +720,52 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
 
     verdict["data_source"] = source
 
-    # ---- 1. NO_BIAS --------------------------------------------
-    bias = overall.get("bias", "NEUTRAL")
-
-    if bias not in ("BULLISH", "BEARISH"):
-        return refuse(
-            "NO_BIAS",
-            "Direction is %s. The engine has no opinion." % bias,
-        )
-
-    direction = "BUY" if bias == "BULLISH" else "SELL"
-    verdict["direction"] = direction
-
+    # ---- 1. NO_BIAS (checklist) / STRATEGY DIRECTION ------------
     mid = quote.get("mid") or quote.get("bid")
 
-    # The checklist is COMPUTED here and ENFORCED at gate 10.
-    #
-    # Two jobs, deliberately separated. Enforcement belongs late, where
-    # the plan and the level exist to be measured against. Reporting
-    # belongs here, because gate 7 refuses almost every pass on this
-    # instrument and a checklist evaluated only after it would almost
-    # never be reached - the gate would be live, refusing correctly,
-    # and reporting nothing.
-    _quality = quality_checklist.check(analysis, direction, mid=mid,
-                                       when=when)
-    verdict["quality"] = _quality["quality"]
-    verdict["quality_score"] = _quality["quality"]["score"]
-    verdict["quality_maximum"] = _quality["quality"]["maximum"]
+    if strategy_active:
+        # The alternate strategy owns the direction. The confluence
+        # bias is irrelevant to it and is not consulted; the safety
+        # gates below still price the trade off the live quote.
+        direction = str(strategy.get("direction") or "").upper()
+
+        if direction not in ("BUY", "SELL"):
+            return refuse(
+                "NO_BIAS",
+                "The entry strategy returned no usable direction (%r)."
+                % (strategy.get("direction"),),
+            )
+
+        verdict["direction"] = direction
+        verdict["strategy"] = strategy.get("name")
+        verdict["strategy_bar_time"] = strategy.get("bar_time")
+        verdict["atr"] = strategy.get("atr", verdict.get("atr"))
+
+    else:
+        bias = overall.get("bias", "NEUTRAL")
+
+        if bias not in ("BULLISH", "BEARISH"):
+            return refuse(
+                "NO_BIAS",
+                "Direction is %s. The engine has no opinion." % bias,
+            )
+
+        direction = "BUY" if bias == "BULLISH" else "SELL"
+        verdict["direction"] = direction
+
+        # The checklist is COMPUTED here and ENFORCED at gate 10.
+        #
+        # Two jobs, deliberately separated. Enforcement belongs late,
+        # where the plan and the level exist to be measured against.
+        # Reporting belongs here, because gate 7 refuses almost every
+        # pass on this instrument and a checklist evaluated only after
+        # it would almost never be reached - the gate would be live,
+        # refusing correctly, and reporting nothing.
+        _quality = quality_checklist.check(analysis, direction, mid=mid,
+                                           when=when)
+        verdict["quality"] = _quality["quality"]
+        verdict["quality_score"] = _quality["quality"]["score"]
+        verdict["quality_maximum"] = _quality["quality"]["maximum"]
 
     # ---- 2. SCORE_GATE -----------------------------------------
     #
@@ -749,25 +795,31 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
     # setups worth taking; H4 NEUTRAL with M15 bearish is an ordinary
     # retracement, H4 BULLISH with M15 bearish is a falling knife.
     # Only a genuine fight is refused; a partial one costs score.
-    grade = timeframes.grade(overall)
-    verdict["timeframe_grade"] = grade
+    #
+    # Skipped for an alternate strategy: the EMA cross already has its
+    # own direction filter (the H1 EMA200), and re-judging it with the
+    # checklist's confluence would let the checklist veto the strategy
+    # it was replaced by.
+    if not strategy_active:
+        grade = timeframes.grade(overall)
+        verdict["timeframe_grade"] = grade
 
-    if grade["band"] == timeframes.FIGHTING:
-        return refuse(
-            "CONFLICT",
-            "Timeframes are fighting this setup. " + grade["reason"],
-        )
+        if grade["band"] == timeframes.FIGHTING:
+            return refuse(
+                "CONFLICT",
+                "Timeframes are fighting this setup. " + grade["reason"],
+            )
 
-    if grade["band"] == timeframes.PARTIAL:
-        adjusted = score * timeframes.penalty_for(grade["band"])
+        if grade["band"] == timeframes.PARTIAL:
+            adjusted = score * timeframes.penalty_for(grade["band"])
 
-        verdict["reasons"].append(
-            "Multi-timeframe disagreement. Score %.0f reduced to %.0f. %s"
-            % (score, adjusted, grade["reason"])
-        )
+            verdict["reasons"].append(
+                "Multi-timeframe disagreement. Score %.0f reduced to %.0f. %s"
+                % (score, adjusted, grade["reason"])
+            )
 
-        score = adjusted
-        verdict["score"] = score
+            score = adjusted
+            verdict["score"] = score
 
     # ---- 3. SESSION_FILTER -------------------------------------
     filters = session_filters.run_all_filters(
@@ -814,16 +866,34 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
     # ---- 5. PLAN_OR_SIZING -------------------------------------
     levels = analysis.get("key_levels") or {}
 
-    plan = risk_sizing.build_trade_plan(
-        canonical=canonical,
-        instrument=canonical,
-        direction=direction,
-        entry=mid,
-        support=(levels.get("support") or {}).get("price"),
-        resistance=(levels.get("resistance") or {}).get("price"),
-        atr=verdict["atr"],
-        balance=balance,
-    )
+    if strategy_active:
+        # The strategy named its entry, stop and target. Sizing and
+        # every money check are still the standard ones; only the three
+        # prices come from the strategy instead of the checklist.
+        plan = risk_sizing.build_trade_plan(
+            canonical=canonical,
+            instrument=canonical,
+            direction=direction,
+            entry=strategy.get("entry") or mid,
+            support=(levels.get("support") or {}).get("price"),
+            resistance=(levels.get("resistance") or {}).get("price"),
+            atr=verdict["atr"],
+            balance=balance,
+            stop_loss=strategy.get("stop_loss"),
+            take_profit=strategy.get("take_profit"),
+        )
+
+    else:
+        plan = risk_sizing.build_trade_plan(
+            canonical=canonical,
+            instrument=canonical,
+            direction=direction,
+            entry=mid,
+            support=(levels.get("support") or {}).get("price"),
+            resistance=(levels.get("resistance") or {}).get("price"),
+            atr=verdict["atr"],
+            balance=balance,
+        )
 
     if not plan.get("ok"):
         return refuse(
@@ -881,24 +951,34 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
     # bundled here until 2026-10-13 and is now gate 8, because
     # "price is on the wrong side of a level" and "this trades against
     # the trend" are different problems with different fixes.
-    placement = entry_location.check(analysis, direction, mid=mid)
+    if strategy_active:
+        # The strategy supplies the entry rule; the checklist's
+        # location and into-trend gates do not apply to it. Recorded as
+        # not-applied rather than as a pass, so nothing reads this as
+        # evidence the location was checked.
+        verdict["entry_location"] = {"skipped_by_strategy": True}
+        placement = {}
 
-    verdict["entry_location"] = placement
+    else:
+        placement = entry_location.check(analysis, direction, mid=mid)
 
-    if not placement.get("ok"):
-        _refused = refuse(
-            "ENTRY_LOCATION",
-            "Entry location refused it. " + placement.get("reason", ""),
-        )
-        if _refused is not None:
-            return _refused
+        verdict["entry_location"] = placement
+
+        if not placement.get("ok"):
+            _refused = refuse(
+                "ENTRY_LOCATION",
+                "Entry location refused it. " + placement.get("reason", ""),
+            )
+            if _refused is not None:
+                return _refused
 
     # ---- 8. INTO_TREND -----------------------------------------
     #
     # Reported by entry.check(), enforced here. Trading against a
     # confirmed higher-timeframe structure is refused; trading in a
     # range is not, because there is no trend to be against.
-    into_trend = placement.get("would_block_into_trend")
+    into_trend = None if strategy_active else placement.get(
+        "would_block_into_trend")
     verdict["into_trend"] = into_trend
 
     if into_trend:
@@ -910,17 +990,24 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
             return _refused
 
     # ---- 9. REGIME_GATE ----------------------------------------
-    regime = regime_gate.check(analysis, direction, mid=mid)
-    # The reading was taken once, before any gate could refuse, and
-    # logged under its own name. Keep `regime` pointing at the same
-    # answer so nothing downstream sees it change meaning.
-    verdict["regime_gate_regime"] = regime["regime"]
-    verdict["regime"] = regime["regime"]
+    #
+    # Not applied to an alternate strategy. The EMA cross already
+    # carries its own regime filter (the H1 EMA200); asking the
+    # checklist regime gate as well would be a second, different
+    # opinion deciding the same trade. The reading taken at
+    # construction is still reported.
+    if not strategy_active:
+        regime = regime_gate.check(analysis, direction, mid=mid)
+        # The reading was taken once, before any gate could refuse, and
+        # logged under its own name. Keep `regime` pointing at the same
+        # answer so nothing downstream sees it change meaning.
+        verdict["regime_gate_regime"] = regime["regime"]
+        verdict["regime"] = regime["regime"]
 
-    if not regime["pass"]:
-        _refused = refuse("REGIME_GATE", regime["check"]["reason"])
-        if _refused is not None:
-            return _refused
+        if not regime["pass"]:
+            _refused = refuse("REGIME_GATE", regime["check"]["reason"])
+            if _refused is not None:
+                return _refused
 
     # ---- 10. QUALITY_CHECKLIST + CONFIDENCE --------------------
     #
@@ -944,54 +1031,56 @@ def evaluate_signal(analysis, canonical, quote, when, open_positions,
     # Both are STRATEGY. Nothing about stops, sizing, the daily limit,
     # quote integrity or broker permission is touched here - those
     # gates refuse independently and earlier.
-    quality_score = _quality["quality"]["score"]
-    quality_max = _quality["quality"]["maximum"]
+    if not strategy_active:
+        quality_score = _quality["quality"]["score"]
+        quality_max = _quality["quality"]["maximum"]
 
-    confidence = confidence_module.assess(
-        analysis, direction,
-        quality=_quality["quality"],
-        reward_risk=plan.get("risk_reward"),
-        mid=mid,
-    )
-    # Re-assessed with the real reward-to-risk now the plan exists.
-    # This supersedes the early figure computed before the plan.
-    verdict["confidence"] = confidence
-    verdict["confidence_is_final"] = True
-
-    below_floor = quality_score < QUALITY_FLOOR
-    below_bar = confidence["score"] < CONFIDENCE_BAR
-
-    if below_floor or below_bar:
-        if below_floor and below_bar:
-            reason = (
-                "Quality checklist scored %d of %d, below the floor of "
-                "%d, and confidence is %.0f against a bar of %.0f. %s"
-                % (quality_score, quality_max, QUALITY_FLOOR,
-                   confidence["score"], CONFIDENCE_BAR,
-                   confidence["reasoning"])
-            )
-        elif below_floor:
-            reason = (
-                "Quality checklist scored %d of %d, below the floor of "
-                "%d. %s"
-                % (quality_score, quality_max, QUALITY_FLOOR,
-                   confidence["reasoning"])
-            )
-        else:
-            reason = (
-                "Quality checklist scored %d of %d, above the floor of "
-                "%d, but confidence is %.0f against a bar of %.0f. %s"
-                % (quality_score, quality_max, QUALITY_FLOOR,
-                   confidence["score"], CONFIDENCE_BAR,
-                   confidence["reasoning"])
-            )
-
-        verdict["reasons"].append(
-            "Quality checklist scored %d of %d." % (quality_score, quality_max)
+        confidence = confidence_module.assess(
+            analysis, direction,
+            quality=_quality["quality"],
+            reward_risk=plan.get("risk_reward"),
+            mid=mid,
         )
-        _refused = refuse("QUALITY_CHECKLIST", reason)
-        if _refused is not None:
-            return _refused
+        # Re-assessed with the real reward-to-risk now the plan exists.
+        # This supersedes the early figure computed before the plan.
+        verdict["confidence"] = confidence
+        verdict["confidence_is_final"] = True
+
+        below_floor = quality_score < QUALITY_FLOOR
+        below_bar = confidence["score"] < CONFIDENCE_BAR
+
+        if below_floor or below_bar:
+            if below_floor and below_bar:
+                reason = (
+                    "Quality checklist scored %d of %d, below the floor of "
+                    "%d, and confidence is %.0f against a bar of %.0f. %s"
+                    % (quality_score, quality_max, QUALITY_FLOOR,
+                       confidence["score"], CONFIDENCE_BAR,
+                       confidence["reasoning"])
+                )
+            elif below_floor:
+                reason = (
+                    "Quality checklist scored %d of %d, below the floor of "
+                    "%d. %s"
+                    % (quality_score, quality_max, QUALITY_FLOOR,
+                       confidence["reasoning"])
+                )
+            else:
+                reason = (
+                    "Quality checklist scored %d of %d, above the floor of "
+                    "%d, but confidence is %.0f against a bar of %.0f. %s"
+                    % (quality_score, quality_max, QUALITY_FLOOR,
+                       confidence["score"], CONFIDENCE_BAR,
+                       confidence["reasoning"])
+                )
+
+            verdict["reasons"].append(
+                "Quality checklist scored %d of %d."
+                % (quality_score, quality_max)
+            )
+            _refused = refuse("QUALITY_CHECKLIST", reason)
+            if _refused is not None:
+                return _refused
 
     # ---- 10b. OPEN_RISK_CAP (explorer only) ----------------------
     #

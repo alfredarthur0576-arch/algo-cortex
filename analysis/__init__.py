@@ -530,6 +530,35 @@ def analyse_instrument(canonical, resolution=None, timeframes=None):
         pip_size=(config.INSTRUMENTS.get(canonical) or {}).get("pip", 0.0001),
     )
 
+    # The alternate entry strategy's read of these same closed bars.
+    #
+    # Only computed when it is in force: the checklist profile must not
+    # pay for, or accidentally act on, a strategy it is not running.
+    # A failure is recorded as a no-setup verdict rather than raised;
+    # the analysis screen must still render, and no trade is proposed
+    # when the cross cannot be evaluated.
+    ema_cross = None
+
+    try:
+        from core import entry_strategy
+
+        if entry_strategy.active() != entry_strategy.CHECKLIST:
+            ema_cross = entry_strategy.observe(
+                candles_by_timeframe,
+                quote=bundle.get("quote"),
+                now=int(time.time()),
+            )
+
+    except Exception as error:
+        ema_cross = {
+            "ok": False,
+            "name": "ema_cross",
+            "reason": (
+                "The EMA cross strategy could not be evaluated (%s). "
+                "No trade is proposed." % error
+            ),
+        }
+
     return {
         "canonical": canonical,
         "label": bundle["label"],
@@ -551,6 +580,9 @@ def analyse_instrument(canonical, resolution=None, timeframes=None):
         "structure": structure.read_structure(
             candles_by_timeframe.get("H1", []) or setup_candles
         ),
+        # None while the checklist profile is selected; a plan-shaped
+        # verdict when ENTRY_STRATEGY is an alternate strategy.
+        "ema_cross": ema_cross,
         "timestamp": int(time.time()),
     }
 

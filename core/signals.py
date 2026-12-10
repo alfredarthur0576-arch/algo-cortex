@@ -38,6 +38,7 @@ from core import guard
 from core import session as session_filters
 from core import regime_gate
 from core import quality_checklist
+from core import entry_strategy
 from core.decision import evaluate_signal
 from core import timeframes
 from risk import sizing as risk_sizing
@@ -153,6 +154,45 @@ def build_signal_plan(analysis, decision_threshold=None,
         "learning": None,
     }
 
+    # ---- ENTRY STRATEGY ---------------------------------------
+    #
+    # The shipped "checklist" strategy is the path below, untouched.
+    # "ema_cross" replaces the trade IDEA only: a cross on the last
+    # closed M15 bar, in the direction of the H1 EMA200, with an ATR
+    # stop and target. The decision layer still runs every safety gate
+    # (provenance, session/spread/news, cooldown, sizing, mandatory
+    # SL/TP, duplicate setup, same-direction cap, session time).
+    strategy = None
+
+    if entry_strategy.active() != entry_strategy.CHECKLIST:
+        strategy = entry_strategy.verdict(
+            analysis, quote=analysis.get("quote")
+        )
+
+        result["strategy"] = entry_strategy.active()
+        result["ema_cross"] = strategy
+
+        if not strategy.get("ok"):
+            result.update({
+                "decision": "WAIT",
+                "pass": False,
+                "ok": False,
+                "blocking_rule": "NO_SETUP",
+                "gate_class": "STRATEGY",
+                "reasons": [
+                    strategy.get("reason")
+                    or "The selected entry strategy has no setup."
+                ],
+            })
+
+            return result
+
+        # The AI veto reads `bias`; a strategy direction is the only
+        # honest answer there. Nothing else about the field changes.
+        result["bias"] = (
+            "BULLISH" if strategy.get("direction") == "BUY" else "BEARISH"
+        )
+
     # ---- STEP 0. DATA PROVENANCE -------------------------------
     #
     # Before the score is read at all.
@@ -182,7 +222,12 @@ def build_signal_plan(analysis, decision_threshold=None,
     # and cannot reach here.
 
     # ---- Learning adjustments -------------------------------
-    if apply_learning:
+    #
+    # Not applied to an alternate strategy. The learned weights are
+    # fitted to the checklist's pattern signals; applying them to a
+    # trade idea that never consulted those patterns would be a
+    # different strategy wearing this one's name.
+    if apply_learning and strategy is None:
         from learning import patterns as learning_patterns
         from learning import regime as regime_module
 
@@ -312,6 +357,7 @@ def build_signal_plan(analysis, decision_threshold=None,
         when=when,
         open_positions=_open_positions,
         score_threshold=decision_threshold,
+        strategy=strategy,
     )
 
     # ---- Counterfactual ledger (R2, record-only) ------------------
@@ -326,14 +372,15 @@ def build_signal_plan(analysis, decision_threshold=None,
     # The bare try/except is the second net: this file is the trading
     # path, and no study may raise inside it - not on import, not on a
     # disk error, not on a shape change in the analysis dict.
-    try:
-        from paper import counterfactual_store
+    if strategy is None:
+        try:
+            from paper import counterfactual_store
 
-        counterfactual_store.observe(
-            analysis, _verdict, when, canonical=canonical, quote=quote,
-        )
-    except Exception:
-        pass
+            counterfactual_store.observe(
+                analysis, _verdict, when, canonical=canonical, quote=quote,
+            )
+        except Exception:
+            pass
 
     # Everything the gates learned, carried onto the signal whether or
     # not they were the ones that refused.
@@ -484,6 +531,15 @@ def build_signal_plan(analysis, decision_threshold=None,
         # actually passed this trade or were simply never asked.
         "filter_status": _filter_status(filters),
     })
+
+    if strategy is not None:
+        # Attribution for the alternate strategy, carried onto the
+        # signal so the action can be tied back to the bar that
+        # produced it and the entry source that priced it.
+        result["strategy"] = strategy.get("name") or entry_strategy.active()
+        result["strategy_bar_time"] = strategy.get("bar_time")
+        result["strategy_entry_source"] = strategy.get("entry_source")
+        result["ema_cross"] = strategy
 
     return result
 

@@ -893,6 +893,29 @@ MAX_CONSECUTIVE_LOSSES = 4
 MAX_OPEN_POSITIONS = 6
 MIN_REWARD_RISK = 1.5
 
+# ---- Entry strategy ----
+#
+# Which rule produces the trade IDEA. This is not a safety switch:
+# every safety gate (provenance, spread/news/session filters, the
+# basket cooldown, sizing and margin, mandatory stop and target, the
+# duplicate-setup rule, the same-direction cap, the daily loss limit
+# and the route's own caps) runs in either mode.
+#
+#   "checklist"  the shipped profile: timeframe confluence, the
+#                nine-point quality checklist and the confidence bar.
+#                DEFAULT, and the profile every other setting was
+#                tuned against. Keep it unchanged.
+#
+#   "ema_cross"  EMA 20/50 cross on CLOSED M15 bars, traded only in
+#                the direction of the H1 EMA200. Stop 1.5 x ATR(14),
+#                target 3.0 x ATR(14), both mandatory. One check per
+#                closed bar; entry at the next bar's open.
+#
+# Changing this requires an edit and a restart. It is deliberately not
+# a dashboard control: a control that can silently replace the entry
+# rule is a control that changes what every other number means.
+ENTRY_STRATEGY = "checklist"
+
 # ---- Entry location ----
 #
 # How close to resistance or support counts as trading INTO it, in
