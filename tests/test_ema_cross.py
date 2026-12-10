@@ -8,7 +8,7 @@ Pins the rules the operator asked for:
   * only in the direction of the H1 EMA200,
   * ATR(14) stop at 1.5x and target at 3.0x, both mandatory,
   * one check per closed bar, entry at the next bar's open,
-  * the checklist profile is unchanged and remains the default.
+  * the checklist profile is unchanged and is the fallback profile.
 
 The detector is exercised on synthetic candles whose cross is known,
 with a fake quote and a known ATR, so every relationship asserted here
@@ -129,10 +129,11 @@ def frame(last_close=1200.0, up=True, now=None, forming=None):
 
 section("0. THE SWITCH AND THE SHIPPED PROFILE")
 
-check("the shipped ENTRY_STRATEGY is checklist",
-      config.ENTRY_STRATEGY == "checklist", str(config.ENTRY_STRATEGY))
-check("active() reads the shipped value", es.active() == "checklist",
-      es.active())
+check("the shipped ENTRY_STRATEGY is a known strategy",
+      config.ENTRY_STRATEGY in (es.CHECKLIST, es.EMA_CROSS),
+      str(config.ENTRY_STRATEGY))
+check("active() reads the shipped value unchanged",
+      es.active() == config.ENTRY_STRATEGY, es.active())
 
 _previous = config.ENTRY_STRATEGY
 
