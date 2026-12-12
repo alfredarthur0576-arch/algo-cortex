@@ -542,7 +542,7 @@ def analyse_instrument(canonical, resolution=None, timeframes=None):
     try:
         from core import entry_strategy
 
-        if entry_strategy.active() != entry_strategy.CHECKLIST:
+        if entry_strategy.active(canonical) != entry_strategy.CHECKLIST:
             ema_cross = entry_strategy.observe(
                 candles_by_timeframe,
                 quote=bundle.get("quote"),

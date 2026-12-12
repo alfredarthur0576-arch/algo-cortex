@@ -560,7 +560,7 @@ UNIVERSE_DEFERRED = {
     "AUDUSD": "no trustworthy spread - bid == ask outside 21:00 UTC",
     "NZDUSD": "no trustworthy spread - bid == ask outside 21:00 UTC",
     # Outside the validated universe entirely.
-    "BTCUSD": "by instruction - Bitcoin is a later phase",
+    "BTCUSD": "live via MT5_ROUTE_SYMBOLS on the broker route only; not in the paper universe",
     "ETHUSD": "crypto, deferred with Bitcoin",
     "USTEC": "index CFD, outside a metals-and-majors book",
     "TSLA": "single equity, session behaviour differs from FX",
@@ -930,6 +930,16 @@ MIN_REWARD_RISK = 1.5
 # rule is a control that changes what every other number means.
 ENTRY_STRATEGY = "ema_cross"
 
+# Per-instrument brains. Each traded instrument runs the strategy
+# named here; an instrument absent from the map falls back to
+# ENTRY_STRATEGY above. Both route instruments run ema_cross today,
+# selected independently so either brain can be changed (for example
+# back to "checklist") without touching the other instrument's rule.
+ENTRY_STRATEGY_BY_INSTRUMENT = {
+    "XAUUSD": "ema_cross",
+    "BTCUSD": "ema_cross",
+}
+
 # ---- Entry location ----
 #
 # How close to resistance or support counts as trading INTO it, in
@@ -1162,6 +1172,25 @@ MT5_ROUTE_SERVER = "Exness-MT5Trial10"
 # refuses if the terminal resolves the canonical to anything else.
 MT5_ROUTE_SYMBOL = "XAUUSD"
 MT5_ROUTE_BROKER_SYMBOL = "XAUUSDz"
+
+# Every canonical this route may trade. The route is a two-instrument
+# book since 2026-12-12: each instrument has its own entry brain
+# (ENTRY_STRATEGY_BY_INSTRUMENT below) and its own broker symbol, but
+# they share ONE master risk envelope in the route ledger: the daily
+# loss ceiling, the daily trade count and the concurrent-position cap
+# all count both instruments together. These are the only two
+# instruments the route may ever open; a signal for any other
+# canonical is refused at the send site.
+MT5_ROUTE_SYMBOLS = ("XAUUSD", "BTCUSD")
+
+# Canonical -> the broker's own symbol name, verified against the
+# terminal (BTCUSDz: digits 2, contract 1.0, volume min/step 0.01).
+# MT5_ROUTE_SYMBOL / MT5_ROUTE_BROKER_SYMBOL above stay as the primary
+# (XAUUSD) pair for existing references and reporting.
+MT5_ROUTE_BROKER_SYMBOLS = {
+    "XAUUSD": "XAUUSDz",
+    "BTCUSD": "BTCUSDz",
+}
 
 # Hard cap on a single route order, independent of strategy sizing.
 # The route does not clamp a larger request down to this number: a

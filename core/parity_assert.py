@@ -213,7 +213,8 @@ def check(verbose=True):
     """
     from core import entry_strategy
 
-    selected = entry_strategy.active()
+    # The fixtures pin the XAUUSD checklist path (see the skip below).
+    selected = entry_strategy.active("XAUUSD")
 
     if selected != entry_strategy.CHECKLIST:
         # The fixtures pin the CHECKLIST path. An alternate strategy

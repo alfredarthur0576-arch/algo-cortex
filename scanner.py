@@ -1057,13 +1057,19 @@ class Scanner:
         # Deferred instruments stay configured, resolvable and
         # visible. They are simply not offered to the trading path.
         #
-        # While the MT5 route is armed the universe is the one
-        # instrument that route is allowed to trade. Analysing the
-        # other twenty would spend time and AI calls on markets the
-        # route cannot act on, and any paper entry from them would mix
-        # two books in one pass.
+        # While the MT5 route is armed the universe is exactly the
+        # instruments that route is allowed to trade (MT5_ROUTE_SYMBOLS:
+        # XAUUSD and BTCUSD, each with its own entry brain). Analysing
+        # the other nineteen would spend time and AI calls on markets
+        # the route cannot act on, and any paper entry from them would
+        # mix two books in one pass.
         universe = (
-            [config.MT5_ROUTE_SYMBOL] if route_armed
+            [
+                str(s).upper() for s in (
+                    getattr(config, "MT5_ROUTE_SYMBOLS", None)
+                    or (config.MT5_ROUTE_SYMBOL,)
+                )
+            ] if route_armed
             else config.trading_universe()
         )
 

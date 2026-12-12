@@ -234,6 +234,42 @@ def clear_route_lock():
     return True
 
 
+def route_canonicals():
+    """
+    Every canonical this route may trade, in configured order.
+
+    The first entry is the primary instrument used for the legacy
+    report fields and the typical-stop budget. Falls back to the
+    single configured symbol when the list is absent.
+    """
+    symbols = (
+        getattr(config, "MT5_ROUTE_SYMBOLS", None)
+        or (config.MT5_ROUTE_SYMBOL,)
+    )
+
+    return tuple(dict.fromkeys(str(s).upper() for s in symbols))
+
+
+def route_broker_symbol(canonical):
+    """The broker's exact symbol name for one routed canonical."""
+    mapping = getattr(config, "MT5_ROUTE_BROKER_SYMBOLS", None) or {}
+    key = str(canonical or "").upper()
+
+    if key in mapping:
+        return str(mapping[key])
+
+    return str(config.MT5_ROUTE_BROKER_SYMBOL)
+
+
+def canonical_for_broker_symbol(broker_symbol):
+    """The routed canonical a broker symbol belongs to, or None."""
+    for canonical in route_canonicals():
+        if route_broker_symbol(canonical) == str(broker_symbol):
+            return canonical
+
+    return None
+
+
 def tests_allowed():
     """
     (ok, reason) for running the test suite.
@@ -435,20 +471,19 @@ class MT5Route:
             "read_at": time.time() if now is None else now,
         }
 
-    def _resolve_symbol(self, mt5):
+    def _resolve_symbol(self, mt5, canonical=None):
         """
         The broker symbol, verified from both directions.
 
         The resolver decides what the backend will actually send. The
         terminal decides what exists. Both must name the exact symbol
-        this route was written for.
+        this route was configured for that canonical instrument.
         """
-        expected = str(config.MT5_ROUTE_BROKER_SYMBOL)
+        canonical = str(canonical or config.MT5_ROUTE_SYMBOL).upper()
+        expected = route_broker_symbol(canonical)
 
         try:
-            resolved = mt5_backend._broker_symbol(
-                config.MT5_ROUTE_SYMBOL
-            )
+            resolved = mt5_backend._broker_symbol(canonical)
 
         except Exception as error:
             raise LedgerError(
@@ -459,8 +494,8 @@ class MT5Route:
         if str(resolved) != expected:
             raise LedgerError(
                 "SYMBOL_UNRESOLVED",
-                f"The resolver maps {config.MT5_ROUTE_SYMBOL} to "
-                f"{resolved}, but this route only trades {expected}.",
+                f"The resolver maps {canonical} to "
+                f"{resolved}, but this route trades it as {expected}.",
             )
 
         try:
@@ -807,40 +842,66 @@ class MT5Route:
                     "present; ignored by the route."
                 )
 
-            try:
-                symbol, info = self._resolve_symbol(market["mt5"])
-                facts = _symbol_facts(info, account)
+            # Every routed instrument is verified the same way: the
+            # resolver maps the canonical to the exact broker symbol
+            # configured for it, and the terminal offers it with
+            # usable volume/contract facts. The stop-risk budget
+            # below is stated on the PRIMARY instrument (the typical
+            # stop distance is measured on it); each instrument's own
+            # stop is still capped per order at send time.
+            _primary = route_canonicals()[0]
+            _resolved = {}
 
-                self._check(
-                    checks, "Broker symbol", True,
-                    f"{config.MT5_ROUTE_SYMBOL} resolves to {symbol}.",
-                )
+            for _canonical in route_canonicals():
+                try:
+                    _symbol, _info = self._resolve_symbol(
+                        market["mt5"], _canonical)
+                    _facts = _symbol_facts(_info, account)
 
-                self._check(
-                    checks, "Symbol facts",
-                    facts["symbol"] == str(config.MT5_ROUTE_BROKER_SYMBOL)
-                    and facts["volume_min"] > 0
-                    and facts["contract_size"] > 0,
-                    f"{facts['symbol']}: min/step/max "
-                    f"{facts['volume_min']}/{facts['volume_step']}/"
-                    f"{facts['volume_max']}, contract "
-                    f"{facts['contract_size']}, leverage "
-                    f"{facts['leverage']}, stops {facts['stops_level']}, "
-                    f"freeze {facts['freeze_level']}, spread "
-                    f"{facts['spread_points']} pts, digits "
-                    f"{facts['digits']}.",
-                )
+                    self._check(
+                        checks, "Broker symbol", True,
+                        f"{_canonical} resolves to {_symbol}.",
+                    )
 
-                minimum = float(_get(info, "volume_min", 0) or 0)
-                maximum = float(_get(info, "volume_max", 0) or 0)
+                    self._check(
+                        checks, "Symbol facts",
+                        _facts["symbol"] == route_broker_symbol(_canonical)
+                        and _facts["volume_min"] > 0
+                        and _facts["contract_size"] > 0,
+                        f"{_facts['symbol']}: min/step/max "
+                        f"{_facts['volume_min']}/{_facts['volume_step']}/"
+                        f"{_facts['volume_max']}, contract "
+                        f"{_facts['contract_size']}, leverage "
+                        f"{_facts['leverage']}, stops "
+                        f"{_facts['stops_level']}, "
+                        f"freeze {_facts['freeze_level']}, spread "
+                        f"{_facts['spread_points']} pts, digits "
+                        f"{_facts['digits']}.",
+                    )
+
+                    _minimum = float(_get(_info, "volume_min", 0) or 0)
+                    _maximum = float(_get(_info, "volume_max", 0) or 0)
+                    _cap = float(config.MT5_ROUTE_MAX_LOTS)
+
+                    self._check(
+                        checks, "Volume limits",
+                        _minimum <= _cap
+                        and (_maximum <= 0 or _maximum >= _minimum),
+                        f"Broker min {_minimum}, max {_maximum}; "
+                        f"route cap {_cap}.",
+                    )
+
+                    _resolved[_canonical] = (_symbol, _info, _facts)
+
+                except LedgerError as error:
+                    self._check(
+                        checks, "Broker symbol", False, error.reason)
+                    self._check(
+                        checks, "Symbol facts", False, error.reason)
+
+            if _primary in _resolved:
+                symbol, info, facts = _resolved[_primary]
                 cap = float(config.MT5_ROUTE_MAX_LOTS)
-
-                self._check(
-                    checks, "Volume limits",
-                    minimum <= cap and (maximum <= 0 or maximum >= minimum),
-                    f"Broker min {minimum}, max {maximum}; route cap "
-                    f"{cap}.",
-                )
 
                 balance_now = float(account.get("balance") or 0)
                 typical = float(getattr(
@@ -897,9 +958,12 @@ class MT5Route:
                         "stated.",
                     )
 
-            except LedgerError as error:
-                self._check(checks, "Broker symbol", False, error.reason)
-                self._check(checks, "Symbol facts", False, error.reason)
+            else:
+                self._check(
+                    checks, "Stop-risk budget", False,
+                    "The primary symbol could not be verified, so the "
+                    "dollar loss at a typical stop cannot be stated.",
+                )
 
         else:
             self._check(checks, "Startup flat", False,
@@ -999,10 +1063,14 @@ class MT5Route:
             "login": mask_login(account.get("login")) if account else None,
             "name": account.get("name") if account else None,
             "symbol": config.MT5_ROUTE_BROKER_SYMBOL,
+            "symbols": [
+                route_broker_symbol(c) for c in route_canonicals()
+            ],
             "symbol_facts": facts,
             "stop_risk": stop_risk,
             "algo_trading": algo_on,
             "canonical": config.MT5_ROUTE_SYMBOL,
+            "canonicals": list(route_canonicals()),
             "max_lots": config.MT5_ROUTE_MAX_LOTS,
             "fixed_lots": getattr(config, "MT5_ROUTE_FIXED_LOTS",
                                   config.MT5_ROUTE_MAX_LOTS),
@@ -1250,12 +1318,17 @@ class MT5Route:
             return
 
         for closure in closures:
-            # The route trades exactly one canonical instrument, so a
-            # close is registered under that name. Using the broker's
-            # symbol here (XAUUSDz) would stamp a cooldown the
-            # strategy never checks, because the strategy keys every
-            # cooldown on the canonical name.
-            canonical = config.MT5_ROUTE_SYMBOL
+            # A close is registered under its own instrument's
+            # canonical name, recovered from the closure's broker
+            # symbol. Registering the primary instrument for a BTC
+            # close (or the broker symbol itself, XAUUSDz) would stamp
+            # a cooldown the strategy never checks, because the
+            # strategy keys every cooldown on the canonical name.
+            canonical = (
+                canonical_for_broker_symbol(closure.get("symbol"))
+                or closure.get("canonical")
+                or config.MT5_ROUTE_SYMBOL
+            )
 
             try:
                 session_filters.register_close(canonical)
@@ -1506,6 +1579,22 @@ class MT5Route:
                 "BAD_DIRECTION", signal, checks,
             )
 
+        # The instrument is the signal's own canonical, validated
+        # against the route's configured set. A signal for anything
+        # else is refused here rather than silently traded as the
+        # primary instrument.
+        canonical = str(
+            (signal or {}).get("canonical") or config.MT5_ROUTE_SYMBOL
+        ).upper()
+
+        if canonical not in route_canonicals():
+            return self._refusal(
+                f"The route trades only "
+                f"{', '.join(route_canonicals())}; a {canonical} "
+                "signal is refused.",
+                "ROUTE_SYMBOL_MISMATCH", signal, checks,
+            )
+
         stop_loss = (signal or {}).get("stop_loss")
         take_profit = (signal or {}).get("take_profit")
 
@@ -1557,7 +1646,7 @@ class MT5Route:
 
         try:
             mt5 = self._binding()
-            symbol, info = self._resolve_symbol(mt5)
+            symbol, info = self._resolve_symbol(mt5, canonical)
 
         except LedgerError as error:
             self.ledger.halt(error.reason, error.code)
@@ -1615,7 +1704,7 @@ class MT5Route:
         # cap would catch the second after a confirmed fill; this
         # catches it before.
         identity = setup_id
-        key = f"{config.MT5_ROUTE_SYMBOL}|{direction}|{lots:.2f}|{identity}"
+        key = f"{canonical}|{direction}|{lots:.2f}|{identity}"
 
         now = time.time()
         recent = self._recent.get(key)
@@ -1630,7 +1719,7 @@ class MT5Route:
         self._recent[key] = now
 
         request = OrderRequest(
-            canonical=config.MT5_ROUTE_SYMBOL,
+            canonical=canonical,
             direction=direction,
             lots=lots,
             stop_loss=stop_loss,
@@ -1705,9 +1794,8 @@ class MT5Route:
                 if raw_spread is not None and int(raw_spread) > 0:
                     point = float(_get(info, "point", 0.001) or 0.001)
                     pip = float(
-                        (config.INSTRUMENTS.get(
-                            config.MT5_ROUTE_SYMBOL) or {}
-                        ).get("pip", 0.10) or 0.10
+                        (config.INSTRUMENTS.get(canonical) or {})
+                        .get("pip", 0.10) or 0.10
                     )
                     spread_points = int(raw_spread)
                     spread_pips = round(spread_points * point / pip, 2)
@@ -1783,7 +1871,7 @@ class MT5Route:
 
         reason = (
             f"Opened {direction} {actual_lots} lots of "
-            f"{(signal or {}).get('label') or config.MT5_ROUTE_SYMBOL} "
+            f"{(signal or {}).get('label') or canonical} "
             f"on {VENUE} at {result.entry}. Broker ticket {int(ticket)}."
         )
 
@@ -1809,7 +1897,7 @@ class MT5Route:
             "venue": VENUE,
             "ticket": int(ticket),
             "broker_symbol": result.broker_symbol or symbol,
-            "canonical": config.MT5_ROUTE_SYMBOL,
+            "canonical": canonical,
             "direction": direction,
             "lots": actual_lots,
             "entry": result.entry,
@@ -2135,7 +2223,11 @@ class MT5Route:
                 "separate_from_paper": True,
                 "server": config.MT5_ROUTE_SERVER,
                 "canonical": config.MT5_ROUTE_SYMBOL,
+                "canonicals": list(route_canonicals()),
                 "symbol": config.MT5_ROUTE_BROKER_SYMBOL,
+                "symbols": [
+                    route_broker_symbol(c) for c in route_canonicals()
+                ],
                 "max_lots": config.MT5_ROUTE_MAX_LOTS,
                 "fixed_lots": getattr(
                     config, "MT5_ROUTE_FIXED_LOTS",

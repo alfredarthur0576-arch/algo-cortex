@@ -257,9 +257,22 @@ def make_fake(server="Exness-MT5Trial10", login=90001234, mode="DEMO",
         return (1, "fake terminal error")
 
     def symbols_get():
-        return [types.SimpleNamespace(name=symbol)]
+        names = [symbol] + (["BTCUSDz"] if symbol != "BTCUSDz" else [])
+        return [types.SimpleNamespace(name=n) for n in names]
 
     def symbol_info(name):
+        if name == "BTCUSDz":
+            # The second routed instrument, with its real terminal
+            # facts (digits 2, point 0.01, contract 1.0).
+            return types.SimpleNamespace(
+                symbol=name, digits=2, point=0.01, trade_tick_size=0.01,
+                bid=47000.0, ask=47000.2, volume_min=0.01,
+                volume_max=200.0, volume_step=0.01, visible=True,
+                spread=20, trade_contract_size=1.0,
+                trade_stops_level=0, trade_freeze_level=0,
+                filling_mode=3,
+            )
+
         if name != symbol:
             return None
 
@@ -397,7 +410,10 @@ class FakeProvider:
     name = "fake-mt5"
 
     def broker_symbol(self, canonical):
-        return "XAUUSDz" if canonical == "XAUUSD" else canonical
+        return {
+            "XAUUSD": "XAUUSDz",
+            "BTCUSD": "BTCUSDz",
+        }.get(canonical, canonical)
 
 
 def new_ledger():
@@ -424,7 +440,10 @@ def install(**kwargs):
     platform_mt5.reset_platform()
     platform_mt5.MT5Platform.binding = lambda self: fake
 
-    resolver._assignment = {"XAUUSD": FakeProvider()}
+    resolver._assignment = {
+        "XAUUSD": FakeProvider(),
+        "BTCUSD": FakeProvider(),
+    }
     resolver._reasons = {}
 
     config.MT5_ENABLED = False
@@ -934,6 +953,63 @@ check("a within-cap 0.02 request fills at the fixed 0.01",
       outcome["ok"] is True and outcome["opened"] is True
       and float(fake.__state__["sends"][0]["volume"]) == 0.01,
       str(outcome.get("reason")))
+
+# ---- Two routed instruments, one master envelope ------------------
+#
+# XAUUSD and BTCUSD each carry their own broker symbol and signal,
+# but share the route's master risk envelope: one ledger, one daily
+# loss ceiling, one daily trade count, one position cap, and one
+# first-order hold.
+
+fake, route, ledger = install()
+report = route.preflight()
+
+check("preflight verifies both routed instruments",
+      report.get("canonicals") == ["XAUUSD", "BTCUSD"]
+      and report.get("symbols") == ["XAUUSDz", "BTCUSDz"],
+      str(report.get("canonicals")))
+check("  and resolves BTCUSD to BTCUSDz",
+      any(c["name"] == "Broker symbol"
+          and "BTCUSD resolves to BTCUSDz" in c["detail"]
+          for c in report["checks"]),
+      str([c["detail"] for c in report["checks"]
+           if c["name"] == "Broker symbol"]))
+check("  and the route still starts", route.start().get("ok") is True)
+
+_btc = buy_signal(signal_id="btc-1", stop_loss=46900.0,
+                  take_profit=47200.0)
+_btc["canonical"] = "BTCUSD"
+outcome = route.open(_btc, signal_id="btc-1")
+
+check("a BTCUSD signal fills on BTCUSDz",
+      outcome["ok"] is True and outcome["opened"] is True
+      and outcome.get("canonical") == "BTCUSD"
+      and outcome.get("broker_symbol") == "BTCUSDz",
+      str(outcome.get("reason")))
+check("  and the submitted symbol is BTCUSDz",
+      fake.__state__["sends"][0].get("symbol") == "BTCUSDz",
+      str(fake.__state__["sends"][0].get("symbol")))
+check("  and status exposes both canonicals",
+      route.status().get("canonicals") == ["XAUUSD", "BTCUSD"])
+
+_held = route.open(buy_signal(signal_id="btc-xau"), signal_id="btc-xau")
+check("the first-order hold spans both instruments",
+      _held["ok"] is False
+      and "confirm" in str(_held["reason"]).lower(),
+      str(_held.get("reason")))
+check("  and no second order was sent", sent(fake) == 1)
+
+fake, route, ledger = install()
+route.start()
+_eur = buy_signal(signal_id="eur-1")
+_eur["canonical"] = "EURUSD"
+outcome = route.open(_eur, signal_id="eur-1")
+
+check("a non-route instrument is refused",
+      outcome["ok"] is False
+      and outcome["blocked_by"] == "ROUTE_SYMBOL_MISMATCH",
+      str(outcome.get("blocked_by")))
+check("  and nothing is sent", sent(fake) == 0)
 
 fake, route, ledger = install()
 route.start()

@@ -66,15 +66,31 @@ ENTRY_WINDOW_SECONDS = 180
 _KNOWN = (CHECKLIST, EMA_CROSS)
 
 
-def active():
+def active(canonical=None):
     """
-    The strategy in force, normalised.
+    The strategy in force for one instrument, normalised.
+
+    Per-instrument selection comes first: ENTRY_STRATEGY_BY_INSTRUMENT
+    names each traded instrument's own brain. An instrument absent
+    from the map - or no instrument named at all - falls back to the
+    global ENTRY_STRATEGY.
 
     An unknown setting falls back to "checklist" - the shipped
     profile - rather than being treated as an alternate strategy. A
     typo must not silently change how the bot trades.
     """
-    raw = str(getattr(config, "ENTRY_STRATEGY", CHECKLIST) or CHECKLIST)
+    raw = None
+
+    if canonical:
+        by_instrument = (
+            getattr(config, "ENTRY_STRATEGY_BY_INSTRUMENT", None) or {}
+        )
+        raw = by_instrument.get(str(canonical).upper())
+
+    if raw is None:
+        raw = getattr(config, "ENTRY_STRATEGY", CHECKLIST)
+
+    raw = str(raw or CHECKLIST)
     raw = raw.strip().lower()
 
     return raw if raw in _KNOWN else CHECKLIST

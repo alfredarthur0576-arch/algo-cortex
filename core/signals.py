@@ -164,12 +164,12 @@ def build_signal_plan(analysis, decision_threshold=None,
     # SL/TP, duplicate setup, same-direction cap, session time).
     strategy = None
 
-    if entry_strategy.active() != entry_strategy.CHECKLIST:
+    if entry_strategy.active(canonical) != entry_strategy.CHECKLIST:
         strategy = entry_strategy.verdict(
             analysis, quote=analysis.get("quote")
         )
 
-        result["strategy"] = entry_strategy.active()
+        result["strategy"] = entry_strategy.active(canonical)
         result["ema_cross"] = strategy
 
         if not strategy.get("ok"):
@@ -536,7 +536,8 @@ def build_signal_plan(analysis, decision_threshold=None,
         # Attribution for the alternate strategy, carried onto the
         # signal so the action can be tied back to the bar that
         # produced it and the entry source that priced it.
-        result["strategy"] = strategy.get("name") or entry_strategy.active()
+        result["strategy"] = (
+            strategy.get("name") or entry_strategy.active(canonical))
         result["strategy_bar_time"] = strategy.get("bar_time")
         result["strategy_entry_source"] = strategy.get("entry_source")
         result["ema_cross"] = strategy

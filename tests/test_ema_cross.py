@@ -479,8 +479,12 @@ _wire_analysis["ema_cross"] = {
 }
 
 _previous = config.ENTRY_STRATEGY
+_previous_map6 = dict(config.ENTRY_STRATEGY_BY_INSTRUMENT)
 
 try:
+    # The per-instrument map is cleared so this section exercises the
+    # global-switch fallback exactly as it did before the map existed.
+    config.ENTRY_STRATEGY_BY_INSTRUMENT = {}
     config.ENTRY_STRATEGY = "checklist"
 
     with mock.patch.object(signal_engine, "evaluate_signal",
@@ -521,6 +525,61 @@ try:
 
 finally:
     config.ENTRY_STRATEGY = _previous
+    config.ENTRY_STRATEGY_BY_INSTRUMENT = _previous_map6
+
+
+# ============================================================
+# 7. EACH INSTRUMENT RUNS ITS OWN BRAIN
+# ============================================================
+
+section("7. EACH INSTRUMENT RUNS ITS OWN BRAIN")
+
+_previous_map = dict(config.ENTRY_STRATEGY_BY_INSTRUMENT)
+
+try:
+    config.ENTRY_STRATEGY_BY_INSTRUMENT = {
+        "XAUUSD": "ema_cross",
+        "BTCUSD": "checklist",
+    }
+
+    check("BTCUSD follows its own map entry",
+          es.active("BTCUSD") == "checklist", es.active("BTCUSD"))
+    check("  and XAUUSD keeps its own brain",
+          es.active("XAUUSD") == "ema_cross", es.active("XAUUSD"))
+    check("  an unlisted instrument falls back to the global setting",
+          es.active("ETHUSD") == config.ENTRY_STRATEGY,
+          es.active("ETHUSD"))
+
+    _btc_analysis = dict(ANALYSIS)
+    _btc_analysis["canonical"] = "BTCUSD"
+    _btc_analysis["ema_cross"] = {
+        "ok": True, "name": "ema_cross", "direction": "BUY",
+        "entry": 1200.0, "stop_loss": 1186.0, "take_profit": 1227.0,
+    }
+
+    _captured.clear()
+
+    with mock.patch.object(signal_engine, "evaluate_signal",
+                           _fake_evaluate):
+        signal_engine.build_signal_plan(_btc_analysis)
+
+    check("BTCUSD on the checklist brain ignores its EMA block",
+          _captured.get("strategy") is None,
+          str(_captured.get("strategy")))
+
+    config.ENTRY_STRATEGY_BY_INSTRUMENT["BTCUSD"] = "ema_cross"
+    _captured.clear()
+
+    with mock.patch.object(signal_engine, "evaluate_signal",
+                           _fake_evaluate):
+        signal_engine.build_signal_plan(_btc_analysis)
+
+    check("BTCUSD on the ema_cross brain passes its strategy",
+          (_captured.get("strategy") or {}).get("name") == "ema_cross",
+          str(_captured.get("strategy")))
+
+finally:
+    config.ENTRY_STRATEGY_BY_INSTRUMENT = _previous_map
 
 
 print()
