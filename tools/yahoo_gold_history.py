@@ -31,13 +31,15 @@ ROOT = Path(str(config.DATA_DIR)) / "history_yahoo"
 HOSTS = ("query2.finance.yahoo.com", "query1.finance.yahoo.com")
 
 
-def fetch_gc_daily(start_epoch=0):
-    """All GC=F daily bars from start_epoch to now (nulls skipped)."""
+def fetch_gc_daily(start_epoch=0, symbol="GC=F"):
+    """All daily bars for `symbol` from start_epoch to now (nulls skipped)."""
     end = int(datetime.now(timezone.utc).timestamp()) + 86400
+    import urllib.parse
 
     for host in HOSTS:
         url = (
-            f"https://{host}/v8/finance/chart/GC%3DF"
+            f"https://{host}/v8/finance/chart/"
+            f"{urllib.parse.quote(symbol, safe='')}"
             f"?interval=1d&period1={int(start_epoch)}&period2={end}"
             f"&events=history"
         )
@@ -115,18 +117,27 @@ def validate_overlap(yahoo_rows):
     }
 
 
-def main():
-    rows = fetch_gc_daily()
+def main(argv=None):
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Pull Yahoo daily history into the research store.")
+    parser.add_argument("--symbol", default="GC=F")
+    parser.add_argument("--canonical", default="XAUUSD")
+    args = parser.parse_args(argv)
+
+    rows = fetch_gc_daily(symbol=args.symbol)
     root = str(ROOT)
-    existing = history.read_rows("XAUUSD", "D1", root=root)
+    existing = history.read_rows(args.canonical, "D1", root=root)
     merged, _changed = history.merge(existing, rows)
-    history.write_rows("XAUUSD", "D1", merged, root=root)
+    history.write_rows(args.canonical, "D1", merged, root=root)
 
     first = datetime.fromtimestamp(merged[0]["time"], tz=timezone.utc)
     last = datetime.fromtimestamp(merged[-1]["time"], tz=timezone.utc)
-    print(f"GC=F D1 bars: {len(merged)} "
-          f"{first.date()} -> {last.date()}")
-    print(f"overlap vs broker D1: {validate_overlap(merged)}")
+    print(f"{args.symbol} D1 bars: {len(merged)} "
+          f"{first.date()} -> {last.date()} (canonical {args.canonical})")
+    if args.canonical == "XAUUSD":
+        print(f"overlap vs broker D1: {validate_overlap(merged)}")
     print(f"stored under {ROOT}")
     return 0
 

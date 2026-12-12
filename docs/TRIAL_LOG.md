@@ -157,6 +157,128 @@ comparison is meaningful.
 
 ---
 
+# Correction round results (2026-12-12, after the units fix above)
+
+The first Track A block above is **superseded** on costs only: it
+used +10/+25/+50 USD per round trip at the 0.01 traded lot
+(~1-3R/trade), which the owner corrected to price terms per unit
+(gold +0.25/+0.50/+1.00 per oz; BTC +10/+25/+50 per BTC, pass line
+at the middle level, on top of measured commission and the BTC
+5.0 spread floor). Signals/exits are unchanged; only the stress
+denomination changed. Trial count now stands at ~115 variants
+logged (incl. neighbours and reruns), so the GATES.md penalty tier
+for anything from here is PF >= 1.5 plus positive every year.
+
+## 2026-12-12 — Track A rerun, corrected stress (base / middle shown)
+- C1 H4 Donchian: XAU 317t base +4.32% PF1.078, @+0.50/oz +2.73%
+  PF1.049. BTC 593t base +4.94% PF1.131, @+25 +3.46% PF1.089.
+  Phases (XAU): bull avgR +0.183, range -0.002, bear +0.104.
+  FAIL: PF < 1.5 tier on both symbols.
+- C2 Donchian D1: XAU(Yahoo) 251t base +19.79% PF1.502,
+  @+0.50 +18.54% PF1.462 avgR 0.123. BTC 115t base +5.72%
+  PF1.348, @+25 +5.43% PF1.327. Phases XAU: bull +0.361R,
+  range -0.020R, bear -0.126R (phase-split FAIL on gold range/bear).
+  BTC count: 115 trades and 9.4 daily years - fails BOTH count
+  alternatives. FAIL overall (phase + count + penalty tier).
+- C3 Donchian long-only +200DMA D1: XAU 165t base +21.26%
+  PF1.927, @+0.50 +20.43% PF1.874 avgR 0.306; count passes via
+  26 years of daily data; phases bull +0.385R / range +0.216R,
+  no bear trades by construction. BTC 63t base +2.10% PF1.245,
+  @+25 +1.95% PF1.224; count FAILS (63 trades, 9.4 daily years),
+  PF fails the >=1.5 tier. FAIL overall (both-symbols clause).
+  Pooled gold+BTC @base: 228 trades, PF 1.741, avgR 0.341.
+  Sizing (pooled): Calmar @1% risk 0.258, MC-shuffle maxDD p95
+  @1% = 15.3%, longest underwater ~1,884 days; min account at
+  median stop risk $1,838 @1% / $919 @2% (p90 stop: $5,257/$2,629).
+- C4 Donchian long-only H4: XAU 187t base PF1.254 @+0.50 PF1.218;
+  BTC 320t base PF1.125 @+25 PF1.081. FAIL (PF tier both).
+- C5 Trend pullback H4: XAU 447t PF1.017 base, @+0.50 PF0.988
+  (negative at middle stress); BTC 796t PF1.072 base, @+25
+  PF1.036 avgR -0.041. FAIL.
+- C6 Structure+levels H4: XAU 200t base +14.75% PF1.423,
+  @+0.50 +13.75% PF1.389; phases all positive avgR
+  (bull .418 / range .079 / bear .108). BTC 347t base +2.27%
+  PF1.081, @+25 PF1.049. FAIL (BTC PF; penalty tier).
+  Note: one interim C6 rerun briefly dropped the 3xATR risk cap
+  in the driver (247t); caught by trade-count mismatch vs the
+  preregistered run, fixed, and rerun to the exact preregistered
+  numbers above (200t / 347t restored).
+- ema_cross rerun (corrected harness): XAU 876t @base PF0.879,
+  @+0.50 PF0.794. BTC Binance 2,941t @base PFnet 0.833
+  (PFgross 0.956 - the 5.0 floor is material on zero-spread
+  bars), @+25 negative. Unlevered B&H: XAU +123.5%, BTC +1018.9%
+  gross. Verdict unchanged: FAIL, no edge.
+
+## 2026-12-12 — Neighbour grids C2/C3/C6 (one-factor-at-a-time)
+- C2 gold (D1 Yahoo): entry 20/30/40/80 PF 1.25-1.61, exits
+  10/20/30 PF 1.38-1.51, ATR pairs PF 1.28-1.61 - all positive at
+  base AND @+0.50. C2 BTC: entries PF 1.13-1.40, exits PF 1.23-1.34,
+  ATR PF 1.10-1.32 - all positive, none >= 1.5.
+- C3 gold: entries PF 1.75-2.17, exits PF 1.81-1.94, ATR PF
+  1.76-1.89 - robustly positive. C3 BTC neighbours PF 1.07-1.83
+  (entry80 PF1.80 on 98 trades), all positive at base and @+25.
+- C6 gold: fractal 3/7, target 2.5/3.5, cap 2/4, filter on/off -
+  base PFs 1.10-1.64 (filter-on 1.64), all positive @base/@+0.50.
+  C6 BTC neighbours positive but PF <= 1.23.
+- Verdict: neighbours are broadly profitable - **the C2/C3 gold
+  results are not a single-setting spike** (neighbour clause
+  passes for gold). BTC neighbours pass directionally but below
+  the PF tier and short on trade count. All ~66 neighbour
+  variants counted in the trial penalty.
+
+## 2026-12-12 — Cross-market frozen C2/C3 (no tuning)
+Markets: XAG, XPT (Yahoo futures daily), ETH (Binance daily),
+EURUSD/GBPUSD/USDJPY (broker D1), SPX500/NDX100/DJI30 (Yahoo
+daily), plus XAU/BTC rows from the reruns. 11 markets each.
+- C2: profitable @base in 8/11 markets; pooled 2,787 trades,
+  PF 1.249, avgR 0.142. Failures: XPT (PF 0.90), EURUSD (0.83),
+  GBPUSD (0.77). At middle stress XAG collapses (+0.50/oz is
+  large vs silver ATR at contract 5000).
+- C3: profitable @base in 9/11 markets; pooled 1,729 trades,
+  PF 1.385, avgR 0.253. Failures: EURUSD, GBPUSD.
+- Indices/FX % returns are contract-convention dependent in this
+  harness (unknown canonicals default contract=1) - PF/R are the
+  comparable cross-market metrics, % is not.
+- Verdict: Donchian's edge generalises beyond gold/BTC at base
+  costs (pooled PF > 1.2 in both pooled runs), which SUPPORTS
+  treating BTC as more than provisional for C2 (BTC C2 passes
+  middle stress), but C3-on-BTC remains count-failing and FX
+  (EUR/GBP) does not work. Cross-market supports the gold
+  Donchian family; it does not rescue the both-symbols clause.
+
+## 2026-12-12 — C7 pyramid and C8 re-entry
+- C7 (C3 + pyramiding, max 4 units, BE stop after first add):
+  XAU 178 chain trades @base +37.18% PF1.920 avgR 0.386;
+  @+0.50 +34.93% PF1.839. BTC 70 chains @base -2.94% PF0.803 -
+  pyramiding HURTS on BTC (adds stopped at breakeven in chop).
+  FAIL both-symbols clause.
+- C8 (C3 + 10-bar re-entry window): **identical results to C3 on
+  both symbols** (165t / 63t, same PFs to 3 decimals) - the
+  window never binds differently under serial simulation, so C8
+  is mechanically C3 here. Recorded as a null variant; counted
+  as trials.
+
+## Execution-realism checks (2026-12-12)
+- Signals use closed bars only: donor generators read bar[i]
+  close at bar i; entries fill at bar i+1 open. Stored broker
+  bars exclude the forming bar (backfill drops it); Yahoo daily
+  bars are completed exchange days.
+- Gap slippage: a gap through the stop fills at the open in the
+  simulator (pessimistic, as live).
+- Daily timezone consistency: broker D1 bars stamp midnight UTC;
+  Yahoo GC=F stamps the exchange-day boundary (04:00/05:00 UTC,
+  DST-shifted). Each source is internally consistent; cross-source
+  joins must use dates, not epochs.
+- Yahoo GC=F vs broker D1 overlap 2021-2026 (1,496 common days):
+  median close diff 0.36%, p95 1.49%, 59.8% within 0.5%. 37 days
+  where the two feeds' 1-day moves disagree by >1.5% - these
+  cluster in adjacent-day pairs, i.e. day-boundary misalignment
+  on big-move days dominates; futures-roll jumps cannot be cleanly
+  separated from that misalignment in this data. Treat Yahoo
+  daily levels as research-grade (basis ~0.4%), not tick-true.
+
+---
+
 # Track A preregistration (written 2026-12-12, BEFORE any Track A run)
 
 Owner decisions applied first: GATES.md amended (trade-count rule,

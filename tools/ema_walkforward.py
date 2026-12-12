@@ -158,8 +158,16 @@ def generate_signals(m15, h1, fast_p, slow_p):
 
 
 def simulate(m15, signals, atr_series, canonical, stop_mult,
-             target_mult, cost_mult, lot=0.01, fixed_add=0.0,
-             risk_cap_atr=None):
+             target_mult, cost_mult, lot=0.01, stress_price=0.0,
+             risk_cap_atr=None, exit_at_open=None,
+             reentry_window_bars=None, reset_bars=None):
+    """
+    `stress_price` is in price units PER CONTRACT UNIT (USD per oz
+    for gold, USD per BTC for bitcoin), converted to money at the
+    traded lot: stress_usd = stress_price x contract x lot. It is
+    applied ON TOP of measured commission and (for BTC) the
+    configured spread floor - see docs/GATES.md clause 6.
+    """
     """Serial trades from signals; returns trade dicts."""
     point = _point(canonical)
     contract = _contract(canonical)
@@ -171,6 +179,8 @@ def simulate(m15, signals, atr_series, canonical, stop_mult,
 
     trades = []
     free_at = 0  # first bar index available for a new signal
+    reentry_until = None  # C8: last bar index accepting a re-entry
+    awaiting_reset = False
 
     def spread_price(bar):
         value = float(bar.get("spread") or 0) * point
@@ -188,6 +198,19 @@ def simulate(m15, signals, atr_series, canonical, stop_mult,
         entry_idx = sig_idx + 1
         if entry_idx >= len(m15) or entry_idx < free_at:
             continue
+
+        if reentry_window_bars is not None and awaiting_reset:
+            if reset_bars is not None and any(
+                    reset_bars.get(k) for k in range(free_at, sig_idx + 1)):
+                awaiting_reset = False
+                reentry_until = None
+            elif reentry_until is not None and sig_idx <= reentry_until:
+                # Immediate re-entry after a stop-out (C8): allowed,
+                # and the restriction lifts once taken.
+                awaiting_reset = False
+                reentry_until = None
+            else:
+                continue
 
         atr_value = atr_series[sig_idx]
         if atr_value is None or float(atr_value) <= 0:
@@ -229,6 +252,10 @@ def simulate(m15, signals, atr_series, canonical, stop_mult,
                 if op <= stop:
                     exit_price, exit_idx = op, j
                     break
+                if exit_at_open is not None \
+                        and exit_at_open.get(j) == "BUY":
+                    exit_price, exit_idx = op, j
+                    break
                 if lo <= stop:
                     exit_price, exit_idx = stop, j
                     break
@@ -237,6 +264,10 @@ def simulate(m15, signals, atr_series, canonical, stop_mult,
                     break
             else:
                 if op >= stop:
+                    exit_price, exit_idx = op, j
+                    break
+                if exit_at_open is not None \
+                        and exit_at_open.get(j) == "SELL":
                     exit_price, exit_idx = op, j
                     break
                 if hi >= stop:
@@ -255,10 +286,21 @@ def simulate(m15, signals, atr_series, canonical, stop_mult,
         cost = cost_mult * (
             (1.0 + SLIPPAGE_FRACTION) * spread_price(m15[entry_idx])
             + (1.0 + SLIPPAGE_FRACTION) * spread_price(m15[exit_idx])
-        ) * contract * lot + cost_mult * commission + fixed_add
+        ) * contract * lot + cost_mult * commission \
+            + stress_price * contract * lot
 
         pnl = gross - cost
         risk = abs(entry - stop) * contract * lot
+
+        # C8 bookkeeping: a stop-out arms the re-entry window; a
+        # target/outcome exit does not.
+        if reentry_window_bars is not None:
+            stopped = (
+                (direction == "BUY" and exit_price <= stop + 1e-9)
+                or (direction == "SELL" and exit_price >= stop - 1e-9))
+            if stopped:
+                awaiting_reset = True
+                reentry_until = exit_idx + reentry_window_bars
 
         trades.append({
             "entry_time": m15[entry_idx]["time"],
@@ -271,6 +313,7 @@ def simulate(m15, signals, atr_series, canonical, stop_mult,
             "pnl": pnl,
             "r": pnl / risk if risk > 0 else 0.0,
             "gross_r": gross / risk if risk > 0 else 0.0,
+            "risk_usd": risk,
             "year": datetime.fromtimestamp(
                 m15[entry_idx]["time"], tz=timezone.utc).year,
         })
@@ -332,7 +375,7 @@ def metrics(trades, equity_start=10000.0):
     }
 
 
-def buy_and_hold(m15, canonical, cost_mult, fixed_add=0.0):
+def buy_and_hold(m15, canonical, cost_mult, stress_price=0.0):
     """
     Two bases, always reported side by side:
 
@@ -367,7 +410,7 @@ def buy_and_hold(m15, canonical, cost_mult, fixed_add=0.0):
     ) * contract * 0.01
     commission = cost_mult * commission_per_lot * 0.01
     pnl = (exit_ - entry) * contract * 0.01 - spread_cost \
-        - commission - fixed_add
+        - commission - stress_price * contract * 0.01
 
     gross_pct = (exit_ / entry - 1.0) * 100.0 if entry > 0 else 0.0
     cost_pct = (
@@ -376,7 +419,7 @@ def buy_and_hold(m15, canonical, cost_mult, fixed_add=0.0):
             * (spread_price(m15[0]) + spread_price(m15[-1]))
             + commission_per_lot / contract
         ) / entry * 100.0
-        + (fixed_add / 0.01) / (contract * entry) * 100.0
+        + stress_price / entry * 100.0
     ) if entry > 0 else 0.0
 
     return {
@@ -402,12 +445,37 @@ def ma_baseline_signals(m15, fast_p=50, slow_p=200):
     return out
 
 
-DEFAULT_SCENARIOS = (
-    ("base", 1.0, 0.0),
-    ("+10", 1.0, 10.0),
-    ("+25", 1.0, 25.0),
-    ("+50", 1.0, 50.0),
-)
+def scenarios_for(canonical, bars=None):
+    """
+    Price-terms stress levels per GATES.md clause 6.
+
+    Gold/metals: +0.25/+0.50/+1.00 USD per oz (pass line +0.50).
+    BTC/ETH: +10/+25/+50 USD per coin (pass line +25).
+    Other markets: +0.05%/+0.10%/+0.20% of the median close per
+    unit (pass line +0.10%) - a price-proportional equivalent so
+    cross-market runs stay comparable.
+    """
+    canonical = str(canonical).upper()
+
+    if canonical == "BTCUSD" or canonical == "ETHUSD":
+        return (("base", 1.0, 0.0), ("+10", 1.0, 10.0),
+                ("+25", 1.0, 25.0), ("+50", 1.0, 50.0))
+
+    if canonical in ("XAUUSD", "XAGUSD", "XPTUSD"):
+        return (("base", 1.0, 0.0), ("+0.25", 1.0, 0.25),
+                ("+0.50", 1.0, 0.50), ("+1.00", 1.0, 1.00))
+
+    closes = sorted(float(b["close"]) for b in (bars or []))
+    median_close = closes[len(closes) // 2] if closes else 1.0
+    return (
+        ("base", 1.0, 0.0),
+        ("+0.05%", 1.0, median_close * 0.0005),
+        ("+0.10%", 1.0, median_close * 0.001),
+        ("+0.20%", 1.0, median_close * 0.002),
+    )
+
+
+DEFAULT_SCENARIOS = scenarios_for("XAUUSD")
 
 
 def _sma(values, period):
@@ -435,7 +503,7 @@ def phase_label(close, sma):
 
 
 def run_symbol(canonical, root, fast_p=20, slow_p=50, stop_mult=1.5,
-               target_mult=3.0, scenarios=DEFAULT_SCENARIOS,
+               target_mult=3.0, scenarios=None,
                label="base", equiv_samples=40):
     m15 = hist.read_rows(canonical, "M15", root=root)
     h1 = hist.read_rows(canonical, "H1", root=root)
@@ -469,9 +537,13 @@ def run_symbol(canonical, root, fast_p=20, slow_p=50, stop_mult=1.5,
     closes = [float(c["close"]) for c in m15]
     sma200 = _sma(closes, 200)
 
-    for suffix, mult, add in scenarios:
+    if scenarios is None:
+        scenarios = scenarios_for(canonical, m15)
+
+    for suffix, mult, stress in scenarios:
         trades = simulate(m15, signals, atr_series, canonical,
-                          stop_mult, target_mult, mult, fixed_add=add)
+                          stop_mult, target_mult, mult,
+                          stress_price=stress)
         for t in trades:
             t["phase"] = phase_label(
                 closes[t["entry_idx"]], sma200[t["entry_idx"]])
@@ -503,13 +575,13 @@ def run_symbol(canonical, root, fast_p=20, slow_p=50, stop_mult=1.5,
 
         ma_trades = simulate(m15, ma_signals, atr_series, canonical,
                              stop_mult, target_mult, mult,
-                             fixed_add=add)
+                             stress_price=stress)
         ma_m = metrics(ma_trades)
         ma_m.pop("equity_curve", None)
         result["variants"][f"MA50/200@{suffix}"] = ma_m
 
         result["variants"][f"buyhold@{suffix}"] = buy_and_hold(
-            m15, canonical, mult, fixed_add=add)
+            m15, canonical, mult, stress_price=stress)
 
         # Equity curve CSV for the base variant at base costs.
         if suffix == "base" and label == "base":
