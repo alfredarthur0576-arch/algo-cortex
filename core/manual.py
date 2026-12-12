@@ -969,14 +969,16 @@ def place_order_mt5(canonical, direction, lots=None, stop_loss=None,
                              - float(quote.get("bid") or price))
             min_dist = (stops_pts + freeze_pts) * point + spread_now
             # Reference is the entry side (ask for BUY, bid for SELL);
-            # a correction may only WIDEN the stop, never narrow it.
+            # a correction may only WIDEN the stop, never narrow it,
+            # and must actually move it (one extra spread width past
+            # the greater of current distance and the broker minimum).
             if direction == "BUY":
                 reference = float(quote.get("ask") or price)
-                needed = max(reference - retry_stop, min_dist)
+                needed = max(reference - retry_stop, min_dist) + spread_now
                 retry_stop = round(reference - needed, 2)
             else:
                 reference = float(quote.get("bid") or price)
-                needed = max(retry_stop - reference, min_dist)
+                needed = max(retry_stop - reference, min_dist) + spread_now
                 retry_stop = round(reference + needed, 2)
             corrected.append(f"stop widened to {retry_stop}")
 

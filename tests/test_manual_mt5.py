@@ -204,7 +204,7 @@ fail_first = types.SimpleNamespace(
     ticket=None, broker_symbol="BTCUSDz", lots=0.01, entry=None)
 backend = FakeBackend(results=[fail_first])
 result = _run(_patches(backend), lambda: manual.place_order_mt5(
-    "BTCUSD", "BUY", lots=0.01, stop_loss=47000.4,
+    "BTCUSD", "BUY", lots=0.01, stop_loss=46999.5,
     take_profit=47300.0))
 check("broker stop rejection retries once and succeeds",
       result.get("ok") is True and len(backend.calls) == 2
