@@ -341,6 +341,33 @@ informational only.
 - Neighbours for the v2 engine (swing multiple 0.75 / 1.25) run
   ONLY if a base variant first passes the amended gate.
 
+## 2026-12-12 — Ablation S0/S1/S2 (new ATR structure engine, Item H)
+Engine: analysis/structure.py ATR zigzag (1.0xATR, preregistered),
+reconciled to ONE implementation (charts pivots keep their fractal
+mode inside the same function - forcing zigzag there broke chart
+patterns 58/58 -> 38/58, then restored). C6 fractal-5 numbers above
+remain frozen history and were NOT reused. Datasets XAU H4 broker,
+BTC Binance H4. Costs: corrected price-terms stress.
+- S0 structure-only: XAU 263t base +13.92% PF1.323 avgR0.151,
+  @+0.50 +12.61% PF1.287. BTC 499t base -2.42% PF0.934,
+  @+25 -3.67% PF0.902.
+- S1 +levels filter (entry within 1xATR of a scored level):
+  XAU 246t +12.74% PF1.305 (WORSE than S0); BTC 475t -2.99%
+  PF0.918 (worse). **Levels filter adds nothing on either symbol
+  - ablation FAILS the layer; levels stay informational (chat/
+  view), not an entry requirement.**
+- S2 +patterns trigger: XAU 95t +8.22% PF1.551 avgR0.228
+  (@+0.50 PF1.509) - patterns improve per-trade quality on gold
+  (PF 1.31 -> 1.55 vs S1) but cut trade count below 200 and total
+  net. BTC 212t -0.11% PF0.993 @base (@+25 PF0.961) - patterns
+  rescue BTC from 0.918 to ~breakeven, no edge.
+- Verdict: **no layer combination passes the amended gate**
+  (trial count now ~121 variants, tier PF>=1.5 + every-year:
+  S2 gold PF clears 1.5 but fails count (95 H4 trades, 5.8y) and
+  both-symbols; S0 gold fails tier and BTC). Patterns stay as a
+  confluence component (they improve avgR on both symbols);
+  levels stay informational. Route remains OFF.
+
 ## Execution-realism checks (2026-12-12)
 - Signals use closed bars only: donor generators read bar[i]
   close at bar i; entries fill at bar i+1 open. Stored broker
