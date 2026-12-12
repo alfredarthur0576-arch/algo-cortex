@@ -25,12 +25,22 @@ using measured demo-account costs from `data/cost_samples.csv`):
 5. **Neighbouring parameters also profitable** (e.g. ±20% around the
    chosen EMA lengths and ATR multiples) — a spike at one exact
    parameter set is treated as overfitting, not edge.
-6. **Still positive under fixed cost stress: +25 USD per round
-   trip** (at the traded 0.01 lot), reported alongside base, +10
-   and +50. (Amended 2026-12-12: multiplicative stress on a zero
-   measured spread is meaningless for BTCUSDz — the trial feed
-   publishes bid == ask — so stress is an absolute USD add-on
-   until weekday samples give a real spread distribution.)
+6. **Still positive at the middle stress level, in price terms
+   per unit** (corrected 2026-12-12 — the earlier "+10/+25/+50 USD
+   per round trip" wording was ambiguous and, read at the 0.01
+   traded lot, amounted to 1–3R per trade, which no min-lot
+   strategy can survive; that reading is superseded):
+   - Gold: **+0.25 / +0.50 / +1.00 USD per oz** round trip.
+     Pass line: positive net at **+0.50**.
+   - BTC: **+10 / +25 / +50 USD per BTC** round trip.
+     Pass line: positive net at **+25**.
+   Stress is *on top of* measured commission and, for BTC, the
+   conservative 5.0 spread floor (until weekday cost samples
+   replace it), converted to the actual lot size when applied:
+   `stress_usd = stress_per_unit × contract_size × lots`.
+   Multiplicative stress on a zero measured spread is meaningless
+   for BTCUSDz (trial feed publishes bid == ask), which is why the
+   stress is denominated in price per unit, not as a multiplier.
 
 ## Market-phase split (amended 2026-12-12)
 

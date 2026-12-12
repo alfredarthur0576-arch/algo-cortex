@@ -98,6 +98,65 @@ Format:
 
 ---
 
+# Correction round (2026-12-12, committed before re-running)
+
+The +10/+25/+50 **USD-per-round-trip-at-0.01-lot** stress used in
+the Track A entries above was a units error (owner correction):
+at minimum lot it equals ~1-3R per trade and no strategy could
+pass it. Those runs are **superseded** by the price-terms stress
+in amended GATES.md (gold +0.25/+0.50/+1.00 per oz; BTC +10/+25/
++50 per BTC; pass line at the middle level), applied on top of
+measured commission and the BTC 5.0 spread floor. All Track A
+candidates and ema_cross are re-run under the corrected stress;
+old entries above stay for the record.
+
+## Neighbour protocol (preregistered before running)
+One-factor-at-a-time around each base, per candidate per symbol.
+Every variant counts toward the trial-count penalty.
+
+- C2/C3 (Donchian D1): entry length {20, 30, 40, 55(base), 80};
+  exit channel {10, 20, 30} replacing the ATR target (exit at next
+  open after close beyond the opposite exit channel; ATR stop
+  unchanged); ATR pairs {(1.25, 2.5), (1.5, 3.0 base), (1.75, 3.5)};
+  200DMA filter {off, on} for C2 (C3 is on-by-definition).
+- C6 (structure H4): fractal window {3, 5(base), 7}; target
+  multiple {2.5, 3.0(base), 3.5}; structural-risk cap {2, 3(base),
+  4} x ATR; 200-bar filter {off, on} (longs only above, shorts
+  only below the 200-bar MA).
+- A candidate whose neighbours are not broadly profitable fails
+  the neighbour clause even if the base setting passes.
+
+## Cross-market protocol (preregistered)
+Frozen C2 and C3 rules, no tuning, applied to: XAG (Yahoo SI=F
+daily), XPT (Yahoo PL=F daily), ETH (Binance ETHUSDT daily),
+EURUSD / GBPUSD / USDJPY (broker D1), and equity indices ^GSPC,
+^IXIC, ^DJI (Yahoo daily). Report % of markets profitable, pooled
+PF and per-market PF at base costs and at the middle stress
+level. BTC's own results are marked **provisional** unless this
+cross-market picture supports treating Donchian as a general
+edge rather than a BTC/gold-specific artefact.
+
+## C7 - C3 + Turtle-style pyramiding (preregistered)
+Base = C3 (Donchian 55 long-only + 200DMA filter, D1). Adds of
+1 unit (0.01 lot each) when price closes beyond initial entry +
+{0.5, 1.0, 1.5} x ATR14 (at the initial signal bar). Max 4 units
+total. Chain stop: the initial ATR stop until the first add
+fills, then breakeven (initial entry) for all units. Target:
+initial entry + 3.0 x ATR for all units. Total risk at inception
+is therefore capped at the single-unit risk once breakeven is
+armed; gaps can exceed it (recorded honestly if they occur).
+
+## C8 - C3 with immediate re-entry after stop-out (preregistered)
+Base = C3. Difference: after a stop-out, the next qualifying
+breakout is taken at the same size **only if it occurs within
+10 bars of the exit**; a later breakout is treated as a fresh
+entry (no penalty, no size change). No martingale, no size-up.
+Implemented as a re-entry window inside the serial simulator -
+the mechanical difference from C3 is preregistered here so the
+comparison is meaningful.
+
+---
+
 # Track A preregistration (written 2026-12-12, BEFORE any Track A run)
 
 Owner decisions applied first: GATES.md amended (trade-count rule,
