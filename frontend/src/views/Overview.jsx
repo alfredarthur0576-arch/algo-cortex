@@ -36,11 +36,11 @@ export default function Overview({ onSelect, account, reload }) {
             note={data?.account?.broker || ''}
             tone={data?.account?.is_demo ? 'up' : 'down'}
           />
-          <Stat label="Balance" value={num(data?.account?.balance)} />
-          <Stat label="Equity" value={num(data?.account?.equity)} />
-          <Stat label="Free Margin" value={num(data?.account?.free_margin)} />
+          <Stat label="Paper balance" value={num(data?.account?.balance)} />
+          <Stat label="Paper equity" value={num(data?.account?.equity)} />
+          <Stat label="Paper free margin" value={num(data?.account?.free_margin)} />
           <Stat
-            label="Unrealised P/L"
+            label="Paper unrealised P/L"
             value={money(data?.account?.floating_profit, true)}
             tone={
               data?.account?.floating_profit > 0
@@ -65,10 +65,19 @@ export default function Overview({ onSelect, account, reload }) {
           note={totalTrades ? 'wins and losses' : 'no closed trades'}
         />
         <Stat
-          label="Total Profit"
+          label="Total Profit (paper)"
           value={money(net, true)}
           tone={net > 0 ? 'up' : net < 0 ? 'down' : ''}
           note={perf.gross_profit ? `gross ${num(perf.gross_profit)} / ${num(perf.gross_loss)}` : ''}
+        />
+        <Stat
+          label="Paper return"
+          value={
+            data?.account?.starting_balance
+              ? `${num(((data.account.total_profit ?? net) / data.account.starting_balance) * 100, 2)}%`
+              : '—'
+          }
+          note="of paper starting balance"
         />
         <Stat label="Total Pips" value={perf.total_pips ?? '—'} />
         <Stat

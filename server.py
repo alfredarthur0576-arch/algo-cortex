@@ -1047,12 +1047,25 @@ def _sync_status():
 
     from execution.mt5_autopilot import mask_login
 
+    positions = [
+        {
+            **p,
+            "canonical": canonical_for_broker_symbol(p.get("symbol")),
+            "source": (
+                "bot" if int(p.get("magic") or 0) == bot_magic else
+                "sampler" if int(p.get("magic") or 0) == sampler_magic
+                else "manual"),
+        }
+        for p in positions
+    ]
+
     mt5_summary = {
         "login_masked": mask_login(account.get("login")),
         "server": account.get("server"),
         "demo": account.get("trade_mode") == 0,
         "balance": account.get("balance"),
         "equity": account.get("equity"),
+        "margin": account.get("margin"),
         "margin_free": account.get("margin_free"),
         "positions_total": len(positions),
         "bot_positions": len(bot_positions),
@@ -2374,6 +2387,44 @@ class Handler(BaseHTTPRequestHandler):
             # preflight and only arms when every check is green.
             if path == "/api/control/mt5-route":
                 self._json(_apply_mt5_route(body))
+                return
+
+            # ---- Exit-manager master switch ----
+            #
+            # One switch for every automatic close the profit-exit
+            # rule performs. Runtime only (this process); the boot
+            # default is config.AUTO_CLOSE_ENABLED.
+            if path == "/api/control/auto-close":
+                enabled = body.get("enabled")
+
+                if not isinstance(enabled, bool):
+                    self._json({
+                        "ok": False,
+                        "reason": "Send {\"enabled\": true} or false.",
+                    }, 400)
+                    return
+
+                config.AUTO_CLOSE_ENABLED = enabled
+
+                try:
+                    from execution import audit
+
+                    audit.record(
+                        "auto_close_toggle",
+                        extra={"enabled": enabled})
+                except Exception:
+                    pass
+
+                self._json({
+                    "ok": True,
+                    "enabled": enabled,
+                    "reason": (
+                        "Auto-close ON: the basket profit-exit rule "
+                        "may close positions at a net profit."
+                        if enabled else
+                        "Auto-close OFF: no automatic closes. "
+                        "Broker stops/targets still apply."),
+                })
                 return
 
             if path == "/api/control/stop":

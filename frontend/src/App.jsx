@@ -174,15 +174,15 @@ export default function App() {
 
         <div className="header-metrics">
           <div className="metric">
-            <span className="label">Balance</span>
+            <span className="label">Paper balance</span>
             <strong>{num(acct.balance)}</strong>
           </div>
           <div className="metric">
-            <span className="label">Equity</span>
+            <span className="label">Paper equity</span>
             <strong>{num(acct.equity)}</strong>
           </div>
           <div className="metric">
-            <span className="label">Floating</span>
+            <span className="label">Paper floating</span>
             <strong
               className={floating > 0 ? 'up' : floating < 0 ? 'down' : ''}
             >
@@ -190,7 +190,7 @@ export default function App() {
             </strong>
           </div>
           <div className="metric">
-            <span className="label">Free Margin</span>
+            <span className="label">Paper free margin</span>
             <strong>{num(acct.free_margin)}</strong>
           </div>
           <div className="metric">

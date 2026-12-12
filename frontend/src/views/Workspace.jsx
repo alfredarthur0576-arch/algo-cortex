@@ -65,6 +65,8 @@ export default function Workspace({ selected, onSelect, toast, reload }) {
 
   const analysisEvents = usePoll(api.analysisEvents, 5000, []);
 
+  const sync = usePoll(api.syncStatus, 5000, []);
+
   const closeOne = async (ticket) => {
     if (!window.confirm(`Close ticket ${ticket}?`)) return;
 
@@ -356,6 +358,76 @@ export default function Workspace({ selected, onSelect, toast, reload }) {
 
         <div className="stack">
           <Panel
+            title="MT5 DEMO ACCOUNT"
+            subtitle="Read-only broker book (never mixed with paper amounts below). Source: bot / manual (MT5 app) / sampler (cost probes)."
+          >
+            {sync.data?.mt5 ? (
+              <div className="col">
+                <KV
+                  k="Account"
+                  v={`${sync.data.mt5.login_masked || '—'} · ${sync.data.mt5.server || '—'} · ${sync.data.mt5.demo ? 'DEMO' : 'NOT DEMO'}`}
+                />
+                <KV k="MT5 balance" v={num(sync.data.mt5.balance)} />
+                <KV k="MT5 equity" v={num(sync.data.mt5.equity)} />
+                <KV k="MT5 margin" v={num(sync.data.mt5.margin)} />
+                <KV k="MT5 free margin" v={num(sync.data.mt5.margin_free)} />
+                {(sync.data.positions || []).length ? (
+                  <div className="list">
+                    {sync.data.positions.map((p) => (
+                      <div className="item" key={p.ticket}>
+                        <div className="item-main">
+                          <span className="item-title">
+                            #{p.ticket} {p.canonical || p.symbol}{' '}
+                            <Badge
+                              kind={
+                                p.source === 'bot'
+                                  ? 'bull'
+                                  : p.source === 'sampler'
+                                    ? 'info'
+                                    : 'neutral'
+                              }
+                            >
+                              {p.source}
+                            </Badge>
+                          </span>
+                          <span className="item-sub text">
+                            {p.type === 0 ? 'BUY' : 'SELL'} {p.volume} @{' '}
+                            {num(p.price_open)} · now{' '}
+                            {num(p.price_current)}
+                          </span>
+                        </div>
+                        <div className="item-side">
+                          <span
+                            className={
+                              p.profit > 0
+                                ? 'up mono small'
+                                : p.profit < 0
+                                  ? 'down mono small'
+                                  : 'mono small'
+                            }
+                          >
+                            {money(p.profit, true)} (
+                            {sync.data.mt5.balance
+                              ? num((p.profit / sync.data.mt5.balance) * 100, 3)
+                              : '—'}
+                            %)
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <Empty>No open MT5 positions.</Empty>
+                )}
+              </div>
+            ) : (
+              <Empty>
+                {sync.data?.message || 'MT5 book unavailable.'}
+              </Empty>
+            )}
+          </Panel>
+
+          <Panel
             title="Analysis Events"
             subtitle="Grade changes, structure breaks and patterns at levels - from the live analysis, read-only."
           >
@@ -507,8 +579,8 @@ export default function Workspace({ selected, onSelect, toast, reload }) {
 
       {/* --- Every open position, every instrument --- */}
       <Panel
-        title={`Open Positions (${open.length})`}
-        subtitle="Every instrument, not just the one on the chart."
+        title={`Open Positions — PAPER BOOK (${open.length})`}
+        subtitle="Paper simulator only. MT5 demo positions are in the MT5 DEMO ACCOUNT panel above; amounts are never mixed."
         action={
           open.length > 0 && (
             <button
@@ -567,7 +639,14 @@ export default function Workspace({ selected, onSelect, toast, reload }) {
                           : ''
                       }
                     >
-                      {money(p.profit, true)}
+                      {money(p.profit, true)}{' '}
+                      <span className="faint">
+                        (
+                        {positions.data?.account?.balance
+                          ? num((p.profit / positions.data.account.balance) * 100, 3)
+                          : '—'}
+                        %)
+                      </span>
                     </td>
                     <td className="faint">
                       {p.duration_seconds}s

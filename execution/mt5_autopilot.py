@@ -105,6 +105,7 @@ def _account_dict(info):
         "name": str(_get(info, "name", "") or ""),
         "trade_allowed": bool(_get(info, "trade_allowed", 0)),
         "trade_expert": bool(_get(info, "trade_expert", 0)),
+        "margin": float(_get(info, "margin", 0) or 0.0),
         "margin_free": float(_get(info, "margin_free", 0) or 0.0),
     }
 
