@@ -368,6 +368,49 @@ BTC Binance H4. Costs: corrected price-terms stress.
   confluence component (they improve avgR on both symbols);
   levels stay informational. Route remains OFF.
 
+## Preregistration — C9 basket profit-exit rule (2026-12-12, before testing)
+
+Owner-specified exact numbers, frozen before any C9 run. Config
+keys in `config.py` (all scaled per 0.01 lot by
+`total_lots / 0.01`, so thresholds stay meaningful at other sizes):
+
+- Basket = >= 3 open positions on one symbol (ALL positions on
+  the account count - bot, manual and sampler magics alike;
+  magic is a reporting tag only, never a permission).
+- Basket profit close: combined NET profit >= **$1.00** x scale.
+- Basket trailing accept: if the basket's observed peak net
+  profit has reached >= **$0.70** x scale and current net profit
+  has fallen back from that peak while remaining >= $0.70 x
+  scale, close the basket (accept the pullback win).
+- Never close a basket at a net loss under this rule: both
+  triggers require net >= +0.70 scale by construction.
+- Single position: arm its trailing exit at net >= **$2.00** x
+  scale; once armed, close if net falls back **30%** from its
+  observed peak; hard close at net >= **$8.00** x scale.
+- NET profit = MT5 position profit (fills at ask/bid, swap
+  included by the terminal) minus measured commission
+  (`COMMISSION_PER_LOT_USD` x lots). The broker-side stop loss
+  is never removed or widened by this rule; closing is the only
+  action. Total open-risk caps and the daily loss cap still
+  apply unchanged (the rule only ever reduces exposure).
+
+### C9 backtest protocol (preregistered)
+- Entries: the existing ema_cross signals (unchanged), allowed to
+  overlap concurrently (the basket rule needs concurrency to be
+  testable at all; serial one-at-a-time results are reported as
+  the comparator from the harness baselines).
+- Comparator: identical concurrent entries with the plain
+  1.5x/3.0x ATR stop/target exits and NO profit-exit rule.
+- C9 exits replace the profit target only: SL 1.5xATR unchanged;
+  basket/single profit rules above evaluated at each bar close
+  on close-price nets; intrabar SL fills pessimistically first.
+- Datasets/costs: XAUUSD broker M15, BTCUSD Binance M15, corrected
+  price-terms stress (base + middle levels), measured commission.
+- Report: win rate, average win, average loss, profit factor,
+  max drawdown %, largest single loss $, and the share of basket
+  episodes that end by stop-out rather than profit exit - for
+  both arms, honestly, including if C9 is worse.
+
 ## Execution-realism checks (2026-12-12)
 - Signals use closed bars only: donor generators read bar[i]
   close at bar i; entries fill at bar i+1 open. Stored broker
