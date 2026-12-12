@@ -392,8 +392,8 @@ check("bullish engulfing detected", "ENGULFING" in _names(_engulf),
       str(_names(_engulf)))
 
 _tiny = _flat() + [{
-    "time": 1700000000 + 30 * 900, "open": 100.0, "high": 100.55,
-    "low": 99.45, "close": 100.02, "volume": 10, "spread": 1}]
+    "time": 1700000000 + 30 * 900, "open": 100.0, "high": 100.1,
+    "low": 99.9, "close": 100.01, "volume": 10, "spread": 1}]
 check("a sub-0.5ATR range bar fires no ATR-gated trigger "
       "(inside bar has no ATR minimum by design)",
       _names(_tiny) <= {"INSIDE BAR"}, str(_names(_tiny)))
