@@ -89,6 +89,16 @@ WEEK_TRIGGERS = (
     "week so far",
 )
 
+ANALYSE_TRIGGERS = (
+    "analyse", "analyze", "analysis",
+)
+
+WHY_SCORE_TRIGGERS = (
+    "why that score", "explain the score", "score breakdown",
+    "why that grade", "why the grade", "break down the score",
+    "confluence",
+)
+
 BACKTEST_TRIGGERS = (
     "backtest", "back test", "back-test",
 )
@@ -516,6 +526,77 @@ def _week_reply(status):
            week.get("losses", 0), _num(week.get("net"))))
 
 
+def _analyse_reply(status, canonical):
+    """'analyse gold' - trend, levels, patterns, bias in plain English."""
+    views = (status or {}).get("views") or {}
+    view = views.get(canonical) if isinstance(views, dict) else None
+
+    if not isinstance(view, dict):
+        row = _decision_row(status, canonical)
+        if row:
+            return _why_not_reply(status, canonical)
+        return ("I have no %s analysis in this snapshot yet. "
+                "Ask again after the next scan." % canonical)
+
+    lines = [
+        "%s: bias %s, grade %s, tradeable now: %s (%s)."
+        % (canonical, view.get("bias") or "neutral",
+           view.get("grade") or "C",
+           "yes" if view.get("tradeable_now") else "no",
+           view.get("tradeable_reason") or "no verdict recorded"),
+        "Trend alignment %+.2f." % float(view.get("alignment") or 0),
+    ]
+
+    levels = ((status or {}).get("levels") or {}).get(canonical) or []
+    if levels:
+        bits = []
+        for lvl in levels[:2]:
+            bits.append("%s %s (score %s)" % (
+                lvl.get("type") or "level",
+                _num(lvl.get("price")),
+                _num(lvl.get("score"))))
+        lines.append("Nearest levels: " + "; ".join(bits) + ".")
+
+    patterns = ((status or {}).get("patterns") or {}).get(canonical) or {}
+    names = list(patterns.get("triggers") or [])
+    current = patterns.get("current")
+    if current and current not in names:
+        names.append(str(current))
+    if names:
+        lines.append("Latest patterns: %s." % ", ".join(names[:4]))
+    else:
+        lines.append("No pattern on the last closed bar.")
+
+    conf = view.get("confluence") or {}
+    lines.append("Confluence %s/%s." % (
+        conf.get("score", 0), conf.get("maximum", 10)))
+    return " ".join(lines)
+
+
+def _why_score_reply(status, canonical):
+    """'why' - the confluence component breakdown, from the snapshot."""
+    views = (status or {}).get("views") or {}
+    view = views.get(canonical) if isinstance(views, dict) else None
+
+    if not isinstance(view, dict):
+        return ("I have no %s score breakdown in this snapshot yet. "
+                "Ask again after the next scan." % canonical)
+
+    conf = view.get("confluence") or {}
+    components = conf.get("components") or {}
+    bits = []
+    for name in ("trend", "level", "pattern", "regime", "costs"):
+        comp = components.get(name) or {}
+        bits.append("%s %s/2 (%s)" % (
+            name, comp.get("points", 0), comp.get("detail") or "no detail"))
+
+    return (
+        "%s confluence %s/%s, grade %s, bias %s. Components: %s."
+        % (canonical, conf.get("score", 0), conf.get("maximum", 10),
+           view.get("grade") or "C", view.get("bias") or "neutral",
+           "; ".join(bits)))
+
+
 def _status_reply(status):
     if not (status or {}).get("engine_up"):
         return ("I can't see the engine, so I won't guess at its state. "
@@ -780,6 +861,21 @@ def respond(text, status, pending=None, now=None):
             "intent": "why_not", "refused": False, "action": None,
             "requires_confirmation": False, "token": None, "execute": None,
             "blocking_rule": (_blocking or {}).get("rule"),
+        }
+
+    if _symbol and any(t in command for t in ANALYSE_TRIGGERS):
+        return {
+            "say": _analyse_reply(status, _symbol),
+            "intent": "analyse", "refused": False, "action": None,
+            "requires_confirmation": False, "token": None, "execute": None,
+        }
+
+    if any(trigger in command for trigger in WHY_SCORE_TRIGGERS):
+        return {
+            "say": _why_score_reply(
+                status, _symbol or "XAUUSD"),
+            "intent": "why_score", "refused": False, "action": None,
+            "requires_confirmation": False, "token": None, "execute": None,
         }
 
     if any(trigger in command for trigger in SPREAD_TRIGGERS):

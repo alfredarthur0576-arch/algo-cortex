@@ -753,6 +753,57 @@ def _mig_snapshot(now=None):
         "net": round(sum(week_profits), 2),
     }
 
+    # Per-symbol views (bias/grade/confluence), nearest levels and
+    # latest trigger patterns for MiG's analyse/why answers. Built
+    # from the same in-memory analysis the dashboard renders.
+    views = {}
+    level_lines = {}
+    pattern_lines = {}
+
+    try:
+        from analysis.view import build_view as _build_view
+
+        for canonical, analysis in (scanner.results or {}).items():
+            if not isinstance(analysis, dict) or analysis.get("error"):
+                continue
+
+            try:
+                views[canonical] = _build_view(
+                    analysis,
+                    decision=decisions.get(canonical))
+            except Exception:
+                continue
+
+            kl = analysis.get("key_levels") or {}
+            nearest = []
+            for side in ("support", "resistance"):
+                lvl = kl.get(side) or {}
+                if lvl.get("price") is not None:
+                    nearest.append({
+                        "type": lvl.get("type"),
+                        "price": lvl.get("price"),
+                        "score": lvl.get("score"),
+                        "source": lvl.get("source"),
+                    })
+            if nearest:
+                level_lines[canonical] = nearest
+
+            _setup = ((analysis.get("timeframes") or {}).get("M15") or {})
+            _triggers = [
+                p.get("name") for p in (_setup.get("trigger_patterns") or [])
+                if isinstance(p, dict) and p.get("name")
+            ]
+            _current = _setup.get("current_pattern")
+            _current_name = (
+                _current.get("name") if isinstance(_current, dict)
+                else _current)
+            pattern_lines[canonical] = {
+                "triggers": _triggers,
+                "current": _current_name,
+            }
+    except Exception:
+        views, level_lines, pattern_lines = {}, {}, {}
+
     safety = guard.full_report()
 
     # Calendar coverage is a warning, never a verdict. It is read here
@@ -813,6 +864,9 @@ def _mig_snapshot(now=None):
         "spread": spread,
         "tick_logger": tick_status,
         "week": week,
+        "views": views,
+        "levels": level_lines,
+        "patterns": pattern_lines,
         "mt5_enabled": bool(getattr(config, "MT5_ENABLED", False)),
         "allow_live_account": bool(
             getattr(config, "ALLOW_LIVE_ACCOUNT", False)),

@@ -416,6 +416,45 @@ check("trigger far from any level scores only 1",
       str(_view_far["confluence"]["components"]["pattern"]))
 
 
+section("10. MIG ANALYSE + WHY (Item G)")
+
+_snapshot2 = dict(_snapshot)
+_snapshot2["views"] = {
+    "BTCUSD": build_view(_fake_analysis()),
+    "XAUUSD": build_view(_fake_analysis(canonical="XAUUSD")),
+}
+_snapshot2["levels"] = {
+    "BTCUSD": [{"type": "SUPPORT", "price": 46850.0, "score": 2.5}],
+    "XAUUSD": [{"type": "RESISTANCE", "price": 3800.0, "score": 3.1}],
+}
+_snapshot2["patterns"] = {
+    "BTCUSD": {"triggers": ["HAMMER"], "current": "HAMMER"},
+    "XAUUSD": {"triggers": [], "current": None},
+}
+
+_reply = mig_chat.respond("analyse btc", _snapshot2)
+check("analyse btc reports bias, grade and tradeable flag",
+      "bullish" in _reply["say"] and "grade A" in _reply["say"]
+      and "tradeable now" in _reply["say"], _reply["say"])
+check("analyse btc names nearest level and pattern",
+      "46850.00" in _reply["say"] and "HAMMER" in _reply["say"],
+      _reply["say"])
+
+_reply = mig_chat.respond("analyse gold", _snapshot2)
+check("analyse gold uses the XAUUSD view",
+      "XAUUSD" in _reply["say"] and "3800.00" in _reply["say"],
+      _reply["say"])
+
+_reply = mig_chat.respond("why that score for btc", _snapshot2)
+check("why explains the score by component",
+      "trend 2/2" in _reply["say"] and "level 2/2" in _reply["say"]
+      and "costs" in _reply["say"], _reply["say"])
+
+_reply = mig_chat.respond("analyse eth", _snapshot2)
+check("analyse of an unrouted symbol does not invent a view",
+      "don't know" in _reply["say"], _reply["say"])
+
+
 print()
 print("=" * 64)
 print("%d passed, %d failed" % (_results["pass"], _results["fail"]))
