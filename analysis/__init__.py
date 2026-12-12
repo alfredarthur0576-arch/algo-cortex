@@ -594,6 +594,16 @@ def analyse_instrument(canonical, resolution=None, timeframes=None,
         "timestamp": int(time.time()),
     }
 
+    # Additive only: the B/F view derives from this same analysis
+    # and changes no decision. A failure here must never take the
+    # analysis down with it.
+    try:
+        from analysis.view import build_view
+
+        result["view"] = build_view(result)
+    except Exception:
+        result["view"] = None
+
     if _return_candles:
         result["_candles_by_timeframe"] = candles_by_timeframe
 

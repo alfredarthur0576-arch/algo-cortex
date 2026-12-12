@@ -285,6 +285,66 @@ check("greeting answers as MiG",
       _reply["say"] == "Hello, I'm here.", _reply["say"])
 
 
+section("8. SYMBOL VIEW (bias / grade / confluence, Items B+F)")
+
+from analysis.view import build_view
+
+def _fake_analysis(**over):
+    base = {
+        "canonical": "BTCUSD",
+        "overall": {"timeframe_bias": {
+            "D1": {"bias": "BULLISH"}, "H4": {"bias": "BULLISH"},
+            "H1": {"bias": "NEUTRAL"}}},
+        "timeframes": {"M15": {
+            "indicators": {"atr": {"value": 100.0}},
+            "patterns": [{"name": "HAMMER", "bias": "BULLISH"}],
+        }},
+        "key_levels": {"support": {"distance": -25.0}},
+        "regime": {"regime": "TRENDING", "direction": "UP"},
+        "quote": {"bid": 47000.0, "ask": 47001.0,
+                  "spread_trustworthy": True},
+    }
+    base.update(over)
+    return base
+
+
+_view = build_view(_fake_analysis())
+check("aligned higher timeframes give a bullish bias",
+      _view["bias"] == "bullish" and _view["alignment"] == 0.8,
+      str(_view))
+check("aligned trend scores 2", _view["confluence"]["components"]["trend"]["points"] == 2)
+check("nearby support scores 2",
+      _view["confluence"]["components"]["level"]["points"] == 2)
+check("aligned pattern scores 1 until the level-trigger rule lands (Item E)",
+      _view["confluence"]["components"]["pattern"]["points"] == 1)
+check("grade A at score >= 8", _view["grade"] == "A"
+      and _view["confluence"]["score"] >= 8, str(_view["confluence"]))
+check("analysis alone never claims tradeable",
+      _view["tradeable_now"] is False
+      and "no gate verdict" in _view["tradeable_reason"])
+
+_view_dec = build_view(_fake_analysis(), {"ok": True})
+check("a passing verdict makes it tradeable_now",
+      _view_dec["tradeable_now"] is True)
+_view_ref = build_view(_fake_analysis(),
+                       {"ok": False, "blocking_rule": "SESSION_FILTER"})
+check("a refused verdict names the rule",
+      _view_ref["tradeable_now"] is False
+      and "SESSION_FILTER" in _view_ref["tradeable_reason"])
+
+_flat = build_view(_fake_analysis(overall={"timeframe_bias": {}}))
+check("no higher-timeframe read is neutral bias",
+      _flat["bias"] == "neutral" and _flat["alignment"] == 0.0)
+
+_untrust = _fake_analysis(
+    quote={"bid": 47000.0, "ask": 47000.0, "spread_trustworthy": False})
+_view_untrust = build_view(_untrust)
+check("BTC cost component uses the assumed floor, not free",
+      _view_untrust["confluence"]["components"]["costs"]["points"] == 2
+      and "0.050" in _view_untrust["confluence"]["components"]["costs"]["detail"],
+      str(_view_untrust["confluence"]["components"]["costs"]))
+
+
 print()
 print("=" * 64)
 print("%d passed, %d failed" % (_results["pass"], _results["fail"]))
