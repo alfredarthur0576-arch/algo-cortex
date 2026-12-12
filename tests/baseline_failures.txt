@@ -1,0 +1,61 @@
+# Baseline test failures - full suite run 2026-12-12 (commit c33e780,
+# before Phase 1 data-layer changes). Regenerate with:
+#   python run_tests_all.py
+# then extract the per-file FAIL lines under each file header.
+# Format: <test_file> :: <FAIL label>   (CRASH = file never completed)
+# These 46 failures are PRE-EXISTING: every file below was re-run at
+# HEAD 74d6828 and failed identically. A new failure after this file
+# exists is a regression introduced by the change being tested.
+
+test_channel_formats.py :: the trading universe is the three named instruments
+test_close_cause_report.py :: CRASH never completed (rc=0)   0.2s
+test_daily_loss_governor.py :: the trading universe is the three named instruments
+test_entry_improvements.py :: gate_policy: nothing classified is unused by a listed layer
+test_entry_improvements.py :: gate_policy: the table holds the nineteen decision gates plus the five other-layer gates
+test_entry_improvements.py :: gate_policy: the table holds twenty-four names
+test_execution.py :: every paper position key is present in the mt5 shape
+test_execution_defects.py :: the trading universe is the three named instruments
+test_experiment_env.py :: safety: daily loss is 3%
+test_gold_economics.py :: gold is in the tradable universe
+test_gold_pipeline.py :: production code does not generate substitute prices
+test_history.py :: nor TRADING_ENABLED
+test_history_and_exits.py :: the three-instrument universe
+test_ideas.py :: a low score alone no longer blocks, so levels are offered
+test_isolation_audit.py :: CRASH never completed (rc=0) 204.2s
+test_manual.py :: CRASH never completed (rc=1)   2.3s
+test_manual.py :: a live quote is available for EURUSD
+test_multitimeframe.py :: test_every_scanned_timeframe_has_an_explicit_weight (__main__.TestRoleHierarchy.test_every_scanned_timeframe_has_an_explicit_weight)
+test_multitimeframe.py :: test_h1_has_a_role_and_the_most_weight (__main__.TestRoleHierarchy.test_h1_has_a_role_and_the_most_weight)
+test_net_accounting.py :: the balance is credited the NET figure
+test_open_at_entry.py :: CRASH never completed (rc=0)   0.2s
+test_opening_balance_seed.py :: CRASH never completed (rc=1)   0.3s
+test_opening_balance_seed.py :: the ceiling is 3% of 10,000, not 3% of 9,900 Daily loss budget remaining: 300.00 of 400.00.
+test_opening_balance_seed.py :: and the remaining budget is the full loss minus 100 Daily loss budget remaining: 300.00 of 400.00.
+test_paper_trading_proof.py :: risk: the 3% daily cap BLOCKS the next entry
+test_paper_trading_proof.py :: risk: and the open one is not liquidated
+test_payload_fixes.py :: read-only: confidence is read from the signal
+test_provider_source.py :: a strong signal on a substituted provider is BLOCKED
+test_provider_source.py :: ...and the reason names the substitution
+test_provider_source.py :: ...with the full verdict attached for the dashboard
+test_provider_source.py :: ...naming which question was answered no
+test_risk.py :: crossing the daily limit halts trading
+test_risk.py :: halt reason mentions the limit
+test_risk.py :: over the limit is blocked
+test_rules.py :: a BUY into a downtrend IS refused
+test_rules.py :: and the code says INTO_TREND
+test_rules.py :: a SELL into an uptrend IS refused
+test_rules.py :: and the code says INTO_TREND
+test_scanner_concurrency.py :: the trading universe is the three named instruments
+test_score_gate_disabled.py :: test_closed_market_still_refuses (__main__.TestOtherGatesStillRefuse.test_closed_market_still_refuses)
+test_score_gate_disabled.py :: test_no_direction_still_refuses (__main__.TestOtherGatesStillRefuse.test_no_direction_still_refuses)
+test_score_gate_disabled.py :: test_no_quote_still_refuses (__main__.TestOtherGatesStillRefuse.test_no_quote_still_refuses)
+test_score_gate_disabled.py :: test_rollover_pause_still_refuses (__main__.TestOtherGatesStillRefuse.test_rollover_pause_still_refuses)
+test_score_gate_disabled.py :: test_wide_spread_still_refuses (__main__.TestOtherGatesStillRefuse.test_wide_spread_still_refuses)
+test_score_gate_disabled.py :: test_blocking_rule_is_none_when_nothing_refused (__main__.TestScoreGateDisabled.test_blocking_rule_is_none_when_nothing_refused)
+test_score_gate_disabled.py :: test_blocking_rule_names_the_gate_that_refused (__main__.TestScoreGateDisabled.test_blocking_rule_names_the_gate_that_refused)
+test_score_gate_disabled.py :: test_disabled_gate_still_records_the_score (__main__.TestScoreGateDisabled.test_disabled_gate_still_records_the_score)
+test_score_gate_disabled.py :: test_explicit_threshold_still_works_for_diagnostics (__main__.TestScoreGateDisabled.test_explicit_threshold_still_works_for_diagnostic
+test_state_audit.py :: daily loss: exactly the 300 ceiling blocks
+test_state_audit.py :: daily loss: past the ceiling blocks
+test_telegram_intel.py :: the trading universe is the three named instruments
+test_theme.py :: no hardcoded colours outside the palette

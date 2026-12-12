@@ -1,6 +1,6 @@
 # MiG / ALgO-CORTEX — Upgrade Progress
 
-Last updated: 2026-12-12 (Phase 1 audit)
+Last updated: 2026-12-12 (Phase 1 build; Binance pull in progress)
 
 ## How to use this file
 
@@ -31,25 +31,29 @@ Update after every meaningful step: move items between Done / In progress / Next
 
 ## In progress
 
-- [ ] Phase 1 data-layer plan presented to owner (see **Next**); building starts only after approval
+- [ ] Binance long-history pull running (background) — counts/validation to be filled in on completion
+- [ ] App restart + live verification of tick logger and candle archiving after the pull
 
 ## Next
 
-### Phase 1 build (pending owner approval of the plan in the chat report)
-1. Extend the existing CSV store (`data/history.py`) rather than replacing it:
-   - Add **M1** for both symbols (currently missing)
-   - Backfill to **stale end date** (store currently ends 2026-10-02) and as far back as the broker serves via `copy_rates_range`
-   - Auto-update command + gap report per symbol/timeframe
-2. New **tick/spread logger**: while the app runs, append bid/ask/spread/time per symbol to `data/ticks/<SYMBOL>.csv` (or SQLite); derive spread-by-hour/weekday percentiles for Phase 3
-3. **Binance BTC extras**: klines already available via `providers/binance.py` (candles + quote only). Funding rate, open interest, order-book depth are public REST endpoints — add a small `data/binance_extras.py` polling them on an interval into `data/btc_extras/`
-4. **Gold context**: no DXY/yields feed exists in-tree. Research step inside the build: Yahoo `DX-Y.NYB` via existing Yahoo provider is the simplest candidate; verify reliability, skip if flaky
-5. **Economic calendar**: keep derived schedule; add optional `config/events.yaml` manual overrides (none exists today) only if the derived dates need correction — FOMC 2027 dates must be added either way
-6. `LIVE_TRADING` flag: add explicit `LIVE_TRADING = False` in config gating any future real-order path (see decision needed below)
-7. Data-quality report command: bars per series, first/last bar, gap list, zero-spread/bad-tick counts
+### Phase 2 — Symbol profiles (consumption)
+- [ ] Wire `config/symbols.yaml` profiles into the gates: session filter from profile windows (named TZs), spread limit as share of ATR, blackout windows from calendar + profile minutes. Phase 1 defines and validates the profiles; gates still read the legacy `config.SESSION` table until then
 
-### Decisions needed from owner
-- **Paper-only vs demo route:** this brief says paper trading only behind `LIVE_TRADING=false`. The current system has an *armed MT5 route on the Exness DEMO account* (no real money possible: `DEMO_ONLY=True`, `ALLOW_LIVE_ACCOUNT=False`). Does "paper only" mean (a) demo route is fine as the paper equivalent, or (b) disarm the route and trade only the internal paper broker? Nothing was changed in Phase 1 either way.
-- **Symbol config location:** brief asks for `config/symbols.yaml`. Today all symbol facts live in `config.py` (`INSTRUMENTS`, `MT5_ROUTE_*`). Plan: introduce `config/symbols.yaml` as the Phase 2 profile layer (sessions, spread limits, ATR multiples, blackouts) read at startup with `config.py` defaults as fallback — not a wholesale migration of contract facts, which must come from MT5 `symbol_info()` anyway (ground rule 3).
+### Decisions made by owner (2026-12-12)
+- **Demo route stays as paper mode.** Startup refuses a non-demo MT5 account; `LIVE_TRADING=False` is the only gate for any real-account path; internal paper broker kept for replays. Implemented: `config.LIVE_TRADING`, startup demo check in `run.py`, preflight "Live trading gate" check, reconcile halt on account-mode switch. Send-site demo proof (`verify_demo_at_send`) already existed.
+- **YAML profile layer approved** with strict schema validation and merged config printed at startup; contract facts stay runtime-read from MT5. Implemented: `config/symbols.yaml` + `symbol_profiles.py` (unknown-key/type/range/timezone validation, DST-correct session windows in named IANA zones).
+
+### Phase 1 build — done 2026-12-12
+- [x] **Calendar 2027**: FOMC decision days fetched from the Federal Reserve calendar (Jan 27, Mar 17, Apr 28, Jun 9, Jul 28, Sep 15, Oct 27, Nov 17 2027); CPI/NFP 2027 (plus late-2026 tail) from official BLS schedules. Dated lists override recurrence rules. Optional `config/events.yaml` overrides (replace/remove/add) wired into `upcoming()`. Coverage state back to `ok`.
+- [x] **BTCUSDz bid==ask**: terminal exposes **no commission field** on `symbol_info()` (verified field list; only spread/swap) — commission is server-side and API-invisible, modelled as config assumption `COMMISSION_PER_LOT_USD` (0.0, documented). `BTCUSD_ASSUMED_SPREAD_FLOOR = 5.0` USD for cost modelling only; zero-spread rows are logged as `anomaly=zero_spread` by the tick logger; the live spread gate still refuses untrustworthy spreads (not bypassed).
+- [x] **Scanner archiving**: every heavy pass upserts fetched closed bars into `data/history` by timestamp (append fast path `history.append_rows` + in-memory cursor; `analyse_instrument(_return_candles=True)` opt-in, key popped before storage/serving).
+- [x] **MT5 backfill**: `python -m data.backfill --days 3650` for both symbols, all TFs. Terminal depth caps: **M1 = 100,000 bars/symbol** (XAU from 2026-09-02, BTC from 2026-10-04), higher TFs from 2026-06-25. Store refreshed to 2026-12-11/12. Chunk-boundary duplicate first-bar artifact (118–119 rows) repaired by explicit dedupe; remaining "suspect" flags are the validator's closure calendar drifting in November (daily 21:57→23:00 break) plus BTC thin-liquidity minutes — reported, not hidden.
+- [x] **Tick logger**: `data/tick_logger.py`, change-or-1s rows, daily UTC rotation, gzip CSV under `data/ticks/<SYMBOL>/`, started from `server.serve()` next to the signal feed.
+- [x] **Binance extras**: funding rate, open interest, top-20 depth imbalance polled every 300s to `data/btc_extras/` (all endpoints verified reachable from this machine).
+- [x] **Baseline failures**: `tests/baseline_failures.txt` (46 declared failures + 5 crash files from the 2026-12-12 full run at `c33e780`, all verified identical at HEAD).
+- [x] **Dukascopy (checked, not pulled)**: free hourly `.bi5` tick feed at datafeed.dukascopy.com (LZMA, 20-byte records, stdlib-decodable, XAUUSD back to 2003). Usable for targeted ranges, but the server throttles hard after ~40 files (10–20s/file) — multi-year bulk pulls take hours. Verdict: keep as an option for a targeted gold tick study; broker history stays primary this phase.
+- [ ] **Binance long history**: pull running (separate source `data/history_binance/`, validated against broker overlap on completion).
+- [x] **New dependencies** (pip-installed into the environment 2026-12-12): `pyyaml` 6.0.4 (symbols.yaml parsing), `tzdata` (IANA zones on Windows). Reinstall with `pip install pyyaml tzdata` on a fresh machine.
 
 ---
 
