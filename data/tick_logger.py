@@ -247,8 +247,19 @@ class TickLogger:
     # ---- lifecycle ------------------------------------------------
 
     def _loop(self):
+        last_flush = 0.0
+
         while not self._stop.is_set():
             self.poll_once()
+
+            # Gzip buffers internally; without periodic flushes a
+            # crash would lose minutes of rows and the files would
+            # sit at 0 bytes while looking alive.
+            now = time.time()
+            if now - last_flush >= 5.0:
+                self.flush()
+                last_flush = now
+
             self._stop.wait(self.poll_seconds)
 
         self.flush()
