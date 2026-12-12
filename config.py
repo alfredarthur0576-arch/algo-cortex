@@ -782,6 +782,23 @@ SCAN_TIMEFRAMES = [
 
 CANDLES_PER_TIMEFRAME = 300
 
+# Live candle archiving. When True, the scanner upserts every fetched
+# closed bar into the on-disk history store (data/history) by
+# timestamp on each heavy pass, so the store never goes stale while
+# the bot runs. Append-only fast path; failures are counted and
+# swallowed - archiving must never break a scan.
+CANDLE_ARCHIVE_ENABLED = True
+
+# Tick/spread logger (data/tick_logger.py): continuous bid/ask/spread
+# history per routed symbol, daily-rotated gzip CSV under data/ticks.
+TICK_LOGGER_ENABLED = True
+TICK_LOGGER_INTERVAL_SECONDS = 1.0
+
+# Binance BTC futures extras poller (funding/OI/depth, public
+# endpoints, no key). Research inputs stored under data/btc_extras.
+BINANCE_EXTRAS_ENABLED = True
+BINANCE_EXTRAS_INTERVAL_SECONDS = 300
+
 # The shortest series the indicator stack can be computed from.
 #
 # This is the number analysis.analyse_timeframe has always used, and
@@ -831,6 +848,14 @@ ACCOUNT_MODE = "DEMO"
 TRADING_ENABLED = True           # master kill switch
 ALLOW_LIVE_ACCOUNT = False
 ALLOW_CONTEST_ACCOUNT = False
+
+# The ONLY gate for any real-account order path. False (the default
+# and the operating mode) means: the MT5 demo route is MiG's paper
+# mode, startup refuses a non-demo terminal account, and no code path
+# may send an order to a real account. Setting this True is a
+# deliberate code edit + restart, never a dashboard toggle - and the
+# demo-proof checks in execution/mt5_account.py still apply on top.
+LIVE_TRADING = False
 
 # OFF, and this is what makes autonomous paper trading real.
 #
@@ -1203,6 +1228,28 @@ MT5_ROUTE_BROKER_SYMBOLS = {
 # 2026-12-12. The submitted size stays the fixed 0.01; the cap is the
 # largest request the route will accept before refusing.
 MT5_ROUTE_MAX_LOTS = 0.03
+
+# Cost-model assumptions, because the terminal does not expose
+# commission (verified 2026-12-12: BTCUSDz symbol_info has spread and
+# swap fields but no commission field - Exness charges, if any, are
+# server-side per deal and invisible to the API).
+#
+# BTCUSD_ASSUMED_SPREAD_FLOOR is in USD price units. BTCUSDz on this
+# trial server publishes bid == ask (spread 0, flagged untrustworthy),
+# which must never be modelled as free trading: the cost layer uses
+# this floor for BTC whenever the quoted spread is zero/untrusted,
+# while the live spread GATE still refuses entries on an
+# untrustworthy spread - the floor never bypasses the gate, it only
+# prices the cost honestly in backtests and projections.
+BTCUSD_ASSUMED_SPREAD_FLOOR = 5.0
+
+# Assumed commission per lot (USD), per canonical. Zero is an
+# ASSUMPTION, not a measurement: change it here if the account spec
+# charges commission, and every cost projection follows.
+COMMISSION_PER_LOT_USD = {
+    "XAUUSD": 0.0,
+    "BTCUSD": 0.0,
+}
 
 # The one lot size the route will ever submit. Fixed on instruction;
 # not a percentage of balance and not a function of the stop distance.

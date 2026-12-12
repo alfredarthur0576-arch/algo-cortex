@@ -675,6 +675,63 @@ class Scanner:
         self.last_tick = line
 
     # -------------------------------------------------------
+    # CANDLE ARCHIVING (store stays fresh while MiG runs)
+    # -------------------------------------------------------
+
+    def _archive_candles(self, canonical, candles_by_timeframe):
+        """
+        Append freshly fetched closed bars to data/history.
+
+        Append-only fast path on an in-memory per-series cursor
+        (seeded once per process from disk), so a pass costs one
+        small append per series instead of a full rewrite. Runs in
+        the instrument's worker thread; each series is touched only
+        by its own instrument's sequential passes. Never raises:
+        archiving must not break a scan - failures are dropped
+        here and the deep backfill remains the repair path.
+        """
+        if not candles_by_timeframe:
+            return 0
+
+        try:
+            from data import history as history_store
+        except Exception:
+            return 0
+
+        cursors = getattr(self, "_archive_cursors", None)
+        if cursors is None:
+            self._archive_cursors = cursors = {}
+
+        added = 0
+
+        for timeframe, rows in (candles_by_timeframe or {}).items():
+            key = (canonical, timeframe)
+
+            try:
+                last = cursors.get(key)
+
+                if last is None:
+                    last = history_store.last_epoch(
+                        canonical, timeframe) or 0
+
+                fresh = [
+                    r for r in (rows or [])
+                    if int(r.get("time") or 0) > last
+                ]
+
+                if fresh:
+                    added += history_store.append_rows(
+                        canonical, timeframe, fresh)
+                    cursors[key] = max(int(r["time"]) for r in fresh)
+                else:
+                    cursors[key] = last
+
+            except Exception:
+                continue
+
+        return added
+
+    # -------------------------------------------------------
     # ONE INSTRUMENT, IN FULL
     # -------------------------------------------------------
 
@@ -740,7 +797,11 @@ class Scanner:
 
             stage = time.time()
 
-            analysis = analyse_instrument(canonical, resolution)
+            _archive = bool(
+                getattr(config, "CANDLE_ARCHIVE_ENABLED", False))
+
+            analysis = analyse_instrument(
+                canonical, resolution, _return_candles=_archive)
 
             entry["analysis_ms"] = (time.time() - stage) * 1000.0
 
@@ -749,6 +810,13 @@ class Scanner:
                 entry["decision_at"] = time.time()
 
                 return entry, {"error": analysis["error"]}
+
+            if _archive:
+                _raw_candles = analysis.pop(
+                    "_candles_by_timeframe", None)
+
+                if _raw_candles:
+                    self._archive_candles(canonical, _raw_candles)
 
             signal = signal_engine.build_signal_plan(analysis)
 

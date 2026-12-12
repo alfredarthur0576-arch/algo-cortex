@@ -481,12 +481,20 @@ def combine_timeframes(per_timeframe):
 # FULL INSTRUMENT ANALYSIS
 # ============================================================
 
-def analyse_instrument(canonical, resolution=None, timeframes=None):
+def analyse_instrument(canonical, resolution=None, timeframes=None,
+                       _return_candles=False):
     """
     The whole pipeline for one instrument.
 
     Returns everything the Signals, Analyzer, and Market Intelligence
     screens need.
+
+    `_return_candles` additionally carries the raw fetched candles
+    under "_candles_by_timeframe" for the caller's own archiving
+    (the live scanner upserts them into data/history). It is off by
+    default because the dashboard payload must not grow by 300 bars
+    x 6 timeframes per instrument; the caller that asked for them
+    owns removing the key before the analysis is stored or served.
     """
     if timeframes is None:
         timeframes = config.SCAN_TIMEFRAMES
@@ -559,7 +567,7 @@ def analyse_instrument(canonical, resolution=None, timeframes=None):
             ),
         }
 
-    return {
+    result = {
         "canonical": canonical,
         "label": bundle["label"],
         "group": bundle["group"],
@@ -585,6 +593,11 @@ def analyse_instrument(canonical, resolution=None, timeframes=None):
         "ema_cross": ema_cross,
         "timestamp": int(time.time()),
     }
+
+    if _return_candles:
+        result["_candles_by_timeframe"] = candles_by_timeframe
+
+    return result
 
 
 def scan_all(resolution=None):

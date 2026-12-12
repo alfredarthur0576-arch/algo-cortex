@@ -3658,6 +3658,32 @@ def serve(host=None, port=None):
     except Exception as error:
         print("  Signals     candle feed OFF (%s)" % error)
 
+    # Tick/spread logger: one daemon thread, read-only quotes only.
+    # Builds MiG's own spread history (by hour/weekday) for the
+    # spread gate; zero-spread rows are flagged as anomalies.
+    try:
+        from data import tick_logger
+
+        if tick_logger.start_background():
+            print("  Ticks       spread logger ON (read-only, data/ticks/)")
+        else:
+            print("  Ticks       spread logger OFF (disabled or already running)")
+    except Exception as error:
+        print("  Ticks       spread logger OFF (%s)" % error)
+
+    # Binance BTC futures extras (funding/OI/depth polls, research
+    # data only - nothing gates or trades on these yet).
+    try:
+        from data import binance_extras
+
+        if binance_extras.start_background():
+            print("  BTC extras  funding/OI/depth polling ON "
+                  "(read-only, data/btc_extras/)")
+        else:
+            print("  BTC extras  polling OFF (disabled or already running)")
+    except Exception as error:
+        print("  BTC extras  polling OFF (%s)" % error)
+
     server = ThreadedServer((host, port), Handler)
 
     try:

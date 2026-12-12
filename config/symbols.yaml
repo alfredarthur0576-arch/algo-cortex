@@ -1,0 +1,84 @@
+# Per-symbol trading profiles for MiG / ALgO-CORTEX.
+#
+# This file is the PROFILE layer (Phase 2 groundwork, defined in
+# Phase 1): sessions, spread limits, ATR multiples, risk %, weekend
+# rules and blackout windows. It is validated strictly by
+# symbol_profiles.py at startup - a typo fails loudly rather than
+# silently trading with a default nobody chose.
+#
+# Contract facts (tick size/value, lot min/max/step) are NOT here:
+# they come from MT5 symbol_info() at runtime, never hardcoded.
+# Session times are wall-clock times in the named IANA timezone, so
+# they follow daylight saving in Europe/London and America/New_York
+# instead of fixed UTC offsets.
+
+symbols:
+  XAUUSD:
+    label: Gold
+    group: metals
+    sessions:
+      - name: london
+        timezone: Europe/London
+        start: "08:00"
+        end: "16:30"
+        days: [mon, tue, wed, thu, fri]
+      - name: new_york
+        timezone: America/New_York
+        start: "08:30"
+        end: "17:00"
+        days: [mon, tue, wed, thu, fri]
+      - name: overlap
+        timezone: Europe/London
+        start: "13:00"
+        end: "16:30"
+        days: [mon, tue, wed, thu, fri]
+    max_spread_atr_share: 0.05
+    atr_stop_multiple: 1.5
+    atr_target_multiple: 3.0
+    risk_per_trade_percent: 0.5
+    weekend_rule: closed
+    blackout_windows:
+      - name: CPI
+        before_minutes: 15
+        after_minutes: 30
+      - name: Non-Farm Payrolls
+        before_minutes: 15
+        after_minutes: 30
+      - name: FOMC Rate Decision
+        before_minutes: 30
+        after_minutes: 45
+
+  BTCUSD:
+    label: Bitcoin
+    group: crypto
+    sessions:
+      - name: london
+        timezone: Europe/London
+        start: "08:00"
+        end: "20:00"
+        days: [mon, tue, wed, thu, fri, sat, sun]
+      - name: new_york
+        timezone: America/New_York
+        start: "08:30"
+        end: "21:00"
+        days: [mon, tue, wed, thu, fri, sat, sun]
+      - name: asia
+        timezone: Asia/Tokyo
+        start: "09:00"
+        end: "17:00"
+        days: [mon, tue, wed, thu, fri, sat, sun]
+    max_spread_atr_share: 0.08
+    atr_stop_multiple: 1.5
+    atr_target_multiple: 3.0
+    risk_per_trade_percent: 0.5
+    weekend_rule: spread_gate_only
+    blackout_windows:
+      - name: CPI
+        before_minutes: 15
+        after_minutes: 30
+      - name: Non-Farm Payrolls
+        before_minutes: 15
+        after_minutes: 30
+      - name: FOMC Rate Decision
+        before_minutes: 15
+        after_minutes: 30

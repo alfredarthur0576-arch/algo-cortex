@@ -96,6 +96,7 @@ def _account_dict(info):
 
     return {
         "login": _get(info, "login"),
+        "trade_mode": _get(info, "trade_mode"),
         "server": str(_get(info, "server", "") or ""),
         "currency": str(_get(info, "currency", "") or ""),
         "balance": balance,
@@ -568,6 +569,16 @@ class MT5Route:
             "ALLOW_CONTEST_ACCOUNT is False."
             if not getattr(config, "ALLOW_CONTEST_ACCOUNT", True)
             else "ALLOW_CONTEST_ACCOUNT is True.",
+        )
+
+        self._check(
+            checks, "Live trading gate",
+            not bool(getattr(config, "LIVE_TRADING", False)),
+            "LIVE_TRADING=False: the demo route is paper mode; no "
+            "real-account order path exists."
+            if not getattr(config, "LIVE_TRADING", False)
+            else "LIVE_TRADING=True: real-account path enabled by "
+                 "config (demo proof still applies).",
         )
 
         self._check(
@@ -1269,6 +1280,27 @@ class MT5Route:
                 return self._failed(error)
 
             account = market["account"]
+
+            # The demo-mode rule is a precondition of every entry,
+            # not only of START. With LIVE_TRADING off, a terminal
+            # switched to a real/contest account mid-session halts
+            # the route here; the send site re-proves demo mode again
+            # immediately before any order_send.
+            if not getattr(config, "LIVE_TRADING", False):
+                _demo_mode = getattr(
+                    market["mt5"], "ACCOUNT_TRADE_MODE_DEMO", 0)
+                _trade_mode = account.get("trade_mode")
+
+                if _trade_mode is not None and int(_trade_mode) != int(_demo_mode):
+                    error = LedgerError(
+                        "WRONG_ACCOUNT_MODE",
+                        f"Terminal account trade_mode is {_trade_mode}, "
+                        f"not DEMO ({_demo_mode}). With "
+                        "LIVE_TRADING=False the route refuses to run "
+                        "against a non-demo account.",
+                    )
+
+                    return self._failed(error, account)
 
             # The exact-server rule is a precondition of every entry,
             # not only of START. A terminal switched to another demo

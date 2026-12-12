@@ -359,6 +359,81 @@ def show_state_legacy():
         print()
 
 
+def verify_startup_demo_account():
+    """
+    Refuse to run against a non-demo MT5 account.
+
+    The MT5 demo route is MiG's paper mode. With LIVE_TRADING off
+    (the only gate for the real-account path), a reachable terminal
+    must prove DEMO at startup - a live/contest login stops the boot
+    here, in plain language. An unreachable terminal only warns: the
+    dashboard and the internal paper broker run without MT5 by
+    design, and the route preflight re-proves demo mode before it
+    can arm.
+    """
+    from execution.mt5_account import LiveTradingBlocked, demo_account
+
+    try:
+        proof = demo_account()
+
+    except LiveTradingBlocked as error:
+        code = getattr(error, "code", "")
+
+        if code in ("NOT_DEMO", "UNEXPECTED_SERVER"):
+            print(f"  REFUSING TO START: {error}")
+            print("  MiG trades only on a DEMO account while "
+                  "LIVE_TRADING is False.")
+            print()
+            return False
+
+        print(f"  MT5 demo check skipped ({code or 'unavailable'}): "
+              f"{error}")
+        print("  Continuing in paper/dashboard mode without a "
+              "terminal; the route cannot arm until MT5 proves DEMO.")
+        print()
+        return True
+
+    except Exception as error:
+        print(f"  MT5 demo check skipped (error: {error}). Continuing "
+              "in paper/dashboard mode without a terminal.")
+        print()
+        return True
+
+    if not getattr(config, "LIVE_TRADING", False):
+        print(f"  MT5 account verified DEMO: login "
+              f"{getattr(proof, 'login', '?')} on "
+              f"{getattr(proof, 'server', '?')} "
+              "(LIVE_TRADING=False).")
+        print()
+
+    return True
+
+
+def show_symbol_profiles():
+    """
+    Load config/symbols.yaml strictly and print the merged profile.
+
+    A validation error is fatal: a typo'd profile must stop the boot
+    here, loudly, instead of trading on defaults nobody chose.
+    """
+    import symbol_profiles
+
+    try:
+        profiles = symbol_profiles.load()
+    except symbol_profiles.ProfileError as error:
+        print(f"  REFUSING TO START: config/symbols.yaml is invalid.")
+        print(f"  {error}")
+        print()
+        return False
+
+    print("  Symbol profiles (config/symbols.yaml, merged):")
+    for line in symbol_profiles.merged_summary(profiles):
+        print(f"    {line}")
+    print()
+
+    return True
+
+
 # ============================================================
 # MAIN
 # ============================================================
@@ -386,6 +461,12 @@ def main():
     show_ai()
     show_state()
     show_state_legacy()
+
+    if not show_symbol_profiles():
+        return 1
+
+    if not verify_startup_demo_account():
+        return 1
 
     try:
         get_db().connect()

@@ -1,0 +1,23 @@
+# Optional manual overrides for the derived economic calendar
+# (data/calendar.py). The derived schedule (FOMC announced dates +
+# official BLS CPI/NFP release dates) is authoritative; this file is
+# the escape hatch for a release that moves.
+#
+# Entry fields:
+#   name      event name, must match the derived name exactly to replace it
+#   at        ISO-8601 UTC instant, e.g. "2027-03-17T19:00:00Z"
+#   currency  optional, default USD
+#   impact    optional, HIGH (default) or MEDIUM
+#   remove    optional true to delete the derived event instead
+#
+# An entry with the same name+instant as a derived event replaces
+# it; any other entry adds a new event. Malformed entries are
+# skipped and recorded (see data.calendar._yaml_overrides errors).
+#
+# Example (commented out):
+# events:
+#   - name: CPI
+#     at: "2027-01-13T12:30:00Z"
+#     impact: HIGH
+
+events: []

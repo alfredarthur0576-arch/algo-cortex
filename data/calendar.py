@@ -102,8 +102,13 @@ def _schedule(year, month):
     """
     events = []
 
-    # Non-farm payrolls: first Friday, 12:30 UTC.
-    nfp = _nth_weekday(year, month, 4, 1)
+    # Non-farm payrolls: first Friday, 12:30 UTC - unless BLS has
+    # announced the actual release date (NFP_RELEASES below), which
+    # wins. The recurrence is wrong whenever a holiday or shutdown
+    # moves the release (e.g. January 2027 lands on the 8th, not the
+    # 1st Friday), and an official date beats a rule every time.
+    nfp = _dated_release(NFP_RELEASES, year, month) or _nth_weekday(
+        year, month, 4, 1)
     events.append({
         "at": nfp.replace(hour=12, minute=30),
         "name": "Non-Farm Payrolls",
@@ -112,8 +117,11 @@ def _schedule(year, month):
         "rule": "first Friday of the month",
     })
 
-    # CPI: usually around the 10th-14th, 12:30 UTC.
-    cpi = _first_weekday_after(year, month, 2, 10)
+    # CPI: usually around the 10th-14th, 12:30 UTC - unless BLS has
+    # announced the actual release date (CPI_RELEASES below), which
+    # wins over the recurrence.
+    cpi = _dated_release(CPI_RELEASES, year, month) or \
+        _first_weekday_after(year, month, 2, 10)
     events.append({
         "at": cpi.replace(hour=12, minute=30),
         "name": "CPI",
@@ -125,7 +133,7 @@ def _schedule(year, month):
     # FOMC rate decision: eight scheduled meetings a year. The dates
     # are announced a year ahead and do move, so this is the weakest
     # part of the schedule and is called out rather than hidden.
-    for fomc in FOMC_2026:
+    for fomc in _fomc_dates():
         if fomc.year == year and fomc.month == month:
             events.append({
                 "at": fomc.replace(hour=19, minute=0),
@@ -159,6 +167,134 @@ FOMC_2026 = [
     datetime(2026, 10, 28, tzinfo=timezone.utc),
     datetime(2026, 12, 9, tzinfo=timezone.utc),
 ]
+
+# 2027 FOMC decision days (second day of each meeting), fetched from
+# the Federal Reserve's meeting calendar 2026-12-12:
+# https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm
+# (2027 section). Replace annually; _fomc_dates() discovers any
+# FOMC_* literal automatically, and fomc_coverage() warns before the
+# list runs out.
+FOMC_2027 = [
+    datetime(2027, 1, 27, tzinfo=timezone.utc),
+    datetime(2027, 3, 17, tzinfo=timezone.utc),
+    datetime(2027, 4, 28, tzinfo=timezone.utc),
+    datetime(2027, 6, 9, tzinfo=timezone.utc),
+    datetime(2027, 7, 28, tzinfo=timezone.utc),
+    datetime(2027, 9, 15, tzinfo=timezone.utc),
+    datetime(2027, 10, 27, tzinfo=timezone.utc),
+    datetime(2027, 11, 17, tzinfo=timezone.utc),
+]
+
+# Official BLS release dates (all 08:30 ET; this module keeps its
+# established 12:30 UTC convention for US data). Fetched from the
+# BLS release schedules 2026-12-12:
+#   CPI:  https://www.bls.gov/schedule/news_release/cpi.htm
+#   NFP:  https://www.bls.gov/schedule/news_release/empsit.htm
+# Keyed by RELEASE month. These override the recurrence rules in
+# _schedule() wherever both exist. The late-2026 tail is included so
+# the current winter is exact, not derived.
+CPI_RELEASES = [
+    datetime(2026, 11, 10, tzinfo=timezone.utc),
+    datetime(2026, 12, 10, tzinfo=timezone.utc),
+    datetime(2027, 1, 13, tzinfo=timezone.utc),
+    datetime(2027, 2, 11, tzinfo=timezone.utc),
+    datetime(2027, 3, 10, tzinfo=timezone.utc),
+    datetime(2027, 4, 13, tzinfo=timezone.utc),
+    datetime(2027, 5, 12, tzinfo=timezone.utc),
+    datetime(2027, 6, 10, tzinfo=timezone.utc),
+    datetime(2027, 7, 14, tzinfo=timezone.utc),
+    datetime(2027, 8, 11, tzinfo=timezone.utc),
+    datetime(2027, 9, 14, tzinfo=timezone.utc),
+    datetime(2027, 10, 14, tzinfo=timezone.utc),
+    datetime(2027, 11, 10, tzinfo=timezone.utc),
+    datetime(2027, 12, 10, tzinfo=timezone.utc),
+]
+
+NFP_RELEASES = [
+    datetime(2026, 11, 6, tzinfo=timezone.utc),
+    datetime(2026, 12, 4, tzinfo=timezone.utc),
+    datetime(2027, 1, 8, tzinfo=timezone.utc),
+    datetime(2027, 2, 5, tzinfo=timezone.utc),
+    datetime(2027, 3, 5, tzinfo=timezone.utc),
+    datetime(2027, 4, 2, tzinfo=timezone.utc),
+    datetime(2027, 5, 7, tzinfo=timezone.utc),
+    datetime(2027, 6, 4, tzinfo=timezone.utc),
+    datetime(2027, 7, 2, tzinfo=timezone.utc),
+    datetime(2027, 8, 6, tzinfo=timezone.utc),
+    datetime(2027, 9, 3, tzinfo=timezone.utc),
+    datetime(2027, 10, 8, tzinfo=timezone.utc),
+    datetime(2027, 11, 5, tzinfo=timezone.utc),
+    datetime(2027, 12, 3, tzinfo=timezone.utc),
+]
+
+
+def _dated_release(dates, year, month):
+    """The announced release date in (year, month), or None."""
+    for d in dates:
+        if d.year == year and d.month == month:
+            return d
+
+    return None
+
+
+# Optional operator overrides: config/events.yaml. An entry there
+# replaces (same name + instant) or removes (remove: true) a derived
+# event, or adds a new one. Missing file = no overrides. This is
+# the escape hatch for a release the derived schedule gets wrong
+# without editing code.
+import os as _os
+
+EVENTS_PATH = _os.path.join(
+    _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))),
+    "config", "events.yaml",
+)
+
+_yaml_cache = {"mtime": None, "events": [], "errors": []}
+
+
+def _yaml_overrides():
+    """Parsed config/events.yaml overrides, cached by file mtime."""
+    try:
+        mtime = _os.path.getmtime(EVENTS_PATH)
+    except OSError:
+        return [], []
+
+    if _yaml_cache["mtime"] == mtime:
+        return _yaml_cache["events"], _yaml_cache["errors"]
+
+    events, errors = [], []
+
+    try:
+        import yaml
+
+        with open(EVENTS_PATH, encoding="utf-8") as handle:
+            raw = yaml.safe_load(handle) or {}
+
+        for entry in raw.get("events") or []:
+            try:
+                name = str(entry["name"])
+                at_raw = str(entry["at"])
+                at = datetime.fromisoformat(
+                    at_raw.replace("Z", "+00:00"))
+                if at.tzinfo is None:
+                    at = at.replace(tzinfo=timezone.utc)
+
+                events.append({
+                    "name": name,
+                    "at": at.astimezone(timezone.utc),
+                    "currency": str(entry.get("currency", "USD")),
+                    "impact": str(entry.get("impact", HIGH_IMPACT)),
+                    "remove": bool(entry.get("remove", False)),
+                })
+
+            except Exception as error:
+                errors.append(f"events.yaml entry skipped: {error}")
+
+    except Exception as error:
+        errors.append(f"events.yaml unreadable: {error}")
+
+    _yaml_cache.update({"mtime": mtime, "events": events, "errors": errors})
+    return events, errors
 
 
 def _fomc_dates():
@@ -299,6 +435,28 @@ def upcoming(when=None, days_ahead=7, minutes_back=0):
             seen.add(key)
             if floor <= event["at"] <= horizon:
                 out.append(event)
+
+    # Operator overrides from config/events.yaml: replace by
+    # (name, instant), remove when flagged, otherwise add. Overrides
+    # outside the window are ignored here - upcoming() is a windowed
+    # view, and the derived schedule already covers it.
+    overrides, _errors = _yaml_overrides()
+
+    for override in overrides:
+        key = (override["name"], override["at"])
+        out = [e for e in out if (e["name"], e["at"]) != key]
+
+        if override["remove"]:
+            continue
+
+        if floor <= override["at"] <= horizon:
+            out.append({
+                "at": override["at"],
+                "name": override["name"],
+                "currency": override["currency"],
+                "impact": override["impact"],
+                "rule": "config/events.yaml",
+            })
 
     return sorted(out, key=lambda e: e["at"])
 
