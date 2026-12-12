@@ -15,13 +15,46 @@ using measured demo-account costs from `data/cost_samples.csv`):
 2. **Multiple years** of out-of-sample evidence per symbol
    (walk-forward: optimise on one window, test on the next unseen
    window, repeat — no in-sample-only results).
-3. **≥ 200 trades per symbol** out-of-sample.
-4. **Profit factor ≥ 1.3** per symbol out-of-sample.
+3. **≥ 200 trades OR ≥ 15 years of daily data** per symbol
+   out-of-sample (amended 2026-12-12: slow daily strategies cannot
+   reach 200 trades on short histories; 15 years of daily bars is
+   the equivalent evidence bar for them).
+4. **Profit factor ≥ 1.3** per symbol out-of-sample — **and >= 1.4
+   once more than 10 variants are in the trial log, >= 1.5 after 25**
+   (trial-count penalty, below).
 5. **Neighbouring parameters also profitable** (e.g. ±20% around the
    chosen EMA lengths and ATR multiples) — a spike at one exact
    parameter set is treated as overfitting, not edge.
-6. **Still positive at 2× costs.** Results are also reported at 1×
-   and 4× costs; 2× is the pass line.
+6. **Still positive under fixed cost stress: +25 USD per round
+   trip** (at the traded 0.01 lot), reported alongside base, +10
+   and +50. (Amended 2026-12-12: multiplicative stress on a zero
+   measured spread is meaningless for BTCUSDz — the trial feed
+   publishes bid == ask — so stress is an absolute USD add-on
+   until weekday samples give a real spread distribution.)
+
+## Market-phase split (amended 2026-12-12)
+
+Results must be split by market phase and must hold **both pooled
+and per symbol** — a variant that only wins in one phase or on one
+symbol has not passed.
+
+Phase labels, fixed before testing at the entry bar on the signal
+timeframe: **bull** = close more than 5% above its 200-bar moving
+average; **bear** = close more than 5% below; **range** = otherwise.
+The same definition applies to every candidate so phase results
+are comparable across the trial log.
+
+## Trial-count penalty (amended 2026-12-12)
+
+Every logged variant is a draw from the lottery. The more variants
+we have tried, the more likely a flattering result is luck, so the
+bar rises with the count in `docs/TRIAL_LOG.md`:
+
+- Variants 1–10: PF ≥ 1.3 (clause 4 as originally written).
+- Variants 11–25: PF ≥ 1.4.
+- Variant 26+: PF ≥ 1.5 **and** positive net in every yearly fold.
+
+The count includes failures and neighbours, not just headline runs.
 
 Results are expressed in **percent** (return %, drawdown %, average
 R), never raw account dollars — the demo balance is not
@@ -36,8 +69,15 @@ equity curve (saved CSV). Every run is compared against:
 - **Buy-and-hold** over the same window, and
 - a **50/200 moving-average cross** baseline with the same costs.
 
-If MiG does not beat the baselines after costs, the report says so
-plainly. No edge is not a failure of honesty; hiding it would be.
+Baselines (amended 2026-12-12): buy-and-hold is reported on an
+**unlevered 1× basis** (price return of the instrument itself,
+net of the same cost model) *alongside* the fixed-lot
+risk-sized figure, so a bull market cannot be mistaken for
+strategy skill or vice versa. All strategies are reported in
+**R-multiples** as the primary unit — average R, win rate, gross
+profit factor (before costs) and net profit factor (after
+costs) — with % return on the fixed 10,000 base as a secondary
+figure only.
 
 ## Ablation rule (Phases 2–3)
 

@@ -95,3 +95,73 @@ Format:
   symbol. It must not be promoted; Phase 2/3 work should treat
   replacing it (regime-matched strategies) as the default, with
   this log as the baseline to beat.**
+
+---
+
+# Track A preregistration (written 2026-12-12, BEFORE any Track A run)
+
+Owner decisions applied first: GATES.md amended (trade-count rule,
+phase split, trial-count penalty, fixed-cost stress, R-multiples,
+unlevered buy-and-hold); route disarmed until a candidate passes;
+ema_cross harness fixed (BTC spread floor restored to a
+conservative 5.0 USD until weekday cost samples exist; stress =
+base / +10 / +25 / +50 USD per round trip at 0.01 lot).
+
+Common protocol for every candidate below:
+- Entry at the next bar's open after the signal bar closes.
+- Serial one-position-at-a-time; pessimistic fills (stop first
+  when one bar contains both stop and target; gaps fill at open).
+- Stops/targets: 1.5x / 3.0x ATR(14) on the signal timeframe from
+  the entry price, unless the candidate states otherwise.
+- Costs: stored spread (BTC: floor 5.0 USD price units whenever
+  the stored spread is 0) + 10% slippage per side + measured
+  commission (`config.COMMISSION_PER_LOT_USD`), at fixed size
+  0.01 lot; scenarios base / +10 / +25 / +50 USD per round trip.
+- Metrics: avg R, win rate, gross PF, net PF (primary); net % on
+  a 10,000 base (secondary); split by phase (bull/range/bear per
+  GATES.md definition) and by year; pooled and per symbol.
+- Baselines on identical windows/costs: buy-and-hold (unlevered
+  1x AND fixed-lot) and MA50/200 cross with the same ATR exits.
+
+## C1 - Donchian breakout 55/20, H4, both directions
+Signal bar closes beyond the prior 55-bar high (long) or below
+the prior 55-bar low (short). Donchian channel excludes the
+signal bar. Entry next open. ATR stop/target as common protocol.
+
+## C2 - Donchian breakout 55/20, D1, both directions
+Same rule on daily bars. Gold daily from Yahoo (longest available
+history); BTC daily from Binance (2017+); broker series used for
+overlap validation only.
+
+## C3 - Donchian long-only, D1, above-200-day filter
+C2 long signals only, and only when the signal-bar close is above
+its 200-day moving average.
+
+## C4 - Donchian long-only, H4, above-200-bar filter
+C1 long signals only, and only when the signal-bar close is above
+its 200-bar (H4) moving average.
+
+## C5 - Trend pullback, H4
+Uptrend: close > EMA50 and EMA50 above its value 5 bars ago.
+Pullback touch: bar low <= EMA20 while close > EMA50. Entry next
+open long. Downtrend mirror (close < EMA50, EMA50 below its value
+5 bars ago, bar high >= EMA20, close < EMA50) for shorts.
+1.5x/3.0x ATR exits.
+
+## C6 - Market structure + levels (exact rules), H4
+Swings are 5-bar fractals (centre bar highest/lowest of 5).
+Structure is UP when the last two confirmed swing highs are
+rising AND the last two confirmed swing lows are rising (DOWN
+mirrored). Entry: next open after a close beyond the last
+confirmed swing high (long, structure up) or below the last
+confirmed swing low (short, structure down). Stop: the last
+confirmed opposite swing (low for longs, high for shorts); skip
+the trade if that structural risk exceeds 3x ATR(14). Target:
+entry ± 3.0x ATR(14) (not the next swing - fixed multiple keeps
+the exit rule uniform across candidates).
+
+Datasets: XAUUSD H4 broker (2021+) / D1 Yahoo long history;
+BTCUSD H4+D1 Binance (2017+) with broker-window validation runs.
+No parameter is fitted; 55/20, 200, 50/20/5 and fractal-5 are the
+preregistered values. Neighbour checks (±20%) only for a candidate
+that first passes on base parameters.
