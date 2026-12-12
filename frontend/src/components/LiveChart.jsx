@@ -103,6 +103,8 @@ export default function LiveChart({
   quote = null,
   levels = null,
   positions = [],
+  overlays = null,
+  closedTrades = [],
   height = 520,
   digits = 2,
   showMA = true,
@@ -451,6 +453,136 @@ export default function LiveChart({
       }
     });
 
+    // ---- Chart overlays (Item D/E display data, read-only) ----
+    if (overlays) {
+      const gIndex = (globalIndex) => globalIndex - start;
+
+      // Level zones: shaded ATR band + scored label.
+      if (showLevels) {
+        let zoneLabels = 0;
+        for (const lvl of overlays.levels || []) {
+          if (lvl.price == null) continue;
+          const band = lvl.band || 0;
+          const topY = y(lvl.price + band);
+          const botY = y(lvl.price - band);
+          const colour = lvl.type === 'RESISTANCE'
+            ? palette.resistance : palette.support;
+          ctx.globalAlpha = Math.min(
+            0.28, 0.06 + (Number(lvl.score) || 0) * 0.04);
+          ctx.fillStyle = colour;
+          ctx.fillRect(
+            padLeft,
+            Math.max(padTop, topY),
+            plotW,
+            Math.min(padTop + plotH, botY) - Math.max(padTop, topY));
+          ctx.globalAlpha = 1;
+
+          const ly = Math.round(y(lvl.price)) + 0.5;
+          if (zoneLabels < 4 && ly >= padTop && ly <= padTop + plotH) {
+            zoneLabels += 1;
+            ctx.fillStyle = colour;
+            ctx.textAlign = 'left';
+            ctx.font = '9px ui-monospace, monospace';
+            ctx.fillText(
+              `${lvl.type === 'RESISTANCE' ? 'R' : 'S'} ${num(lvl.price, digits)} ·${lvl.score ?? '—'}`,
+              padLeft + 4, ly - 7);
+            ctx.font = '10px ui-monospace, monospace';
+          }
+        }
+      }
+
+      // Structure pivots with HH/HL/LH/LL labels.
+      for (const pivot of overlays.pivots || []) {
+        const vi = gIndex(pivot.index);
+        if (vi < 0 || vi >= count) continue;
+        const px = x(vi);
+        const py = y(pivot.price);
+        const isHigh = pivot.kind === 'HIGH';
+        ctx.fillStyle = isHigh ? palette.bear : palette.bull;
+        ctx.beginPath();
+        if (isHigh) {
+          ctx.moveTo(px, py - 5);
+          ctx.lineTo(px - 4, py - 11);
+          ctx.lineTo(px + 4, py - 11);
+        } else {
+          ctx.moveTo(px, py + 5);
+          ctx.lineTo(px - 4, py + 11);
+          ctx.lineTo(px + 4, py + 11);
+        }
+        ctx.closePath();
+        ctx.fill();
+        ctx.font = '8px ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          pivot.label || (isHigh ? 'H' : 'L'),
+          px, isHigh ? py - 14 : py + 18);
+        ctx.font = '10px ui-monospace, monospace';
+      }
+
+      // BOS / CHoCH break markers: vertical dashed line + tag.
+      for (const brk of overlays.breaks || []) {
+        const vi = gIndex(brk.index);
+        if (vi < 0 || vi >= count) continue;
+        const px = Math.round(x(vi)) + 0.5;
+        ctx.strokeStyle = palette.crosshair;
+        ctx.globalAlpha = 0.55;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(px, padTop);
+        ctx.lineTo(px, padTop + plotH);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = palette.text;
+        ctx.font = 'bold 8px ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          `${brk.kind} ${brk.direction === 'BULLISH' ? '↑' : '↓'}`,
+          px, padTop + 8);
+        ctx.font = '10px ui-monospace, monospace';
+      }
+
+      // Pattern tags on their bars.
+      for (const tag of overlays.patterns || []) {
+        const vi = gIndex(tag.index);
+        if (vi < 0 || vi >= count) continue;
+        const bar = visible[vi];
+        if (!bar) continue;
+        const above = tag.bias !== 'BEARISH';
+        ctx.fillStyle = tag.bias === 'BEARISH'
+          ? palette.bear : palette.bull;
+        ctx.font = '8px ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          tag.name,
+          x(vi),
+          above ? y(bar.high) - 8 : y(bar.low) + 14);
+        ctx.font = '10px ui-monospace, monospace';
+      }
+
+      // Closed trades: entry -> exit segment with markers.
+      for (const trade of closedTrades || []) {
+        const ei = gIndex(trade.entry_index ?? -1);
+        const xi = gIndex(trade.exit_index ?? -1);
+        if (ei < 0 || xi < 0 || xi >= count) continue;
+        const colour = (trade.profit ?? 0) >= 0
+          ? palette.bull : palette.bear;
+        ctx.strokeStyle = colour;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(x(ei), y(trade.entry));
+        ctx.lineTo(x(xi), y(trade.exit ?? trade.entry));
+        ctx.stroke();
+        ctx.fillStyle = colour;
+        ctx.beginPath();
+        ctx.arc(x(ei), y(trade.entry), 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(x(xi), y(trade.exit ?? trade.entry), 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
     // ---- Open positions
     for (const position of positions) {
       const drawMarker = (price, colour, label) => {
@@ -540,6 +672,7 @@ export default function LiveChart({
   }, [
     plotted, width, height, digits, view, ma, palette,
     levels, positions, cursor, hoverBar, showLevels, showMA,
+    overlays, closedTrades,
   ]);
 
   useEffect(() => {

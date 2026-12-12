@@ -51,6 +51,20 @@ export default function Workspace({ selected, onSelect, toast, reload }) {
 
   const positions = usePoll(api.positions, 5000, []);
 
+  // Read-only chart overlays (structure pivots/breaks, scored level
+  // zones, pattern tags, MT5 + closed trade markers) and the live
+  // analysis-event feed. Neither can place or change a trade.
+  const overlay = usePoll(
+    () =>
+      canonical
+        ? api.chartOverlay(canonical, timeframe)
+        : Promise.resolve(null),
+    15000,
+    [canonical, timeframe]
+  );
+
+  const analysisEvents = usePoll(api.analysisEvents, 5000, []);
+
   const closeOne = async (ticket) => {
     if (!window.confirm(`Close ticket ${ticket}?`)) return;
 
@@ -156,9 +170,15 @@ export default function Workspace({ selected, onSelect, toast, reload }) {
             forming={candles.data.forming}
             quote={candles.data.quote}
             levels={data?.key_levels}
-            positions={open.filter(
-              (p) => p.canonical === canonical
-            )}
+            overlays={overlay.data?.ok ? overlay.data : null}
+            closedTrades={overlay.data?.trades?.closed || []}
+            positions={[
+              ...open.filter((p) => p.canonical === canonical),
+              ...((overlay.data?.trades?.open || []).map((t) => ({
+                ...t,
+                lots: t.volume,
+              }))),
+            ]}
             digits={
               candles.data?.quote?.digits ??
               spec?.digits ??
@@ -193,6 +213,54 @@ export default function Workspace({ selected, onSelect, toast, reload }) {
             everything below it depends on: which timeframe actually
             decided this, and how fresh is what it decided on.
           */}
+          <Panel
+            title="Trend & Alignment"
+            subtitle="ATR structure per timeframe (D1/H4/H1) + confluence view. The selected chart timeframe is highlighted."
+          >
+            <div className="col">
+              {['D1', 'H4', 'H1'].map((tf) => {
+                const reading = data?.structure_multi?.[tf] || {};
+                return (
+                  <div className="row spread" key={tf}>
+                    <KV
+                      k={`${tf}${tf === timeframe ? ' (chart)' : ''}`}
+                      v={reading.trend || '—'}
+                      tone={
+                        reading.trend === 'UPTREND'
+                          ? 'up'
+                          : reading.trend === 'DOWNTREND'
+                            ? 'down'
+                            : undefined
+                      }
+                    />
+                  </div>
+                );
+              })}
+              <KV
+                k="Alignment (D1·2 + H4·2 + H1·1)/5"
+                v={data?.structure_multi?._alignment ?? '—'}
+              />
+              <KV k="Bias" v={data?.view?.bias || '—'} />
+              <KV k="Grade" v={data?.view?.grade || '—'} />
+              <KV
+                k="Tradeable now"
+                v={
+                  data?.view
+                    ? `${data.view.tradeable_now ? 'yes' : 'no'} — ${data.view.tradeable_reason}`
+                    : '—'
+                }
+              />
+              <KV
+                k="Confluence"
+                v={
+                  data?.view
+                    ? `${data.view.confluence?.score ?? '—'}/10`
+                    : '—'
+                }
+              />
+            </div>
+          </Panel>
+
           <Panel
             title="Timeframe Breakdown"
             subtitle="Bias, freshness and contribution to the combined score."
@@ -287,6 +355,31 @@ export default function Workspace({ selected, onSelect, toast, reload }) {
         </div>
 
         <div className="stack">
+          <Panel
+            title="Analysis Events"
+            subtitle="Grade changes, structure breaks and patterns at levels - from the live analysis, read-only."
+          >
+            {(analysisEvents.data?.events || []).length ? (
+              <div className="list">
+                {analysisEvents.data.events.slice(0, 12).map((e, i) => (
+                  <div className="item" key={`${e.ts}-${e.canonical}-${e.kind}-${i}`}>
+                    <div className="item-main">
+                      <span className="item-title">
+                        {e.canonical} · {e.kind}
+                      </span>
+                      <span className="item-sub text">{e.detail}</span>
+                      <span className="tiny faint">
+                        {(e.ts_iso || '').slice(11, 19)} UTC
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Empty>No analysis events yet. Pattern-at-level, structure-break and grade-change events appear here as scans produce them.</Empty>
+            )}
+          </Panel>
+
           <Panel
             title="Patterns"
             subtitle="With the context each was read in."

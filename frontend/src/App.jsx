@@ -96,6 +96,10 @@ export default function App() {
   // screen. The state is the server's, derived from the last scan.
   const mig = usePoll(api.migHeartbeat, 4000, []);
 
+  // Dashboard <-> MT5 sync light + mode banner data. Read-only:
+  // compares the broker book with the route ledger when armed.
+  const sync = usePoll(api.syncStatus, 5000, []);
+
   // Which side is trading: the bot, or the person reading this.
   //
   // Polled here rather than only on the Control screen because the
@@ -351,6 +355,30 @@ export default function App() {
           <ThemeToggle />
         </div>
       </header>
+
+      {/* --- Mode + sync banner. Route OFF is a first-class mode
+          (analysis-only), not an error: amber says so. Red is
+          reserved for a real mismatch or stale data. --- */}
+      <div className={`mode-banner ${sync.data?.state || 'warn'}`}>
+        <span className={`dot ${sync.data?.state || 'warn'}`} />
+        <b>
+          {sync.data?.route_armed
+            ? 'ROUTE ARMED'
+            : health.data?.mt5_route?.state === 'ARMED'
+              ? 'ROUTE ARMED'
+              : 'ROUTE OFF'}
+        </b>
+        <span>
+          DEMO {sync.data?.mt5?.login_masked || '—'} ·{' '}
+          {sync.data?.mt5?.server || 'Exness-MT5Trial10'}
+          {sync.data?.mt5?.demo === false
+            ? ' · NOT A DEMO ACCOUNT'
+            : ''}
+        </span>
+        <span className="mode-banner-msg">
+          {sync.data?.message || 'Checking MT5 sync…'}
+        </span>
+      </div>
 
       {/* --- News and session strip.
 

@@ -407,6 +407,78 @@ def detect_breaks(candles, swings, structure):
     return {"bos": bos, "choch": choch}
 
 
+def scan_breaks(candles, atr_multiple=1.0):
+    """
+    Every BOS/CHoCH break in a series, in bar order (display use).
+
+    A break fires on the first bar whose CLOSE is beyond the last
+    confirmed swing in the trend direction (BOS) or against it
+    (CHoCH); consecutive bars beyond the same swing are one event.
+    Swings are only used from their confirmation bar onward, so a
+    truncated series yields exactly the breaks confirmed by then.
+    Returns [{index, kind, direction, level, time}].
+    """
+    if not candles or len(candles) < 16:
+        return []
+
+    swings = find_swings(candles, atr_multiple=atr_multiple)
+    all_pivots = sorted(
+        swings["highs"] + swings["lows"],
+        key=lambda p: p["confirmed_index"])
+
+    events = []
+    confirmed_highs = []
+    confirmed_lows = []
+    ptr = 0
+    beyond_high = False
+    beyond_low = False
+
+    for i, bar in enumerate(candles):
+        while ptr < len(all_pivots) \
+                and all_pivots[ptr]["confirmed_index"] <= i:
+            pivot = all_pivots[ptr]
+            if pivot["kind"] == "HIGH":
+                confirmed_highs.append(pivot)
+            else:
+                confirmed_lows.append(pivot)
+            ptr += 1
+
+        if len(confirmed_highs) < 2 or len(confirmed_lows) < 2:
+            continue
+
+        reading = classify_trend({
+            "highs": confirmed_highs, "lows": confirmed_lows})
+        trend = reading.get("trend")
+        close = float(bar["close"])
+        last_high = confirmed_highs[-1]["price"]
+        last_low = confirmed_lows[-1]["price"]
+
+        if close > last_high:
+            if not beyond_high:
+                kind = "BOS" if trend in ("UPTREND", "UNDEFINED") \
+                    else "CHoCH"
+                events.append({
+                    "index": i, "kind": kind, "direction": "BULLISH",
+                    "level": last_high, "time": bar["time"],
+                })
+            beyond_high = True
+        else:
+            beyond_high = False
+
+        if close < last_low:
+            if not beyond_low:
+                kind = "BOS" if trend == "DOWNTREND" else "CHoCH"
+                events.append({
+                    "index": i, "kind": kind, "direction": "BEARISH",
+                    "level": last_low, "time": bar["time"],
+                })
+            beyond_low = True
+        else:
+            beyond_low = False
+
+    return events
+
+
 # ============================================================
 # FULL READ
 # ============================================================

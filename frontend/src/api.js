@@ -73,6 +73,10 @@ export const api = {
   tuning: () => get('/api/tuning'),
 
   analyze: (canonical) => get(`/api/analyze/${canonical}`),
+  chartOverlay: (canonical, timeframe) =>
+    get(`/api/chart-overlay?instrument=${encodeURIComponent(canonical)}&timeframe=${encodeURIComponent(timeframe)}`),
+  syncStatus: () => get('/api/sync-status'),
+  analysisEvents: () => get('/api/analysis-events'),
   candles: (canonical, timeframe, count = 150) =>
     get(`/api/candles/${canonical}?timeframe=${timeframe}&count=${count}`),
 

@@ -1969,6 +1969,27 @@ input:focus, select:focus { border-color: var(--menu); }
   .mig-msg { max-width: 96%; }
 }
 
+/* Mode + sync banner (route state, DEMO account, MT5 sync light). */
+.mode-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border, #ddd);
+}
+.mode-banner .dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--warn, #b8860b);
+  flex: none;
+}
+.mode-banner.green .dot { background: var(--bull-stroke, #2e7d32); }
+.mode-banner.red .dot { background: var(--negative, #b00020); }
+.mode-banner.red { background: rgba(176, 0, 32, 0.08); }
+.mode-banner-msg { opacity: 0.85; }
+
 @media (prefers-reduced-motion: reduce) {
   .mig-head.blink .mig-eyes { animation: none; }
   .mig-shell, .mig-eye, .mig-antenna, .mig-stroke, .mig-mouth {

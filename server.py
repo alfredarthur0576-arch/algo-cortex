@@ -48,6 +48,7 @@ import socketserver
 import threading
 import time
 import traceback
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -950,6 +951,452 @@ def _mig_snapshot(now=None):
     }
 
 
+def _mt5_readonly_book():
+    """
+    Read-only MT5 account + positions snapshot for display/sync.
+
+    Never writes to the ledger and never sends: account_info and
+    positions_get through the existing binding only. Used by the
+    sync light and chart overlays whether the route is armed or not.
+    """
+    try:
+        from execution.mt5_account import _binding, ensure_initialised
+        from execution.mt5_autopilot import (
+            _account_dict, get_route, route_canonicals)
+
+        mt5 = _binding()
+        if mt5 is None:
+            return {"ok": False,
+                    "error": "MetaTrader5 binding unavailable."}
+        if not ensure_initialised():
+            return {"ok": False,
+                    "error": "MT5 terminal not connected."}
+        info = mt5.account_info()
+        if info is None:
+            return {"ok": False, "error": "No MT5 account logged in."}
+
+        account = _account_dict(info)
+        route = get_route()
+        positions = route._read_positions(mt5)
+
+        ticks = {}
+        for canonical in route_canonicals():
+            from execution.mt5_autopilot import route_broker_symbol
+
+            tick = mt5.symbol_info_tick(route_broker_symbol(canonical))
+            if tick is not None:
+                tick_ms = int(getattr(tick, "time_msc", 0) or 0)
+                ticks[canonical] = {
+                    "bid": float(getattr(tick, "bid", 0) or 0),
+                    "ask": float(getattr(tick, "ask", 0) or 0),
+                    "time_msc": tick_ms,
+                    "age_seconds": (
+                        time.time() - tick_ms / 1000.0) if tick_ms else None,
+                }
+
+        return {"ok": True, "account": account,
+                "positions": positions, "ticks": ticks}
+
+    except Exception as error:
+        return {"ok": False, "error": str(error)}
+
+
+def _sync_status():
+    """
+    Dashboard <-> MT5 sync light (read-only).
+
+    Green: MT5 reachable, fresh ticks, and (when armed) the bot
+    positions at the broker match the route ledger exactly.
+    Amber: route OFF - MT5 book shown for information only.
+    Red: unreachable, stale ticks during market hours, a non-demo
+    account, or a bot-position mismatch while armed.
+    """
+    from execution.mt5_autopilot import (
+        canonical_for_broker_symbol, get_route, route_canonicals)
+
+    route = get_route()
+    armed = bool(route.is_armed())
+    book = _mt5_readonly_book()
+    broker = get_broker()
+
+    base = {
+        "checked_at": time.time(),
+        "route_armed": armed,
+        "paper": {
+            "balance": round(float(broker.balance or 0), 2),
+            "open_positions": len(broker.open_positions()),
+        },
+    }
+
+    if not book.get("ok"):
+        return {**base, "state": "red",
+                "message": f"MT5 sync failed: {book.get('error')}",
+                "mt5": None}
+
+    account = book["account"]
+    positions = book.get("positions") or []
+    bot_magic = int(getattr(config, "MT5_MAGIC", 20260001))
+    sampler_magic = int(getattr(config, "COST_SAMPLER_MAGIC", 777001))
+    bot_positions = [p for p in positions
+                     if int(p.get("magic") or 0) == bot_magic]
+    sampler_positions = [p for p in positions
+                         if int(p.get("magic") or 0) == sampler_magic]
+    manual_positions = [p for p in positions
+                        if int(p.get("magic") or 0) not in (
+                            bot_magic, sampler_magic)]
+
+    from execution.mt5_autopilot import mask_login
+
+    mt5_summary = {
+        "login_masked": mask_login(account.get("login")),
+        "server": account.get("server"),
+        "demo": account.get("trade_mode") == 0,
+        "balance": account.get("balance"),
+        "equity": account.get("equity"),
+        "margin_free": account.get("margin_free"),
+        "positions_total": len(positions),
+        "bot_positions": len(bot_positions),
+        "manual_positions": len(manual_positions),
+        "sampler_positions": len(sampler_positions),
+        "ticks": book.get("ticks") or {},
+    }
+
+    # Non-demo terminal is a hard red regardless of mode.
+    if account.get("trade_mode") not in (None, 0):
+        return {**base, "state": "red",
+                "message": (
+                    "MT5 account is NOT demo (trade_mode=%s). MiG "
+                    "refuses to run against it." % account.get("trade_mode")),
+                "mt5": mt5_summary}
+
+    problems = []
+
+    # Stale ticks during expected market hours.
+    try:
+        from data import provenance
+
+        gold_open_expected = provenance.market_open()
+    except Exception:
+        gold_open_expected = False
+
+    for canonical, tick in (book.get("ticks") or {}).items():
+        age = tick.get("age_seconds")
+        if age is None or age <= 120:
+            continue
+        expected = True if canonical == "BTCUSD" else gold_open_expected
+        if expected:
+            problems.append(
+                f"{canonical} tick is {int(age)}s old during "
+                "market hours")
+
+    # Armed: broker bot book must match the ledger bot book exactly.
+    if armed:
+        try:
+            status = route.status()
+            risk = status.get("risk") or {}
+            ledger_bot = risk.get("bot_positions") or []
+            ledger_tickets = {
+                int(p.get("ticket")) for p in ledger_bot
+                if isinstance(p, dict)}
+            broker_tickets = {
+                int(p.get("ticket")) for p in bot_positions}
+            if ledger_tickets != broker_tickets:
+                problems.append(
+                    "Bot positions differ: MT5 has %s, route "
+                    "ledger has %s"
+                    % (sorted(broker_tickets), sorted(ledger_tickets)))
+            ledger_balance = risk.get("balance")
+            if ledger_balance is not None and account.get("balance") \
+                    is not None:
+                diff = abs(float(account["balance"])
+                           - float(ledger_balance))
+                tolerance = max(1.0, abs(float(ledger_balance)) * 0.001)
+                if diff > tolerance:
+                    problems.append(
+                        "Balance differs: MT5 %s vs ledger %s"
+                        % (account.get("balance"), ledger_balance))
+        except Exception as error:
+            problems.append(f"route ledger compare failed: {error}")
+
+    if problems:
+        return {**base, "state": "red",
+                "message": "Sync mismatch: " + "; ".join(problems),
+                "mt5": mt5_summary,
+                "positions": positions}
+
+    if not armed:
+        return {**base, "state": "amber",
+                "message": (
+                    "Route OFF (analysis/dashboard mode). MT5 book "
+                    "shown read-only: %d bot, %d manual, %d sampler "
+                    "position(s) at the broker."
+                    % (len(bot_positions), len(manual_positions),
+                       len(sampler_positions))),
+                "mt5": mt5_summary,
+                "positions": positions}
+
+    return {**base, "state": "green",
+            "message": (
+                "In sync: MT5 demo book matches the route ledger "
+                "(%d bot position(s))." % len(bot_positions)),
+            "mt5": mt5_summary,
+            "positions": positions}
+
+
+def _routed_analysis(canonical):
+    """Scanner analysis for a routed symbol, with 60s on-demand cache."""
+    scanner = get_scanner()
+    analysis = (scanner.results or {}).get(canonical)
+    if isinstance(analysis, dict) and not analysis.get("error"):
+        return analysis
+
+    cached = _VIEW_CACHE.get(canonical)
+    if cached is not None and time.time() - cached[0] < 60:
+        return cached[1]
+
+    from analysis import analyse_instrument as _analyse
+
+    analysis = _analyse(canonical)
+    _VIEW_CACHE[canonical] = (time.time(), analysis)
+    return analysis
+
+
+_ANALYSIS_EVENT_STATE = {}
+_ANALYSIS_EVENTS = []
+
+
+def _analysis_events():
+    """
+    Poll-driven analysis events (pattern at level, structure break,
+    grade/bias change) from the existing analysis - no new logic.
+
+    State lives in server memory; each call compares the current
+    scanner/on-demand analysis against the previous poll and
+    appends genuinely new events to a bounded ring buffer.
+    """
+    from analysis.events import detect_events
+    from analysis.view import build_view
+    from execution.mt5_autopilot import route_canonicals
+
+    generated = []
+
+    for canonical in route_canonicals():
+        try:
+            analysis = _routed_analysis(canonical)
+        except Exception:
+            continue
+        if not isinstance(analysis, dict) or analysis.get("error"):
+            continue
+
+        view = analysis.get("view")
+        if not isinstance(view, dict):
+            try:
+                view = build_view(analysis)
+            except Exception:
+                continue
+
+        events, new_state = detect_events(
+            canonical, analysis, view,
+            _ANALYSIS_EVENT_STATE.get(canonical))
+
+        for event in events:
+            stamped = {
+                **event,
+                "ts": time.time(),
+                "ts_iso": datetime.fromtimestamp(
+                    time.time(), tz=timezone.utc).strftime(
+                        "%Y-%m-%dT%H:%M:%SZ"),
+            }
+            _ANALYSIS_EVENTS.append(stamped)
+            generated.append(stamped)
+
+        _ANALYSIS_EVENT_STATE[canonical] = new_state
+
+    del _ANALYSIS_EVENTS[:-50]
+
+    return {
+        "events": list(reversed(_ANALYSIS_EVENTS)),
+        "generated": generated,
+        "generated_at": time.time(),
+    }
+
+
+def _chart_overlay(canonical, timeframe):
+    """
+    Chart overlays for one symbol/timeframe (read-only display data):
+    structure pivots + breaks, scored level zones, ATR trigger
+    pattern tags, and open/closed trade markers from the MT5 book
+    (bot/manual/sampler tagged) and the paper book.
+    """
+    import bisect as _bisect
+
+    from data import fetcher as _fetcher
+    from data import history as _hist
+
+    canonical = str(canonical or "").upper()
+    timeframe = str(timeframe or "M15").upper()
+
+    try:
+        bars = _fetcher.candles(canonical, timeframe, 300) or []
+    except Exception as error:
+        return {"ok": False, "error": str(error)}
+
+    if not bars:
+        return {"ok": False, "error": f"No bars for {canonical} {timeframe}."}
+
+    from analysis import levels as _levels
+    from analysis import structure as _structure
+    from indicators import atr as _atr
+
+    atr_series = _atr(bars, 14)
+    atr_last = None
+    for value in reversed(atr_series):
+        if value:
+            atr_last = float(value)
+            break
+
+    swings = _structure.find_swings(bars, atr_multiple=1.0)
+    pivots = sorted(
+        swings["highs"] + swings["lows"], key=lambda p: p["index"])[-40:]
+    breaks = _structure.scan_breaks(bars)[-20:]
+
+    daily = bars if timeframe == "D1" else (
+        _fetcher.candles(canonical, "D1", 120) or [])
+    pip = float((config.INSTRUMENTS.get(canonical) or {})
+                .get("pip", 0.0001) or 0.0001)
+    comp = _levels.compute_levels(
+        {timeframe: bars, "D1": daily}, timeframe, pip_size=pip,
+        reference_price=float(bars[-1]["close"]),
+        canonical=canonical, atr_value=atr_last)
+    zones = [{
+        "price": l.get("price"), "type": l.get("type"),
+        "score": l.get("score"), "source": l.get("source"),
+        "band": round(0.25 * atr_last, 10) if atr_last else 0,
+    } for l in (comp.get("all_levels") or [])]
+
+    from patterns.triggers import detect_trigger_patterns
+
+    pattern_tags = []
+    for i in range(len(bars)):
+        atr_i = atr_series[i] if i < len(atr_series) else None
+        for p in detect_trigger_patterns(bars, index=i, atr_value=atr_i):
+            pattern_tags.append({
+                "index": i, "name": p.get("name"), "bias": p.get("bias"),
+            })
+    # Display cap: the most recent 40 tags. Tagging every qualifying
+    # bar on a 300-bar chart is unreadable clutter (measured live:
+    # 163 tags on XAUUSD M15); the newest tags are the actionable ones.
+    pattern_tags = pattern_tags[-40:]
+
+    times = [int(b["time"]) for b in bars]
+
+    def _index_at(epoch):
+        if not epoch:
+            return 0
+        return min(_bisect.bisect_left(times, int(epoch)), len(bars) - 1)
+
+    # MT5 book (read-only), tagged by magic class.
+    open_trades = []
+    closed_trades = []
+    book = _mt5_readonly_book()
+    if book.get("ok"):
+        from execution.mt5_autopilot import canonical_for_broker_symbol
+
+        bot_magic = int(getattr(config, "MT5_MAGIC", 20260001))
+        sampler_magic = int(getattr(config, "COST_SAMPLER_MAGIC", 777001))
+        for p in book.get("positions") or []:
+            if canonical_for_broker_symbol(p.get("symbol")) != canonical:
+                continue
+            magic = int(p.get("magic") or 0)
+            source = ("bot" if magic == bot_magic else
+                      "sampler" if magic == sampler_magic else "manual")
+            open_trades.append({
+                "ticket": p.get("ticket"),
+                "direction": "BUY" if int(p.get("type") or 0) == 0 else "SELL",
+                "volume": p.get("volume"),
+                "entry": p.get("price_open"),
+                "stop_loss": p.get("sl") or None,
+                "take_profit": p.get("tp") or None,
+                "profit": p.get("profit"),
+                "source": source,
+                "entry_index": _index_at(p.get("time")),
+                "opened_at": p.get("time"),
+            })
+
+    # Closed markers: paper book (in-memory) for this symbol.
+    try:
+        broker = get_broker()
+        for record in (broker.closed or [])[-30:]:
+            if record.get("canonical") != canonical:
+                continue
+            closed_trades.append({
+                "ticket": record.get("ticket"),
+                "direction": record.get("direction"),
+                "volume": record.get("lots"),
+                "entry": record.get("entry"),
+                "exit": record.get("current"),
+                "stop_loss": record.get("stop_loss"),
+                "take_profit": record.get("take_profit"),
+                "profit": record.get("profit"),
+                "source": "paper",
+                "entry_index": _index_at(record.get("opened_at")),
+                "exit_index": _index_at(record.get("closed_at")),
+            })
+    except Exception:
+        pass
+
+    # Route ledger closures (bot fills) for this symbol.
+    try:
+        from execution.mt5_autopilot import get_route
+
+        ledger = get_route().ledger
+        opened = {}
+        for rec in (ledger.state.get("opened") or []):
+            if isinstance(rec, dict):
+                opened[rec.get("ticket")] = rec
+        for closure in (ledger.state.get("closures") or [])[-30:]:
+            if not isinstance(closure, dict):
+                continue
+            if canonical_for_broker_symbol(
+                    closure.get("symbol")) != canonical:
+                continue
+            rec = opened.get(closure.get("position_id")) or {}
+            closed_trades.append({
+                "ticket": closure.get("position_id"),
+                "direction": rec.get("direction"),
+                "volume": rec.get("lots"),
+                "entry": rec.get("entry"),
+                "exit": closure.get("price"),
+                "stop_loss": rec.get("stop_loss"),
+                "take_profit": rec.get("take_profit"),
+                "profit": closure.get("net"),
+                "source": "mt5-bot",
+                "entry_index": _index_at(rec.get("opened_at")),
+                "exit_index": _index_at(closure.get("time")),
+            })
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "canonical": canonical,
+        "timeframe": timeframe,
+        "bars": len(bars),
+        "first_time": times[0] if times else None,
+        "last_time": times[-1] if times else None,
+        "atr": atr_last,
+        "pivots": [{
+            "index": p["index"], "kind": p.get("kind"),
+            "label": p.get("label"), "price": p.get("price"),
+            "time": p.get("time"),
+        } for p in pivots],
+        "breaks": breaks,
+        "levels": zones,
+        "patterns": pattern_tags,
+        "trades": {"open": open_trades, "closed": closed_trades},
+    }
+
+
 def _mt5_route_status():
     """Route status for the health payload, without raising."""
     try:
@@ -1710,6 +2157,23 @@ class Handler(BaseHTTPRequestHandler):
                     _panel["pending_alerts"] = list(_MANUAL_ALERTS)
 
                 self._json(_panel)
+                return
+
+            if path == "/api/chart-overlay":
+                query = self._query()[1]
+                canonical = (query.get("instrument")
+                             or query.get("canonical") or [""])[0]
+                timeframe = (query.get("timeframe")
+                             or query.get("tf") or ["M15"])[0]
+                self._json(_chart_overlay(canonical, timeframe))
+                return
+
+            if path == "/api/sync-status":
+                self._json(_sync_status())
+                return
+
+            if path == "/api/analysis-events":
+                self._json(_analysis_events())
                 return
 
             if path.startswith("/api/mql/"):
