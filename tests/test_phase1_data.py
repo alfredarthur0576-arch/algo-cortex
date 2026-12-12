@@ -89,7 +89,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check("zero-spread row is flagged",
           "zero_spread" in lines[-1], lines[-1] if lines else "")
     check("assumed BTC spread floor recorded on the anomaly row",
-          "5.0" in lines[-1], lines[-1] if lines else "")
+          str(config.BTCUSD_ASSUMED_SPREAD_FLOOR) in lines[-1],
+          lines[-1] if lines else "")
 
 section("2. EFFECTIVE SPREAD (floor only when untrustworthy)")
 
