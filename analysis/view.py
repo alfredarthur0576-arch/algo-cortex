@@ -169,10 +169,17 @@ def _component_pattern(analysis, bias, alignment, level_ratio):
 
 
 def _component_regime(analysis, bias):
-    regime = (analysis.get("regime") or {}).get("regime") or ""
+    regime = str((analysis.get("regime") or {}).get("regime") or "")
     direction = str((analysis.get("regime") or {}).get("direction") or "")
 
-    if regime != "TRENDING":
+    # The learning regime reader emits TRENDING_UP / TRENDING_DOWN
+    # (and a bare TRENDING with a separate direction field).
+    if regime == "TRENDING_UP":
+        direction = "UP"
+    elif regime == "TRENDING_DOWN":
+        direction = "DOWN"
+
+    if not regime.startswith("TRENDING"):
         return 1, "regime is %s (ranging scores neutral)" % (
             regime or "unread")
 
