@@ -1253,6 +1253,13 @@ BTCUSD_ASSUMED_SPREAD_FLOOR = 5.0
 # magic explicitly).
 COST_SAMPLER_MAGIC = 777001
 
+# Magic for operator-placed MT5 demo orders (Item A manual path).
+# Distinct from the bot magic so manual demo trades never enter the
+# route ledger's P/L or caps - they are the operator's own book -
+# while remaining identifiable in deal history for the daily-loss
+# hard gate, which counts both magics.
+MANUAL_DEMO_MAGIC = 777002
+
 # Commission per lot (USD), per canonical, MEASURED from demo deals
 # (data/cost_samples.csv): BTCUSDz charged $0.09 on the entry deal of
 # a 0.01-lot round trip and $0.00 on exit = $9.00/lot round trip.

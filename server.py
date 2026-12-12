@@ -81,6 +81,45 @@ from storage.db import get_db
 # expiry - see mig/chat.Pending. A restart clears it, deliberately.
 _MIG_PENDING = mig_chat.Pending()
 
+# Manual-order pending confirmations (Item A). The state lives HERE,
+# in the server, never in chat: a proposal (ATR stop, soft-gate
+# reduced-size override, market-closed pending offer) is tokenised
+# with a 60-second expiry, and the second request redeems it. Chat
+# stays pure - it only asks and relays.
+_MANUAL_PENDING = {}
+_MANUAL_ALERTS = []
+_MANUAL_CONFIRM_TTL_SECONDS = 60
+
+
+def _manual_pending_create(params):
+    import secrets as _secrets
+
+    now = time.time()
+    for stale in [t for t, p in _MANUAL_PENDING.items()
+                  if p.get("expires_at", 0) < now]:
+        _MANUAL_PENDING.pop(stale, None)
+
+    token = _secrets.token_hex(4)
+    _MANUAL_PENDING[token] = {
+        **params, "expires_at": now + _MANUAL_CONFIRM_TTL_SECONDS}
+    return token
+
+
+def _manual_pending_take(token):
+    item = _MANUAL_PENDING.pop(str(token), None)
+
+    if item is None:
+        return None, (
+            "Unknown or already-used confirmation token. Nothing "
+            "was placed; submit the order again.")
+
+    if time.time() > item.get("expires_at", 0):
+        return None, (
+            "Confirmation expired (60 seconds). Nothing was "
+            "placed; submit the order again at the current price.")
+
+    return item, None
+
 
 FRONTEND = config.FRONTEND_BUILD
 
@@ -1557,7 +1596,12 @@ class Handler(BaseHTTPRequestHandler):
                     }, 400)
                     return
 
-                self._json(manual_engine.panel_state(canonical))
+                _panel = manual_engine.panel_state(canonical)
+
+                if isinstance(_panel, dict):
+                    _panel["pending_alerts"] = list(_MANUAL_ALERTS)
+
+                self._json(_panel)
                 return
 
             if path.startswith("/api/mql/"):
@@ -2740,9 +2784,106 @@ class Handler(BaseHTTPRequestHandler):
                     "reason": "No direction supplied. Use BUY or SELL.",
                 }
 
+            direction = str(direction).upper()
+            canonical = str(canonical).upper()
+
+            # ---- Confirmation second pass (token redeem) ---------
+            token = body.get("confirm_token")
+
+            if token:
+                params, error = _manual_pending_take(token)
+
+                if error:
+                    return {
+                        "ok": False, "reason": error,
+                        "expired": "expired" in error.lower(),
+                    }
+
+                if params.get("kind") == "market_closed_offer":
+                    choice = str(body.get("choice") or "pending").lower()
+
+                    if choice == "alert":
+                        alert = {
+                            "canonical": params.get("canonical"),
+                            "direction": params.get("direction"),
+                            "created_at": time.time(),
+                        }
+                        _MANUAL_ALERTS.append(alert)
+                        return {
+                            "ok": True, "alert": True,
+                            "reason": (
+                                "Alert stored. MiG will surface it "
+                                "in the manual panel when the market "
+                                "reopens; nothing was placed."),
+                        }
+
+                    return manual_engine.place_pending_mt5(
+                        canonical=params.get("canonical"),
+                        direction=params.get("direction"),
+                        lots=params.get("lots"),
+                        price=params.get("price_at_proposal"),
+                        stop_loss=params.get("stop_loss"),
+                        take_profit=params.get("take_profit"),
+                    )
+
+                view = ((get_scanner().results or {}).get(canonical) or {}).get("view")
+                return manual_engine.place_order_mt5(
+                    canonical=params.get("canonical") or canonical,
+                    direction=params.get("direction") or direction,
+                    lots=params.get("lots"),
+                    stop_loss=params.get("stop_loss"),
+                    take_profit=params.get("take_profit"),
+                    confirmed=params,
+                    view=view,
+                )
+
+            # ---- First pass: MT5 demo for routed symbols, paper --
+            # ---- otherwise or when explicitly requested ------------
+            venue = str(body.get("venue") or "").lower()
+
+            try:
+                from execution.mt5_autopilot import route_canonicals
+
+                routed = canonical in route_canonicals()
+            except Exception:
+                routed = False
+
+            if venue != "paper" and (venue == "mt5" or routed):
+                analysis = (get_scanner().results or {}).get(canonical) or {}
+                result = manual_engine.place_order_mt5(
+                    canonical=canonical,
+                    direction=direction,
+                    lots=body.get("lots"),
+                    stop_loss=body.get("stop_loss"),
+                    take_profit=body.get("take_profit"),
+                    view=analysis.get("view"),
+                )
+
+                if result.get("needs_confirmation"):
+                    proposal = result.get("proposal") or {}
+                    params = {
+                        "kind": result.get("kind"),
+                        "canonical": canonical,
+                        "direction": direction,
+                        "lots": proposal.get("lots", body.get("lots")),
+                        "stop_loss": proposal.get(
+                            "stop_loss", body.get("stop_loss")),
+                        "take_profit": proposal.get(
+                            "take_profit", body.get("take_profit")),
+                        "price_at_proposal": proposal.get(
+                            "price_at_proposal"),
+                        "atr": proposal.get("atr"),
+                        "soft_reasons": result.get("soft_reasons"),
+                    }
+                    result["confirm_token"] = _manual_pending_create(params)
+                    result["expires_in_seconds"] = (
+                        _MANUAL_CONFIRM_TTL_SECONDS)
+
+                return result
+
             return manual_engine.place_order(
                 canonical=canonical,
-                direction=str(direction).upper(),
+                direction=direction,
                 lots=body.get("lots"),
                 stop_loss=body.get("stop_loss"),
             take_profit=body.get("take_profit"),
