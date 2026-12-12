@@ -1253,6 +1253,28 @@ BTCUSD_ASSUMED_SPREAD_FLOOR = 5.0
 # magic explicitly).
 COST_SAMPLER_MAGIC = 777001
 
+# ---- Profit-exit rule (exit manager, all positions one book) ----
+#
+# Master switch for every automatic close this rule performs.
+# Runtime-toggleable from the dashboard (POST /api/control/auto-close);
+# the config value is the boot default.
+AUTO_CLOSE_ENABLED = True
+
+# Basket rule (>= 3 open positions on a symbol): close the whole
+# basket at NET profit >= $1.00 per 0.01 lot traded; accept $0.70
+# per 0.01 lot once profit has peaked at/above $0.70 and fallen
+# back from the peak. Never closes at a net loss.
+BASKET_MIN_POSITIONS = 3
+BASKET_CLOSE_PROFIT_USD_PER_001 = 1.00
+BASKET_TRAILING_ACCEPT_USD_PER_001 = 0.70
+
+# Single-position rule: arm trailing exit at NET >= $2.00 per
+# 0.01 lot; close on a 30% giveback from the observed peak; hard
+# close at NET >= $8.00 per 0.01 lot.
+SINGLE_ARM_PROFIT_USD_PER_001 = 2.00
+SINGLE_TRAILING_GIVEBACK_PCT = 30.0
+SINGLE_HARD_CLOSE_USD_PER_001 = 8.00
+
 # Magic for operator-placed MT5 demo orders (Item A manual path).
 # Distinct from the bot magic so manual demo trades never enter the
 # route ledger's P/L or caps - they are the operator's own book -
