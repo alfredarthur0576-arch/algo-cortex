@@ -67,3 +67,31 @@ Format:
 - ATR 1.25/2.5 @1x: 900 trades, -1.06%, PF 0.946.
 - ATR 1.75/3.5 @1x: 850 trades, -1.31%, PF 0.950.
 - Verdict: **FAIL neighbour clause** (same as gold).
+
+## 2026-12-12 — ema_cross base (20/50, 1.5/3.0), BTCUSD Binance long history
+- Data: Binance BTCUSDT M15 2019-01-01..2026-12-12 (278,369 bars,
+  separate research source, data/history_binance), H1 filter.
+  Overlap vs broker BTCUSDz M15 closes: 99,999 common bars,
+  median abs diff 0.044%, p95 0.136%, 84.3% within 0.1% - the
+  sources agree closely enough for research use.
+- Costs: Binance bars carry no spread (0); cost = 10% slippage
+  model on top of stored spread (i.e. near-zero spread) +
+  commission $9/lot measured, at 1x/2x/4x. This UNDERSTATES real
+  Binance/Broker spread cost, so @1x here is optimistic - the
+  strategy still loses, which makes the verdict conservative.
+- Result @1x: 2,544 trades, net -3.77%, max DD 3.87%, PF 0.910,
+  win 33.3%, avg R -0.110, longest losing streak 21.
+  By year @1x PF: 2019 0.60, 2020 0.84, 2021 0.91, 2022 0.90,
+  2023 0.82, 2024 1.01 (+0.05%), 2025 0.91, 2026 0.93 - no year
+  with a real edge.
+  @2x: -6.06%, PF 0.860. @4x: -10.64%, PF 0.771.
+- Baselines: MA50/200 @1x -0.51%, PF 0.982 (also no edge);
+  buy-and-hold +4.40% at the fixed 0.01-lot economics used here.
+- Neighbour ema16/40 @1x: 3,156 trades, -4.84%, PF 0.907. FAIL.
+- Verdict vs GATES.md: **FAIL every clause** - negative on 8 years
+  of research data, PF < 1.3, negative at 2x costs, neighbours
+  negative. Combined with the broker-window and gold results:
+  **ema_cross as specified has no demonstrable edge on either
+  symbol. It must not be promoted; Phase 2/3 work should treat
+  replacing it (regime-matched strategies) as the default, with
+  this log as the baseline to beat.**

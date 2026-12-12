@@ -1,6 +1,6 @@
 # MiG / ALgO-CORTEX — Upgrade Progress
 
-Last updated: 2026-12-12 (Phase 1 build; Binance pull in progress)
+Last updated: 2026-12-12 (Phase 1 build + pre-Phase-2 tasks 1-4, 6 done; awaiting owner go-ahead for Phase 2)
 
 ## How to use this file
 
@@ -31,8 +31,7 @@ Update after every meaningful step: move items between Done / In progress / Next
 
 ## In progress
 
-- [ ] Binance long-history pull running (background) — counts/validation to be filled in on completion
-- [ ] App restart + live verification of tick logger and candle archiving after the pull
+- [ ] Cost sampler spaced rounds running detached (60 rounds × 35 min from 2026-12-12 11:56 UTC, `tools/cost_sampler.py`, appending to `data/cost_samples.csv`) — weekday/XAU samples accumulate; revisit `BTCUSD_ASSUMED_SPREAD_FLOOR` when they land
 
 ## Next
 
@@ -52,8 +51,20 @@ Update after every meaningful step: move items between Done / In progress / Next
 - [x] **Binance extras**: funding rate, open interest, top-20 depth imbalance polled every 300s to `data/btc_extras/` (all endpoints verified reachable from this machine).
 - [x] **Baseline failures**: `tests/baseline_failures.txt` (46 declared failures + 5 crash files from the 2026-12-12 full run at `c33e780`, all verified identical at HEAD).
 - [x] **Dukascopy (checked, not pulled)**: free hourly `.bi5` tick feed at datafeed.dukascopy.com (LZMA, 20-byte records, stdlib-decodable, XAUUSD back to 2003). Usable for targeted ranges, but the server throttles hard after ~40 files (10–20s/file) — multi-year bulk pulls take hours. Verdict: keep as an option for a targeted gold tick study; broker history stays primary this phase.
-- [ ] **Binance long history**: pull running (separate source `data/history_binance/`, validated against broker overlap on completion).
+- [x] **Binance long history**: pulled to `data/history_binance/` (M1 365d, M5 730d, M15 from 2019-01-01, H1/H4/D1 from 2017-08-17). Overlap vs broker BTCUSDz M15: 99,999 common bars, median abs diff 0.044%, 84.3% within 0.1% — usable as a research source.
 - [x] **New dependencies** (pip-installed into the environment 2026-12-12): `pyyaml` 6.0.4 (symbols.yaml parsing), `tzdata` (IANA zones on Windows). Reinstall with `pip install pyyaml tzdata` on a fresh machine.
+
+### Pre-Phase-2 tasks (owner instruction 2026-12-12) — done except as noted
+- [x] **1. Inventory + deep backfill**: earliest/count per symbol×TF in the final report. `data/backfill.py` gained `--from-date` (resume-forward logic could not deepen existing series). Terminal caps ≈100k bars/series; H1/H4/D1 serve from Jan 2021, M15 from Sep 2022 (XAU) / Feb 2024 (BTC).
+- [x] **2. Measured demo costs** (`tools/cost_sampler.py` → `data/cost_samples.csv`): BTCUSDz round trips fill at the quoted zero spread with **$0.09 commission per 0.01 lot on entry, $0 exit, swap 0** → `COMMISSION_PER_LOT_USD BTCUSD = 9.0` (measured), `BTCUSD_ASSUMED_SPREAD_FLOOR 5.0 → 0.0` (measured quoted spread on the frozen Saturday feed). XAUUSD refused Saturday (market closed). Spaced sampler continues for weekday/XAU samples. All backtests below ran at 1×/2×/4× costs.
+- [x] **3. `docs/GATES.md` + `docs/TRIAL_LOG.md`** — created and committed (`eb83161`) BEFORE any backtest ran. Ablation rule for Phase 2/3 gates recorded in GATES.md (task 5).
+- [x] **4. ema_cross walk-forward with costs** (`tools/ema_walkforward.py`, equivalence-checked against the live detector):
+  - XAUUSD broker 2022–2026: 876 trades, **−5.45% @1×, PF 0.879** (buy-and-hold +20.6%, MA50/200 −5.68%). Neighbours all ≤ breakeven. **No edge.**
+  - BTCUSD broker 2024–2026: 884 trades, **−1.04% @1×, PF 0.955**. **No edge.**
+  - BTCUSD Binance 2019–2026: 2,544 trades, **−3.77% @1×, PF 0.910**, no profitable year (2024 ≈ flat). Neighbour ema16/40 also negative. **No edge.**
+  - Full per-variant numbers in `docs/TRIAL_LOG.md`. **ema_cross fails every GATES.md clause on both symbols.**
+- [x] **6. Broker-side stop protection confirmed**: route refuses orders without SL (`NO_STOP`) or TP (`NO_TAKE_PROFIT`); backend payload always carries `sl`/`tp`; demo proof re-verified at send. If MiG disconnects/dies, open positions stay at the broker under their server-side SL/TP (GTC); route stop leaves them untouched; restart reconciles from the broker book. Paper broker likewise refuses no-stop positions (`MANDATORY_STOP_LOSS`) and persists them with SL/TP on disk.
+- [ ] **7. Later (owner-deferred)**: fix validator closure-calendar drift (November daily-break mislabelled as missing data); start reducing the 46 baseline failures in `tests/baseline_failures.txt`.
 
 ---
 

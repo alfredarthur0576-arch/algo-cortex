@@ -1235,20 +1235,25 @@ MT5_ROUTE_MAX_LOTS = 0.03
 # server-side per deal and invisible to the API).
 #
 # BTCUSD_ASSUMED_SPREAD_FLOOR is in USD price units. BTCUSDz on this
-# trial server publishes bid == ask (spread 0, flagged untrustworthy),
-# which must never be modelled as free trading: the cost layer uses
-# this floor for BTC whenever the quoted spread is zero/untrusted,
-# while the live spread GATE still refuses entries on an
-# untrustworthy spread - the floor never bypasses the gate, it only
-# prices the cost honestly in backtests and projections.
-BTCUSD_ASSUMED_SPREAD_FLOOR = 5.0
+# trial server publishes bid == ask (spread 0, flagged untrustworthy).
+# Measured 2026-12-12 (Saturday, tools/cost_sampler.py,
+# data/cost_samples.csv): quoted spread 0.0, slippage 0.0 on the
+# frozen feed - so the measured spread component replaces the old
+# 5.0 assumption. Weekday samples from the spaced sampler may revise
+# this; until they exist, backtests run at 1x/2x/4x total cost and
+# the 2x line decides (docs/GATES.md). The live spread GATE still
+# refuses entries on an untrustworthy spread regardless - the floor
+# never bypasses the gate, it only prices modelled cost.
+BTCUSD_ASSUMED_SPREAD_FLOOR = 0.0
 
-# Assumed commission per lot (USD), per canonical. Zero is an
-# ASSUMPTION, not a measurement: change it here if the account spec
-# charges commission, and every cost projection follows.
+# Commission per lot (USD), per canonical, MEASURED from demo deals
+# (data/cost_samples.csv): BTCUSDz charged $0.09 on the entry deal of
+# a 0.01-lot round trip and $0.00 on exit = $9.00/lot round trip.
+# XAUUSD has no fills yet (market closed at first sampling); its
+# zero is still an assumption pending weekday samples.
 COMMISSION_PER_LOT_USD = {
     "XAUUSD": 0.0,
-    "BTCUSD": 0.0,
+    "BTCUSD": 9.0,
 }
 
 # The one lot size the route will ever submit. Fixed on instruction;
