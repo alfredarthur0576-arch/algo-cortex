@@ -588,6 +588,12 @@ def analyse_instrument(canonical, resolution=None, timeframes=None,
         "structure": structure.read_structure(
             candles_by_timeframe.get("H1", []) or setup_candles
         ),
+        # Per-timeframe structure reads (D1/H4/H1) + alignment score.
+        # Additive: the historical single-H1 "structure" key above is
+        # unchanged for existing readers.
+        "structure_multi": structure.read_structure_multi(
+            candles_by_timeframe
+        ),
         # None while the checklist profile is selected; a plan-shaped
         # verdict when ENTRY_STRATEGY is an alternate strategy.
         "ema_cross": ema_cross,

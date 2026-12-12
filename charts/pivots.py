@@ -77,15 +77,19 @@ from analysis import structure as _structure
 def find_pivots(candles, left=None, right=None, prominence_atr=None,
                 atr=None):
     """
-    Confirmed swing highs and lows.
+    Confirmed swing highs and lows, from the ONE swing engine.
 
-    left/right default to the values analysis/structure.py uses, so
-    the pivots here agree with the trend classifier already running.
-    Pass a larger left/right for wider pivots — a double top's peaks
-    are typically 15-30 bars apart, not 6.
+    analysis/structure.find_swings is the one swing engine with
+    two explicit modes: fractal windows (this module's input,
+    unchanged - chart formations were tuned and tested on them)
+    and the preregistered ATR zigzag the structure reads use.
+    Chart pivots take fractal candidates here, then this module's
+    prominence scoring and merging on top - the same division of
+    labour as before, in the single engine module.
 
     Returns {"highs": [...], "lows": [...], "atr": float|None} where
-    each pivot is {"index", "price", "time", "prominence"}.
+    each pivot is {"index", "price", "time", "prominence",
+    "confirmed_index", "label"}.
     """
     if left is None:
         left = config.PIVOT_LEFT_BARS
@@ -234,6 +238,8 @@ def _score_prominence(candles, pivots, minimum, is_high):
             "price": price,
             "time": pivot.get("time"),
             "prominence": drop,
+            "confirmed_index": pivot.get("confirmed_index", index),
+            "label": pivot.get("label"),
         })
 
     return scored

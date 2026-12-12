@@ -508,10 +508,13 @@ def test_pivots():
           all("prominence" in p for p in pivots["highs"]))
 
     # A high cannot be known to be a high until price has moved away
-    # from it, so the newest bars are never confirmed pivots.
+    # from it, so every pivot's confirmation bar is strictly after
+    # the pivot and within the series (the ATR-zigzag engine's own
+    # no-look-ahead guarantee, replacing the old fixed right-window
+    # tail rule).
     check("no pivot sits in the unconfirmed tail",
           all(
-              p["index"] <= len(candles) - config.PIVOT_RIGHT_BARS - 1
+              p["index"] < p["confirmed_index"] <= len(candles) - 1
               for p in pivots["highs"]
           ))
 

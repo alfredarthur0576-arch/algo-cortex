@@ -32,36 +32,162 @@ import config
 # SWING DETECTION
 # ============================================================
 
-def find_swings(candles, left=3, right=3):
-    """
-    Fractal swing points.
-
-    A swing high needs `right` bars after it that do not exceed it,
-    which is why the newest few bars can never be confirmed swings.
-    That is correct behaviour, not a bug: you cannot know a high is
-    a high until price has moved away from it.
-    """
+def _find_swings_fractal(candles, left=3, right=3):
+    """Legacy fractal pivots (charts/pivots input; see find_swings)."""
     highs = []
     lows = []
 
     for i in range(left, len(candles) - right):
         window = candles[i - left: i + right + 1]
-
         candle = candles[i]
 
         if candle["high"] >= max(c["high"] for c in window):
             highs.append({
-                "index": i,
-                "price": candle["high"],
+                "index": i, "price": candle["high"],
                 "time": candle["time"],
+                "confirmed_index": i + right, "kind": "HIGH",
             })
 
         if candle["low"] <= min(c["low"] for c in window):
             lows.append({
-                "index": i,
-                "price": candle["low"],
+                "index": i, "price": candle["low"],
                 "time": candle["time"],
+                "confirmed_index": i + right, "kind": "LOW",
             })
+
+    for seq, first, higher, lower in (
+            (highs, "FIRST_HIGH", "HIGHER_HIGH", "LOWER_HIGH"),
+            (lows, "FIRST_LOW", "HIGHER_LOW", "LOWER_LOW")):
+        previous = None
+        for pivot in seq:
+            if previous is None:
+                pivot["label"] = first
+            elif pivot["price"] > previous["price"]:
+                pivot["label"] = higher
+            elif pivot["price"] < previous["price"]:
+                pivot["label"] = lower
+            else:
+                pivot["label"] = "EQUAL_" + pivot["kind"]
+            previous = pivot
+
+    return {"highs": highs, "lows": lows}
+
+
+def find_swings(candles, left=3, right=3, atr_multiple=None,
+                atr_period=14):
+    """
+    Swing points - the ONE swing engine, two explicit modes.
+
+    atr_multiple=None (legacy callers, charts/pivots): fractal
+    windows of `left`/`right` bars, exactly as this function behaved
+    before the Track B reconciliation. Chart-pattern detection was
+    tuned and tested on these pivots; changing its input under it
+    broke formations (verified: test_chart_patterns went 58/58 to
+    38/58 when charts were pointed at the zigzag).
+
+    atr_multiple=<float> (structure reads): ATR-threshold zigzag.
+    A running extreme becomes a confirmed swing only when a later
+    bar CLOSES at least atr_multiple x ATR(14) away from it in the
+    opposite direction. Preregistered multiple: 1.0 (see
+    docs/TRIAL_LOG.md). No look-ahead by construction: a pivot at
+    index i is only emitted once its confirmation bar
+    (confirmed_index > i) has printed, and truncating the series
+    at any point yields exactly the pivots confirmed by then.
+
+    Each pivot: {"index", "price", "time", "confirmed_index",
+    "kind", "label"} where label is HH/LH for highs and HL/LL for
+    lows against the previous pivot of the same kind (fractal mode
+    sets confirmed_index = index + right).
+    """
+    if atr_multiple is None:
+        return _find_swings_fractal(candles, left, right)
+
+    from indicators import atr as _atr_series
+
+    if not candles or len(candles) < atr_period + 2:
+        return {"highs": [], "lows": []}
+
+    atrs = _atr_series(candles, atr_period)
+    pivots = []
+
+    ext_high_idx, ext_high_price = 0, float(candles[0]["high"])
+    ext_low_idx, ext_low_price = 0, float(candles[0]["low"])
+    seeking = None  # None | "HIGH" | "LOW" (extreme being tracked)
+
+    for i, bar in enumerate(candles):
+        high_v = float(bar["high"])
+        low_v = float(bar["low"])
+        close_v = float(bar["close"])
+        a = atrs[i] if i < len(atrs) else None
+
+        if seeking is None:
+            if high_v > ext_high_price:
+                ext_high_idx, ext_high_price = i, high_v
+            if low_v < ext_low_price:
+                ext_low_idx, ext_low_price = i, low_v
+            if a is None:
+                continue
+            threshold = atr_multiple * float(a)
+            if close_v <= ext_high_price - threshold:
+                pivots.append({
+                    "index": ext_high_idx, "price": ext_high_price,
+                    "time": candles[ext_high_idx]["time"],
+                    "confirmed_index": i, "kind": "HIGH",
+                })
+                seeking = "LOW"
+                ext_low_idx, ext_low_price = i, low_v
+            elif close_v >= ext_low_price + threshold:
+                pivots.append({
+                    "index": ext_low_idx, "price": ext_low_price,
+                    "time": candles[ext_low_idx]["time"],
+                    "confirmed_index": i, "kind": "LOW",
+                })
+                seeking = "HIGH"
+                ext_high_idx, ext_high_price = i, high_v
+
+        elif seeking == "HIGH":
+            if high_v > ext_high_price:
+                ext_high_idx, ext_high_price = i, high_v
+            if a is not None and \
+                    close_v <= ext_high_price - atr_multiple * float(a):
+                pivots.append({
+                    "index": ext_high_idx, "price": ext_high_price,
+                    "time": candles[ext_high_idx]["time"],
+                    "confirmed_index": i, "kind": "HIGH",
+                })
+                seeking = "LOW"
+                ext_low_idx, ext_low_price = i, low_v
+
+        else:  # seeking LOW
+            if low_v < ext_low_price:
+                ext_low_idx, ext_low_price = i, low_v
+            if a is not None and \
+                    close_v >= ext_low_price + atr_multiple * float(a):
+                pivots.append({
+                    "index": ext_low_idx, "price": ext_low_price,
+                    "time": candles[ext_low_idx]["time"],
+                    "confirmed_index": i, "kind": "LOW",
+                })
+                seeking = "HIGH"
+                ext_high_idx, ext_high_price = i, high_v
+
+    highs = [p for p in pivots if p["kind"] == "HIGH"]
+    lows = [p for p in pivots if p["kind"] == "LOW"]
+
+    for seq, first, higher, lower in (
+            (highs, "FIRST_HIGH", "HIGHER_HIGH", "LOWER_HIGH"),
+            (lows, "FIRST_LOW", "HIGHER_LOW", "LOWER_LOW")):
+        previous = None
+        for pivot in seq:
+            if previous is None:
+                pivot["label"] = first
+            elif pivot["price"] > previous["price"]:
+                pivot["label"] = higher
+            elif pivot["price"] < previous["price"]:
+                pivot["label"] = lower
+            else:
+                pivot["label"] = "EQUAL_" + pivot["kind"]
+            previous = pivot
 
     return {"highs": highs, "lows": lows}
 
@@ -285,23 +411,30 @@ def detect_breaks(candles, swings, structure):
 # FULL READ
 # ============================================================
 
-def read_structure(candles, left=3, right=3):
+def read_structure(candles, atr_multiple=1.0):
     """
-    Everything structural in one call.
+    Everything structural in one call, from the ATR zigzag engine.
+
+    Output keys are the historical ones (trend, swings, bos, choch)
+    plus the labelled pivots themselves under "pivots".
     """
-    if not candles or len(candles) < ((left + right) * 2) + 1:
+    if not candles or len(candles) < 16:
         return {
             "available": False,
             "trend": "UNDEFINED",
             "description": "Not enough candles to read structure.",
             "swings": {"highs": [], "lows": []},
+            "pivots": [],
             "bos": None,
             "choch": None,
         }
 
-    swings = find_swings(candles, left, right)
+    swings = find_swings(candles, atr_multiple=atr_multiple)
     structure = classify_trend(swings)
     breaks = detect_breaks(candles, swings, structure)
+
+    pivots = sorted(
+        swings["highs"] + swings["lows"], key=lambda p: p["index"])
 
     return {
         "available": True,
@@ -315,7 +448,39 @@ def read_structure(candles, left=3, right=3):
             "highs": swings["highs"][-5:],
             "lows": swings["lows"][-5:],
         },
+        "pivots": pivots[-10:],
         "bos": breaks["bos"],
         "choch": breaks["choch"],
         "candle_count": len(candles),
+        "atr_multiple": atr_multiple,
     }
+
+
+_TREND_SIGN = {"UPTREND": 1.0, "DOWNTREND": -1.0}
+
+
+def read_structure_multi(candles_by_timeframe, timeframes=("D1", "H4", "H1"),
+                         atr_multiple=1.0):
+    """
+    Per-timeframe structure reads plus the alignment score.
+
+    Alignment = (2*D1 + 2*H4 + 1*H1 signed trends) / 5, each +1 for
+    UPTREND, -1 for DOWNTREND, 0 otherwise (preregistered weights).
+    """
+    out = {}
+    weighted = {"D1": 2.0, "H4": 2.0, "H1": 1.0}
+    total = 0.0
+    weight_sum = 0.0
+
+    for tf in timeframes:
+        series = (candles_by_timeframe or {}).get(tf) or []
+        if not series:
+            continue
+        reading = read_structure(series, atr_multiple=atr_multiple)
+        out[tf] = reading
+        weight = weighted.get(tf, 1.0)
+        total += weight * _TREND_SIGN.get(reading.get("trend"), 0.0)
+        weight_sum += weight
+
+    out["_alignment"] = round(total / weight_sum, 3) if weight_sum else 0.0
+    return out
