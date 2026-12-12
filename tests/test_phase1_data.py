@@ -345,6 +345,77 @@ check("BTC cost component uses the assumed floor, not free",
       str(_view_untrust["confluence"]["components"]["costs"]))
 
 
+section("9. ATR TRIGGER PATTERNS (Item E)")
+
+from patterns.triggers import detect_trigger_patterns
+
+
+def _flat(n=30, price=100.0):
+    return [{
+        "time": 1700000000 + i * 900, "open": price,
+        "high": price + 0.5, "low": price - 0.5, "close": price,
+        "volume": 10, "spread": 1,
+    } for i in range(n)]
+
+
+def _names(bars):
+    return {p["name"] for p in detect_trigger_patterns(bars)}
+
+
+_hammer = _flat() + [{
+    "time": 1700000000 + 30 * 900, "open": 100.0, "high": 100.5,
+    "low": 98.0, "close": 100.4, "volume": 10, "spread": 1}]
+check("hammer detected with ATR range filter",
+      "HAMMER" in _names(_hammer), str(_names(_hammer)))
+
+_doji = _flat() + [{
+    "time": 1700000000 + 30 * 900, "open": 100.0, "high": 101.0,
+    "low": 99.0, "close": 100.05, "volume": 10, "spread": 1}]
+check("doji detected", "DOJI" in _names(_doji), str(_names(_doji)))
+
+_inside = _flat() + [
+    {"time": 1700000000 + 30 * 900, "open": 100.0, "high": 102.0,
+     "low": 98.0, "close": 100.0, "volume": 10, "spread": 1},
+    {"time": 1700000000 + 31 * 900, "open": 100.0, "high": 101.0,
+     "low": 99.0, "close": 100.2, "volume": 10, "spread": 1},
+]
+check("inside bar detected", "INSIDE BAR" in _names(_inside),
+      str(_names(_inside)))
+
+_engulf = _flat() + [
+    {"time": 1700000000 + 30 * 900, "open": 101.0, "high": 101.2,
+     "low": 99.8, "close": 100.0, "volume": 10, "spread": 1},
+    {"time": 1700000000 + 31 * 900, "open": 99.9, "high": 101.8,
+     "low": 99.7, "close": 101.5, "volume": 10, "spread": 1},
+]
+check("bullish engulfing detected", "ENGULFING" in _names(_engulf),
+      str(_names(_engulf)))
+
+_tiny = _flat() + [{
+    "time": 1700000000 + 30 * 900, "open": 100.0, "high": 100.55,
+    "low": 99.45, "close": 100.02, "volume": 10, "spread": 1}]
+check("a sub-0.5ATR range bar fires no ATR-gated trigger "
+      "(inside bar has no ATR minimum by design)",
+      _names(_tiny) <= {"INSIDE BAR"}, str(_names(_tiny)))
+
+_trig_analysis = _fake_analysis()
+_trig_analysis["timeframes"]["M15"]["trigger_patterns"] = [
+    {"name": "HAMMER", "bias": "BULLISH", "trigger": True}]
+_view_trig = build_view(_trig_analysis)
+check("trigger at a level in trend scores 2 pattern points",
+      _view_trig["confluence"]["components"]["pattern"]["points"] == 2,
+      str(_view_trig["confluence"]["components"]["pattern"]))
+
+_far_analysis = _fake_analysis()
+_far_analysis["timeframes"]["M15"]["trigger_patterns"] = [
+    {"name": "HAMMER", "bias": "BULLISH", "trigger": True}]
+_far_analysis["key_levels"] = {"support": {"distance": -500.0}}
+_view_far = build_view(_far_analysis)
+check("trigger far from any level scores only 1",
+      _view_far["confluence"]["components"]["pattern"]["points"] == 1,
+      str(_view_far["confluence"]["components"]["pattern"]))
+
+
 print()
 print("=" * 64)
 print("%d passed, %d failed" % (_results["pass"], _results["fail"]))

@@ -42,6 +42,7 @@ def analyse_timeframe(candles, timeframe_name):
             },
             "current_pattern": None,
             "confluence": None,
+            "trigger_patterns": [],
             "support": None,
             "resistance": None,
             # Explicitly None: the key is always present, so a reader
@@ -52,6 +53,19 @@ def analyse_timeframe(candles, timeframe_name):
 
     snapshot = indicator_snapshot(candles)
     pattern_analysis = detect(candles)
+
+    # Preregistered ATR-relative trigger patterns (Item E). Additive:
+    # the legacy pattern list above is untouched.
+    try:
+        from patterns.triggers import detect_trigger_patterns
+
+        _atr_value = ((snapshot.get("atr") or {}).get("value")
+                      if isinstance(snapshot, dict) else None)
+        trigger_patterns = detect_trigger_patterns(
+            candles, atr_value=_atr_value)
+    except Exception:
+        trigger_patterns = []
+
     cross = confluence(pattern_analysis, snapshot)
 
     bias = cross["adjusted_bias"]
@@ -83,6 +97,7 @@ def analyse_timeframe(candles, timeframe_name):
             "neutral": pattern_analysis["neutral_patterns"],
         },
         "current_pattern": pattern_analysis["current"],
+        "trigger_patterns": trigger_patterns,
         "confluence": cross,
         "bullish_score": pattern_analysis["bullish_score"],
         "bearish_score": pattern_analysis["bearish_score"],

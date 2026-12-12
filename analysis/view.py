@@ -114,22 +114,54 @@ def _component_level(analysis, bias, atr_value):
     return 0, "%s %.2f ATR away (too far to matter)" % (kind, ratio)
 
 
-def _component_pattern(analysis, bias):
+def _level_ratio(analysis, bias, atr_value):
+    """Distance to the directional level in ATR units, or None."""
+    if atr_value <= 0:
+        return None
+    levels = analysis.get("key_levels") or {}
+    level = (levels.get("resistance") or {}) if bias == "bearish" \
+        else (levels.get("support") or {})
+    if not level:
+        return None
+    try:
+        return abs(float(level.get("distance") or 0)) / atr_value
+    except (TypeError, ValueError):
+        return None
+
+
+def _component_pattern(analysis, bias, alignment, level_ratio):
     timeframes = analysis.get("timeframes") or {}
     setup = timeframes.get("M15") or {}
     patterns = setup.get("patterns") or []
+    triggers = setup.get("trigger_patterns") or []
 
     wanted = {"bullish": "BULLISH", "bearish": "BEARISH"}.get(bias)
 
     if wanted is None:
         return 0, "no directional bias for a pattern to confirm"
 
+    # 2 points: preregistered ATR trigger pattern (Item E), at a
+    # scored level (within 1.0 ATR), in the higher-timeframe trend
+    # direction. Anything less is informational and scores 1.
+    trend_aligned = (bias == "bullish" and alignment > 0.2) or \
+        (bias == "bearish" and alignment < -0.2)
+
+    for pattern in triggers:
+        if not isinstance(pattern, dict):
+            continue
+        if str(pattern.get("bias") or "").upper() != wanted:
+            continue
+        if level_ratio is not None and level_ratio <= 1.0 \
+                and trend_aligned:
+            return 2, "%s trigger at a level in the %s trend" % (
+                pattern.get("name") or "pattern", bias)
+        return 1, "%s trigger formed but not at a level in trend" % (
+            pattern.get("name") or "pattern")
+
     for pattern in patterns:
         if not isinstance(pattern, dict):
             continue
         if str(pattern.get("bias") or "").upper() == wanted:
-            # 2 points require the level+trend trigger rule (Item E);
-            # until that lands, an aligned pattern anywhere scores 1.
             return 1, "%s formed on M15 aligned %s" % (
                 pattern.get("name") or "pattern", bias)
 
@@ -206,7 +238,8 @@ def build_view(analysis, decision=None):
 
     trend_pts, trend_detail = _component_trend(alignment, bias)
     level_pts, level_detail = _component_level(analysis, bias, atr_value)
-    pattern_pts, pattern_detail = _component_pattern(analysis, bias)
+    pattern_pts, pattern_detail = _component_pattern(
+        analysis, bias, alignment, _level_ratio(analysis, bias, atr_value))
     regime_pts, regime_detail = _component_regime(analysis, bias)
     costs_pts, costs_detail = _component_costs(analysis, atr_value)
 
