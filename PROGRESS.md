@@ -31,7 +31,8 @@ Update after every meaningful step: move items between Done / In progress / Next
 
 ## In progress
 
-- [ ] Cost sampler spaced rounds running detached (60 rounds × 35 min from 2026-12-12 11:56 UTC, `tools/cost_sampler.py`, appending to `data/cost_samples.csv`) — weekday/XAU samples accumulate; revisit `BTCUSD_ASSUMED_SPREAD_FLOOR` when they land
+- [ ] Cost sampler spaced rounds running detached (60 rounds × 35 min from 2026-12-12 11:56 UTC, relaunched with sampler magic 777001, appending to `data/cost_samples.csv`) — weekday/XAU samples accumulate; revisit the BTC spread floor when they land
+- [ ] **Route DISARMED by owner decision (2026-12-12)** until a candidate passes the research gate. Dashboard/paper/plumbing stay up; nothing trades live.
 
 ## Next
 
@@ -65,6 +66,15 @@ Update after every meaningful step: move items between Done / In progress / Next
   - Full per-variant numbers in `docs/TRIAL_LOG.md`. **ema_cross fails every GATES.md clause on both symbols.**
 - [x] **6. Broker-side stop protection confirmed**: route refuses orders without SL (`NO_STOP`) or TP (`NO_TAKE_PROFIT`); backend payload always carries `sl`/`tp`; demo proof re-verified at send. If MiG disconnects/dies, open positions stay at the broker under their server-side SL/TP (GTC); route stop leaves them untouched; restart reconciles from the broker book. Paper broker likewise refuses no-stop positions (`MANDATORY_STOP_LOSS`) and persists them with SL/TP on disk.
 - [ ] **7. Later (owner-deferred)**: fix validator closure-calendar drift (November daily-break mislabelled as missing data); start reducing the 46 baseline failures in `tests/baseline_failures.txt`.
+
+### Owner decisions round 2 (2026-12-12) — applied
+- [x] **Harness fixes**: buy-and-hold now reports unlevered 1× alongside risk-sized; metrics report avg R / win rate / gross PF / net PF; BTC cost stress is additive fixed USD (+10/+25/+50 per round trip) with the conservative 5.0 spread floor restored until weekday samples exist. Sampler trades carry magic `COST_SAMPLER_MAGIC=777001` + `cost-sample-v2` comment and are excluded from MiG P/L (ledger is bot-magic-filtered), caps, journal and reconcile; scanner manual-close rule skips the sampler magic explicitly.
+- [x] **Route disarmed** until a candidate passes the research gate.
+- [x] **GATES.md amended** before testing (`c8c3b5e`): trade-count "≥200 trades OR ≥15 years daily", phase splits (bull/range/bear, pooled + per symbol), trial-count penalty tiers, fixed-cost stress clause, R-multiples + unlevered baseline reporting.
+- [x] **Long history**: gold daily from Yahoo GC=F (6,597 bars, 2000-08-30→2026-12-11, `tools/yahoo_gold_history.py`, overlap vs broker D1 median diff 0.36%); Binance BTC M15 extended to 2017-08 (326,250 bars total). Broker data remains the validation source.
+- [x] **Track A preregistered + run** (C1–C6 in `docs/TRIAL_LOG.md`, committed before testing; driver `tools/tracka_candidates.py`). Verdicts at base costs: Donchian variants positive on several windows (C3 gold daily PF 1.93; C2 gold PF 1.50; C6 gold PF 1.42) but **every candidate fails the +25 fixed-cost stress at 0.01 lot**, and BTC replication is weak/short (C3 BTC only 63 trades / 9.4 daily years). **No candidate passes the amended gate. Route stays disarmed.** See TRIAL_LOG for per-candidate numbers.
+- [x] **Track B (no live-logic change)**: chat gains per-symbol why-trade / why-not-trading / spread / weekly answers from the existing snapshot (extended in `server._mig_snapshot` with spread, tick-logger counters, week P/L, scanner decisions); greeting corrected to "Hello, I'm here."; structure/key-levels/candlestick/confluence modules verified already wired (analysis + quality checklist + timeframes grade); no frontend↔server API dead-ends found. Chat stays pure/no-I/O (test_mig 165/165).
+- [ ] **Track C (gates/profiles)**: waiting for a passing candidate, then ablate each gate with/without out-of-sample per GATES.md.
 
 ---
 

@@ -320,6 +320,11 @@ def _threshold_close_reason(position, loss_usd, profit_usd, bot_magic=None):
     if magic == int(bot_magic):
         return None
 
+    # Cost-sampler probe trades are measuring devices, not manual
+    # trades: the $1 rule must never close one mid-measurement.
+    if magic == int(getattr(config, "COST_SAMPLER_MAGIC", 777001)):
+        return None
+
     try:
         pnl = float(position.get("profit") or 0.0)
     except (TypeError, ValueError):

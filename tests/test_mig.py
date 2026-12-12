@@ -240,7 +240,7 @@ def test_greeting_is_the_agreed_reply():
     reply = respond("Hi MiG", _status(), pending=_fresh_pending())
 
     check("the greeting is exactly right",
-          reply["say"] == "Hello Alfred, I'm here.", reply["say"])
+          reply["say"] == "Hello, I'm here.", reply["say"])
     check("it is not a refusal", reply["refused"] is False)
     check("it executes nothing", reply["execute"] is None)
 

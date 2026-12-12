@@ -29,7 +29,7 @@ from mig.status import blocking_of, latest_verdict
 
 CONFIRM_TTL_SECONDS = 120
 
-GREETING_REPLY = "Hello Alfred, I'm here."
+GREETING_REPLY = "Hello, I'm here."
 
 GREETING_PATTERNS = (
     r"^hi$", r"^hello$", r"^hey$", r"^yo$", r"^hiya$",
@@ -63,6 +63,30 @@ STANDING_ASIDE_TRIGGERS = (
 
 HELP_TRIGGERS = (
     "help", "what can you do", "commands", "what are your commands",
+)
+
+# Per-symbol questions, answered from the same snapshot (the latest
+# decision row and open book for that one instrument). A symbol must
+# be named: "why did you take that BTC buy", "why are you not
+# trading gold". Generic versions fall through to status/standing-aside.
+WHY_TRADE_TRIGGERS = (
+    "why did you take", "why that trade", "why the trade",
+    "why buy", "why sell", "why did you buy", "why did you sell",
+    "why enter", "why entered", "why long", "why short",
+)
+
+WHY_NOT_SYMBOL_TRIGGERS = (
+    "not trading", "no trade", "why no", "waiting for a setup",
+    "why aren't", "why arent", "why isn't", "why isnt",
+)
+
+SPREAD_TRIGGERS = (
+    "spread",
+)
+
+WEEK_TRIGGERS = (
+    "this week", "how did we do", "how did you do", "weekly",
+    "week so far",
 )
 
 BACKTEST_TRIGGERS = (
@@ -382,6 +406,116 @@ def _standing_aside_reply(status):
             "now, and the news layer would not refuse one either.")
 
 
+def _symbol_in(command):
+    """The routed instrument a question names, or None."""
+    if "btc" in command or "bitcoin" in command:
+        return "BTCUSD"
+    if "gold" in command or "xau" in command:
+        return "XAUUSD"
+    return None
+
+
+def _decision_row(status, canonical):
+    decisions = (status or {}).get("decisions") or {}
+    row = dict(decisions.get(canonical) or {})
+    if row:
+        row["canonical"] = canonical
+    return row
+
+
+def _why_trade_reply(status, canonical):
+    """Why a trade was taken (or why none was), for one instrument."""
+    positions = [
+        p for p in ((status or {}).get("open_positions") or [])
+        if isinstance(p, dict) and p.get("canonical") == canonical
+    ]
+    row = _decision_row(status, canonical)
+    lines = []
+
+    if positions:
+        p = positions[0]
+        lines.append(
+            "Open %s trade #%s: %s %s lot(s) at %s, broker stop %s, "
+            "target %s."
+            % (canonical, p.get("ticket"), p.get("direction"),
+               p.get("lots"), _num(p.get("entry")),
+               _num(p.get("stop_loss")), _num(p.get("take_profit"))))
+    else:
+        lines.append("No open %s trade right now." % canonical)
+
+    if row:
+        lines.append(
+            "Latest %s verdict: %s, direction %s, regime %s."
+            % (canonical, row.get("decision") or "unread",
+               row.get("direction") or "unread", _regime(row)))
+        reasons = row.get("reasons") or []
+        if isinstance(reasons, list) and reasons:
+            lines.append("The engine said: %s" % "; ".join(
+                str(r) for r in reasons[:2]))
+        blocking = blocking_of(row)
+        if blocking:
+            lines.append(_blocking_line(blocking, canonical))
+    elif positions:
+        lines.append("No decision row is recorded for it in this snapshot.")
+
+    return " ".join(lines)
+
+
+def _why_not_reply(status, canonical):
+    """Why this instrument is not being traded, from its decision row."""
+    row = _decision_row(status, canonical)
+
+    if not row:
+        return ("I have no %s verdict in this snapshot yet, so I won't "
+                "invent a reason. Ask again after the next scan."
+                % canonical)
+
+    return _blocking_line(blocking_of(row), canonical)
+
+
+def _spread_reply(status):
+    spread = (status or {}).get("spread") or {}
+
+    if not spread:
+        return ("I don't have a spread reading in this snapshot yet. "
+                "I won't guess at one.")
+
+    bits = []
+    for canonical in sorted(spread):
+        info = spread[canonical] or {}
+        points = info.get("spread_points")
+        points_text = ("%s points" % points) if points is not None \
+            else "unread"
+        trust = info.get("spread_trustworthy")
+        trust_text = ("trusted" if trust is True else
+                      "UNTRUSTED (feed fault - entries are refused)"
+                      if trust is False else "trust unread")
+        bits.append("%s spread %s, %s" % (canonical, points_text,
+                                          trust_text))
+
+    tick = (status or {}).get("tick_logger") or {}
+    if tick:
+        bits.append(
+            "tick logger: %s rows written, %s zero-spread anomalies"
+            % (tick.get("rows_written", 0), tick.get("anomalies", 0)))
+
+    return "Spreads now: " + "; ".join(bits) + "."
+
+
+def _week_reply(status):
+    week = (status or {}).get("week")
+
+    if not isinstance(week, dict):
+        return ("I don't have a weekly summary in this snapshot yet. "
+                "No numbers were invented.")
+
+    return (
+        "Last 7 days (paper book): %s closed, %s win(s), %s loss(es), "
+        "net %s."
+        % (week.get("closed", 0), week.get("wins", 0),
+           week.get("losses", 0), _num(week.get("net"))))
+
+
 def _status_reply(status):
     if not (status or {}).get("engine_up"):
         return ("I can't see the engine, so I won't guess at its state. "
@@ -628,6 +762,40 @@ def respond(text, status, pending=None, now=None):
             "Backtest screen, where the result carries its own labels.",
             "refusal", status)
 
+    _symbol = _symbol_in(command)
+
+    if _symbol and any(t in command for t in WHY_TRADE_TRIGGERS):
+        return {
+            "say": _why_trade_reply(status, _symbol),
+            "intent": "why_trade", "refused": False, "action": None,
+            "requires_confirmation": False, "token": None, "execute": None,
+        }
+
+    if _symbol and any(t in command for t in WHY_NOT_SYMBOL_TRIGGERS):
+        _row = _decision_row(status, _symbol)
+        _blocking = blocking_of(_row)
+
+        return {
+            "say": _why_not_reply(status, _symbol),
+            "intent": "why_not", "refused": False, "action": None,
+            "requires_confirmation": False, "token": None, "execute": None,
+            "blocking_rule": (_blocking or {}).get("rule"),
+        }
+
+    if any(trigger in command for trigger in SPREAD_TRIGGERS):
+        return {
+            "say": _spread_reply(status),
+            "intent": "spread", "refused": False, "action": None,
+            "requires_confirmation": False, "token": None, "execute": None,
+        }
+
+    if any(trigger in command for trigger in WEEK_TRIGGERS):
+        return {
+            "say": _week_reply(status),
+            "intent": "week", "refused": False, "action": None,
+            "requires_confirmation": False, "token": None, "execute": None,
+        }
+
     if any(trigger in command for trigger in STATUS_TRIGGERS):
         say, blocking = _status_reply(status)
 
@@ -674,9 +842,12 @@ def respond(text, status, pending=None, now=None):
     if any(trigger in command for trigger in HELP_TRIGGERS):
         return {
             "say": (
-                "I can answer 'status', 'report' and 'what news is coming'. "
-                "I can pause entries or resume entries, and each needs a "
-                "confirmation. That is everything, on purpose."
+                "I can answer 'status', 'report', 'what news is coming', "
+                "'what is the spread doing', 'how did you do this week', "
+                "and per-instrument questions like 'why did you take that "
+                "BTC buy' or 'why are you not trading gold'. I can pause "
+                "entries or resume entries, and each needs a confirmation. "
+                "That is everything, on purpose."
             ),
             "intent": "help", "refused": False, "action": None,
             "requires_confirmation": False, "token": None, "execute": None,

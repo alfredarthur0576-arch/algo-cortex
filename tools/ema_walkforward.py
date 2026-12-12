@@ -158,21 +158,33 @@ def generate_signals(m15, h1, fast_p, slow_p):
 
 
 def simulate(m15, signals, atr_series, canonical, stop_mult,
-             target_mult, cost_mult, lot=0.01):
+             target_mult, cost_mult, lot=0.01, fixed_add=0.0,
+             risk_cap_atr=None):
     """Serial trades from signals; returns trade dicts."""
     point = _point(canonical)
     contract = _contract(canonical)
     commission = float(
         (getattr(config, "COMMISSION_PER_LOT_USD", {}) or {})
         .get(canonical, 0.0)) * lot
+    btc_floor = float(
+        getattr(config, "BTCUSD_ASSUMED_SPREAD_FLOOR", 0.0) or 0.0)
 
     trades = []
     free_at = 0  # first bar index available for a new signal
 
     def spread_price(bar):
-        return float(bar.get("spread") or 0) * point
+        value = float(bar.get("spread") or 0) * point
+        # BTCUSDz/Binance bars carry a zero stored spread (trial
+        # feed publishes bid == ask). A zero there must never be
+        # modelled as free trading: the conservative configured
+        # floor applies until weekday samples replace it.
+        if canonical == "BTCUSD":
+            value = max(value, btc_floor)
+        return value
 
-    for sig_idx, direction in signals:
+    for signal in signals:
+        sig_idx, direction = signal[0], signal[1]
+        sig_stop = signal[2] if len(signal) > 2 else None
         entry_idx = sig_idx + 1
         if entry_idx >= len(m15) or entry_idx < free_at:
             continue
@@ -184,7 +196,21 @@ def simulate(m15, signals, atr_series, canonical, stop_mult,
         atr_value = float(atr_value)
         entry = float(m15[entry_idx]["open"])
 
-        if direction == "BUY":
+        if sig_stop is not None:
+            # Structural stop supplied by the candidate (C6). The
+            # target remains the fixed ATR multiple; risk is the
+            # actual stop distance, optionally capped in ATR terms.
+            stop = float(sig_stop)
+            if direction == "BUY" and stop >= entry:
+                continue
+            if direction == "SELL" and stop <= entry:
+                continue
+            if risk_cap_atr is not None \
+                    and abs(entry - stop) > risk_cap_atr * atr_value:
+                continue
+            target = entry + target_mult * atr_value \
+                if direction == "BUY" else entry - target_mult * atr_value
+        elif direction == "BUY":
             stop = entry - stop_mult * atr_value
             target = entry + target_mult * atr_value
         else:
@@ -229,19 +255,22 @@ def simulate(m15, signals, atr_series, canonical, stop_mult,
         cost = cost_mult * (
             (1.0 + SLIPPAGE_FRACTION) * spread_price(m15[entry_idx])
             + (1.0 + SLIPPAGE_FRACTION) * spread_price(m15[exit_idx])
-        ) * contract * lot + cost_mult * commission
+        ) * contract * lot + cost_mult * commission + fixed_add
 
         pnl = gross - cost
-        risk = stop_mult * atr_value * contract * lot
+        risk = abs(entry - stop) * contract * lot
 
         trades.append({
             "entry_time": m15[entry_idx]["time"],
             "exit_time": m15[exit_idx]["time"],
+            "entry_idx": entry_idx,
             "direction": direction,
             "entry": entry,
             "exit": exit_price,
+            "gross": gross,
             "pnl": pnl,
             "r": pnl / risk if risk > 0 else 0.0,
+            "gross_r": gross / risk if risk > 0 else 0.0,
             "year": datetime.fromtimestamp(
                 m15[entry_idx]["time"], tz=timezone.utc).year,
         })
@@ -277,38 +306,84 @@ def metrics(trades, equity_start=10000.0):
 
     gross_profit = sum(t["pnl"] for t in trades if t["pnl"] > 0)
     gross_loss = -sum(t["pnl"] for t in trades if t["pnl"] < 0)
+    raw_profit = sum(t.get("gross", t["pnl"]) for t in trades
+                     if t.get("gross", t["pnl"]) > 0)
+    raw_loss = -sum(t.get("gross", t["pnl"]) for t in trades
+                    if t.get("gross", t["pnl"]) < 0)
+    net_pf = (
+        round(gross_profit / gross_loss, 3) if gross_loss > 0 else None)
 
     return {
         "trades": len(trades),
         "net_pct": round((equity / equity_start - 1.0) * 100.0, 2),
         "max_dd_pct": round(max_dd, 2),
-        "profit_factor": (
-            round(gross_profit / gross_loss, 3) if gross_loss > 0 else None),
+        # profit_factor kept as the NET figure for log compatibility;
+        # gross/net are spelled out per the amended GATES.md.
+        "profit_factor": net_pf,
+        "net_profit_factor": net_pf,
+        "gross_profit_factor": (
+            round(raw_profit / raw_loss, 3) if raw_loss > 0 else None),
         "win_rate": round(wins / len(trades), 3),
         "avg_r": round(statistics.mean(t["r"] for t in trades), 3),
+        "avg_gross_r": round(
+            statistics.mean(t.get("gross_r", t["r"]) for t in trades), 3),
         "longest_loss_streak": longest_loss_streak,
         "equity_curve": curve,
     }
 
 
-def buy_and_hold(m15, canonical, cost_mult):
+def buy_and_hold(m15, canonical, cost_mult, fixed_add=0.0):
+    """
+    Two bases, always reported side by side:
+
+    - risk-sized: the fixed 0.01-lot economics on a 10,000 base,
+      comparable with the strategy rows;
+    - unlevered 1x: the instrument's own price return (what simply
+      holding the asset would have made), net of the same cost
+      model scaled to one contract unit. This is the number that
+      stops a bull market being mistaken for strategy skill.
+    """
     if len(m15) < 2:
         return {"trades": 0}
     point = _point(canonical)
     contract = _contract(canonical)
     entry = float(m15[0]["open"])
     exit_ = float(m15[-1]["close"])
-    spread_cost = cost_mult * (
-        float(m15[0].get("spread") or 0) * point
-        + float(m15[-1].get("spread") or 0) * point
-    ) * contract * 0.01
-    commission = cost_mult * float(
+
+    def spread_price(bar):
+        value = float(bar.get("spread") or 0) * point
+        if canonical == "BTCUSD":
+            value = max(value, float(
+                getattr(config, "BTCUSD_ASSUMED_SPREAD_FLOOR", 0.0) or 0.0))
+        return value
+
+    commission_per_lot = float(
         (getattr(config, "COMMISSION_PER_LOT_USD", {}) or {})
-        .get(canonical, 0.0)) * 0.01
-    pnl = (exit_ - entry) * contract * 0.01 - spread_cost - commission
+        .get(canonical, 0.0))
+
+    spread_cost = cost_mult * (
+        (1.0 + SLIPPAGE_FRACTION) * spread_price(m15[0])
+        + (1.0 + SLIPPAGE_FRACTION) * spread_price(m15[-1])
+    ) * contract * 0.01
+    commission = cost_mult * commission_per_lot * 0.01
+    pnl = (exit_ - entry) * contract * 0.01 - spread_cost \
+        - commission - fixed_add
+
+    gross_pct = (exit_ / entry - 1.0) * 100.0 if entry > 0 else 0.0
+    cost_pct = (
+        cost_mult * (
+            (1.0 + SLIPPAGE_FRACTION)
+            * (spread_price(m15[0]) + spread_price(m15[-1]))
+            + commission_per_lot / contract
+        ) / entry * 100.0
+        + (fixed_add / 0.01) / (contract * entry) * 100.0
+    ) if entry > 0 else 0.0
+
     return {
         "trades": 1,
         "net_pct": round(pnl / 10000.0 * 100.0, 3),
+        "unlevered_gross_pct": round(gross_pct, 2),
+        "unlevered_net_pct": round(gross_pct - cost_pct, 2),
         "note": f"entry {entry} exit {exit_}",
     }
 
@@ -327,8 +402,40 @@ def ma_baseline_signals(m15, fast_p=50, slow_p=200):
     return out
 
 
+DEFAULT_SCENARIOS = (
+    ("base", 1.0, 0.0),
+    ("+10", 1.0, 10.0),
+    ("+25", 1.0, 25.0),
+    ("+50", 1.0, 50.0),
+)
+
+
+def _sma(values, period):
+    out = [None] * len(values)
+    total = 0.0
+    for i, v in enumerate(values):
+        total += v
+        if i >= period:
+            total -= values[i - period]
+        if i >= period - 1:
+            out[i] = total / period
+    return out
+
+
+def phase_label(close, sma):
+    """GATES.md phase definition on the signal timeframe."""
+    if sma is None or sma <= 0:
+        return "range"
+    ratio = close / sma - 1.0
+    if ratio > 0.05:
+        return "bull"
+    if ratio < -0.05:
+        return "bear"
+    return "range"
+
+
 def run_symbol(canonical, root, fast_p=20, slow_p=50, stop_mult=1.5,
-               target_mult=3.0, cost_mults=(1.0, 2.0, 4.0),
+               target_mult=3.0, scenarios=DEFAULT_SCENARIOS,
                label="base", equiv_samples=40):
     m15 = hist.read_rows(canonical, "M15", root=root)
     h1 = hist.read_rows(canonical, "H1", root=root)
@@ -359,35 +466,53 @@ def run_symbol(canonical, root, fast_p=20, slow_p=50, stop_mult=1.5,
         "variants": {},
     }
 
-    for mult in cost_mults:
+    closes = [float(c["close"]) for c in m15]
+    sma200 = _sma(closes, 200)
+
+    for suffix, mult, add in scenarios:
         trades = simulate(m15, signals, atr_series, canonical,
-                          stop_mult, target_mult, mult)
+                          stop_mult, target_mult, mult, fixed_add=add)
+        for t in trades:
+            t["phase"] = phase_label(
+                closes[t["entry_idx"]], sma200[t["entry_idx"]])
+
         m = metrics(trades)
         curve = m.pop("equity_curve", [])
-        result["variants"][f"{label}@x{mult:g}"] = m
+        key = f"{label}@{suffix}"
+        result["variants"][key] = m
 
         # Yearly folds (reporting slices; parameters are fixed, so
         # every fold is out-of-sample by construction).
         by_year = {}
         for t in trades:
             by_year.setdefault(t["year"], []).append(t)
-        result["variants"][f"{label}@x{mult:g}"]["by_year"] = {
+        m["by_year"] = {
             y: {k: v for k, v in metrics(ts).items()
                 if k != "equity_curve"}
             for y, ts in sorted(by_year.items())
         }
 
+        by_phase = {}
+        for phase in ("bull", "range", "bear"):
+            ts = [t for t in trades if t["phase"] == phase]
+            if ts:
+                by_phase[phase] = {
+                    k: v for k, v in metrics(ts).items()
+                    if k != "equity_curve"}
+        m["by_phase"] = by_phase
+
         ma_trades = simulate(m15, ma_signals, atr_series, canonical,
-                             stop_mult, target_mult, mult)
+                             stop_mult, target_mult, mult,
+                             fixed_add=add)
         ma_m = metrics(ma_trades)
         ma_m.pop("equity_curve", None)
-        result["variants"][f"MA50/200@x{mult:g}"] = ma_m
+        result["variants"][f"MA50/200@{suffix}"] = ma_m
 
-        result["variants"][f"buyhold@x{mult:g}"] = buy_and_hold(
-            m15, canonical, mult)
+        result["variants"][f"buyhold@{suffix}"] = buy_and_hold(
+            m15, canonical, mult, fixed_add=add)
 
-        # Equity curve CSV for the base variant at 1x.
-        if mult == 1.0 and label == "base":
+        # Equity curve CSV for the base variant at base costs.
+        if suffix == "base" and label == "base":
             out_dir = os.path.join(
                 os.path.dirname(os.path.dirname(
                     os.path.abspath(__file__))), "reports")
@@ -437,18 +562,24 @@ def main(argv=None):
         return 1
 
     for name, m in result["variants"].items():
-        if "by_year" in m:
+        years = ""
+        phases = ""
+        summary = dict(m)
+        if "by_year" in summary:
             years = " ".join(
                 f"{y}:n={v.get('trades',0)}/"
                 f"{v.get('net_pct',0)}%/PF{v.get('profit_factor')}"
-                for y, v in m["by_year"].items())
-            summary = {k: v for k, v in m.items() if k != "by_year"}
-        else:
-            years = ""
-            summary = m
+                for y, v in summary.pop("by_year").items())
+        if "by_phase" in summary:
+            phases = " ".join(
+                f"{p}:n={v.get('trades',0)}/"
+                f"avgR{v.get('avg_r')}/netPF{v.get('net_profit_factor')}"
+                for p, v in summary.pop("by_phase").items())
         print(f"  {name}: {summary}")
         if years:
             print(f"    by_year: {years}")
+        if phases:
+            print(f"    by_phase: {phases}")
 
     if result.get("equity_csv"):
         print(f"  equity curve: {result['equity_csv']}")

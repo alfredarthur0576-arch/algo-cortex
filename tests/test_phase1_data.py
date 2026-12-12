@@ -223,6 +223,68 @@ with mock.patch.object(
 check("LIVE_TRADING is False in shipped config",
       config.LIVE_TRADING is False, str(config.LIVE_TRADING))
 
+section("7. MIG CHAT (per-symbol why / spread / week)")
+
+from mig import chat as mig_chat
+
+_snapshot = {
+    "engine_up": True,
+    "entries_enabled": True,
+    "prices": {"BTCUSD": 47700.0, "XAUUSD": 3731.9},
+    "decisions": {
+        "BTCUSD": {
+            "decision": "SIGNAL", "direction": "BUY",
+            "regime": {"regime": "TRENDING"},
+            "reasons": ["EMA 20/50 crossed up on closed M15"],
+            "blocking_rule": None,
+        },
+        "XAUUSD": {
+            "decision": "WAIT", "direction": None,
+            "regime": {"regime": "RANGING"},
+            "reasons": [], "blocking_rule": "SESSION_FILTER",
+            "gate_class": "SAFETY",
+            "reason": "trading session refused: market closed",
+        },
+    },
+    "open_positions": [{
+        "ticket": 555, "canonical": "BTCUSD", "direction": "BUY",
+        "lots": 0.01, "entry": 47700.0, "current": 47710.0,
+        "stop_loss": 47400.0, "take_profit": 48300.0,
+    }],
+    "spread": {
+        "BTCUSD": {"spread_points": 0, "spread_trustworthy": False},
+        "XAUUSD": {"spread_points": 20, "spread_trustworthy": True},
+    },
+    "tick_logger": {"rows_written": 120, "anomalies": 118},
+    "week": {"closed": 3, "wins": 1, "losses": 2, "net": -12.5},
+}
+
+_reply = mig_chat.respond("why did you take that BTC buy", _snapshot)
+check("why-trade names the BTC position and its stop/target",
+      "47700.00" in _reply["say"] and "47400.00" in _reply["say"],
+      _reply["say"])
+check("why-trade cites the engine's reason",
+      "crossed up" in _reply["say"], _reply["say"])
+
+_reply = mig_chat.respond("why are you not trading gold", _snapshot)
+check("why-not-gold names the blocking gate",
+      "SESSION_FILTER" in _reply["say"], _reply["say"])
+
+_reply = mig_chat.respond("what is the spread doing", _snapshot)
+check("spread answer flags untrusted BTC and anomaly count",
+      "UNTRUSTED" in _reply["say"] and "118" in _reply["say"],
+      _reply["say"])
+
+_reply = mig_chat.respond("how did you do this week", _snapshot)
+check("week answer reports the in-memory book",
+      "3 closed" in _reply["say"] and "-12.50" in _reply["say"],
+      _reply["say"])
+
+_reply = mig_chat.respond("hi mig", _snapshot)
+check("greeting answers as MiG",
+      _reply["say"] == "Hello, I'm here.", _reply["say"])
+
+
 print()
 print("=" * 64)
 print("%d passed, %d failed" % (_results["pass"], _results["fail"]))

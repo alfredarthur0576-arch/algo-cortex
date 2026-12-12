@@ -1236,15 +1236,22 @@ MT5_ROUTE_MAX_LOTS = 0.03
 #
 # BTCUSD_ASSUMED_SPREAD_FLOOR is in USD price units. BTCUSDz on this
 # trial server publishes bid == ask (spread 0, flagged untrustworthy).
-# Measured 2026-12-12 (Saturday, tools/cost_sampler.py,
-# data/cost_samples.csv): quoted spread 0.0, slippage 0.0 on the
-# frozen feed - so the measured spread component replaces the old
-# 5.0 assumption. Weekday samples from the spaced sampler may revise
-# this; until they exist, backtests run at 1x/2x/4x total cost and
-# the 2x line decides (docs/GATES.md). The live spread GATE still
-# refuses entries on an untrustworthy spread regardless - the floor
-# never bypasses the gate, it only prices modelled cost.
-BTCUSD_ASSUMED_SPREAD_FLOOR = 0.0
+# Saturday samples measured quoted spread 0.0 on a frozen feed -
+# measuring zero on a closed weekend says nothing about weekday
+# spread, so a conservative 5.0 floor stands until weekday samples
+# exist (owner decision 2026-12-12). Cost stress is ADDITIVE fixed
+# USD per round trip (+10/+25/+50), never multiplicative on this
+# zero. The live spread GATE still refuses entries on an
+# untrustworthy spread regardless - the floor never bypasses the
+# gate, it only prices modelled cost.
+BTCUSD_ASSUMED_SPREAD_FLOOR = 5.0
+
+# Magic number for cost-sampler probe trades (tools/cost_sampler.py).
+# Deliberately NOT the bot magic: sampler positions are excluded
+# from MiG's P/L, caps, journal and reconcile (the ledger counts
+# only MT5_MAGIC deals; the scanner's manual-close rule skips this
+# magic explicitly).
+COST_SAMPLER_MAGIC = 777001
 
 # Commission per lot (USD), per canonical, MEASURED from demo deals
 # (data/cost_samples.csv): BTCUSDz charged $0.09 on the entry deal of

@@ -639,6 +639,60 @@ def _mig_snapshot(now=None):
             )
         }
 
+    # The scanner's own decision rows cover route passes too (the
+    # paper autopilot's do not, and it is off while the route runs).
+    # Merge theirs underneath so MiG can answer per-symbol questions
+    # for whichever book actually traded.
+    for canonical, row in (getattr(scanner, "_decisions", {}) or {}).items():
+        if canonical in decisions or not isinstance(row, dict):
+            continue
+
+        decisions[canonical] = {
+            key: row.get(key) for key in (
+                "decision", "blocking_rule", "gate_class", "reason",
+                "quality_score", "quality_maximum", "regime", "score",
+                "skipped", "direction", "confidence", "reasons",
+            )
+        }
+
+    # Spread now, per symbol, from the same quotes the dashboard
+    # shows - plus the tick logger's counters (in-memory only).
+    spread = {}
+
+    for canonical, analysis in (scanner.results or {}).items():
+        quote = (analysis or {}).get("quote") or {}
+        spread[canonical] = {
+            "bid": quote.get("bid"),
+            "ask": quote.get("ask"),
+            "spread_points": quote.get("spread_points"),
+            "spread_trustworthy": quote.get("spread_trustworthy"),
+        }
+
+    try:
+        from data import tick_logger as _tick_logger
+
+        _logger = _tick_logger.get_logger()
+        tick_status = _logger.status() if _logger is not None else {}
+    except Exception:
+        tick_status = {}
+
+    # This week's closed paper book, from memory (broker.closed is
+    # loaded from disk by the broker at boot; nothing is read here).
+    week_start = now - 7 * 86400
+    week_records = [
+        record for record in broker.closed
+        if float(record.get("closed_at") or record.get("opened_at") or 0)
+        >= week_start
+    ]
+    week_profits = [float(record.get("profit") or 0)
+                    for record in week_records]
+    week = {
+        "closed": len(week_records),
+        "wins": sum(1 for value in week_profits if value > 0),
+        "losses": sum(1 for value in week_profits if value < 0),
+        "net": round(sum(week_profits), 2),
+    }
+
     safety = guard.full_report()
 
     # Calendar coverage is a warning, never a verdict. It is read here
@@ -696,6 +750,9 @@ def _mig_snapshot(now=None):
         "calendar": calendar_status,
         "news": news_status,
         "headlines": news_headlines,
+        "spread": spread,
+        "tick_logger": tick_status,
+        "week": week,
         "mt5_enabled": bool(getattr(config, "MT5_ENABLED", False)),
         "allow_live_account": bool(
             getattr(config, "ALLOW_LIVE_ACCOUNT", False)),
