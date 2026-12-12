@@ -152,6 +152,8 @@ def build_signal_plan(analysis, decision_threshold=None,
         "decision": "WAIT",
         "reasons": [],
         "learning": None,
+        "strategy_version": getattr(
+            config, "STRATEGY_VERSION_TAG", "ema_cross"),
     }
 
     # ---- ENTRY STRATEGY ---------------------------------------

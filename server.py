@@ -1022,6 +1022,8 @@ def _sync_status():
     base = {
         "checked_at": time.time(),
         "route_armed": armed,
+        "auto_close_enabled": bool(
+            getattr(config, "AUTO_CLOSE_ENABLED", True)),
         "paper": {
             "balance": round(float(broker.balance or 0), 2),
             "open_positions": len(broker.open_positions()),

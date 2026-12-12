@@ -1849,6 +1849,9 @@ class MT5Route:
                 take_profit=result.take_profit,
                 signal_id=signal_id,
                 setup_id=setup_id,
+                strategy_version=(
+                    (signal or {}).get("strategy_version")
+                    or getattr(config, "STRATEGY_VERSION_TAG", None)),
                 retcode=result.retcode,
                 retcode_comment=result.retcode_comment,
                 spread_points=spread_points,
@@ -1898,6 +1901,9 @@ class MT5Route:
                 "ticket": int(ticket),
                 "spread_points": spread_points,
                 "spread_pips": spread_pips,
+                "strategy_version": (
+                    (signal or {}).get("strategy_version")
+                    or getattr(config, "STRATEGY_VERSION_TAG", None)),
                 "first_order_hold": first_hold,
             },
         )

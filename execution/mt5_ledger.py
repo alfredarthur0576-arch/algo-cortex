@@ -412,7 +412,7 @@ class MT5Ledger:
                     setup_id=None, retcode=None, retcode_comment=None,
                     spread_points=None, spread_pips=None,
                     broker_stop_loss=None, broker_take_profit=None,
-                    now=None):
+                    now=None, strategy_version=None):
         """
         Record a fill the broker confirmed.
 
@@ -457,6 +457,7 @@ class MT5Ledger:
                 "take_profit": take_profit,
                 "signal_id": signal_id,
                 "setup_id": setup_id,
+                "strategy_version": strategy_version,
                 "opened_at": now,
                 "source": "route",
             })
@@ -502,6 +503,7 @@ class MT5Ledger:
                 "spread_pips": spread_pips,
                 "setup_id": setup_id,
                 "signal_id": signal_id,
+                "strategy_version": strategy_version,
                 "filled_at": now,
                 "status": "AWAITING_CONFIRMATION",
             }

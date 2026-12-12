@@ -965,6 +965,13 @@ ENTRY_STRATEGY_BY_INSTRUMENT = {
     "BTCUSD": "ema_cross",
 }
 
+# Strategy version stamped on every signal/order from this run.
+# Set to "ema_cross_plumbing_test" for the demo plumbing test
+# (owner instruction 2026-12-12): those trades validate plumbing
+# only and are EXCLUDED from all research evidence. Revert to
+# "ema_cross" when the plumbing test ends.
+STRATEGY_VERSION_TAG = "ema_cross_plumbing_test"
+
 # ---- Entry location ----
 #
 # How close to resistance or support counts as trading INTO it, in

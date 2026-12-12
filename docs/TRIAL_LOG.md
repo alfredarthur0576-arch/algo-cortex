@@ -411,6 +411,16 @@ keys in `config.py` (all scaled per 0.01 lot by
   episodes that end by stop-out rather than profit exit - for
   both arms, honestly, including if C9 is worse.
 
+## Plumbing test run (2026-12-12) — EXCLUDED FROM EVIDENCE
+- Owner-instructed demo plumbing test: route armed briefly to
+  verify end-to-end order flow. Every order from this run is tagged
+  `strategy_version="ema_cross_plumbing_test"` on the signal, the
+  route ledger record and the audit journal.
+- **Excluded from all research evidence**: not counted in any
+  variant, trial count outcome, or gate evaluation. ema_cross has
+  already failed the gate (above); plumbing fills prove only that
+  orders, stops, caps and the exit manager work mechanically.
+
 ## Execution-realism checks (2026-12-12)
 - Signals use closed bars only: donor generators read bar[i]
   close at bar i; entries fill at bar i+1 open. Stored broker
