@@ -294,6 +294,180 @@ def main():
         "account; the route re-proves DEMO before every send.",
         "no")
 
+    # ---- Manual-path cases (mocked backend; labelled simulated) ----
+    # These exercise core.manual.place_order_mt5's soft/hard gate
+    # split without sending: the backend seam is replaced by a
+    # recorder, the demo proof and quotes are fakes. The live
+    # cases above are the only ones that touched the demo account.
+    try:
+        import types as _types
+        from unittest import mock as _mock
+
+        from core import manual as _manual
+
+        _info = _types.SimpleNamespace(
+            volume_min=0.01, volume_max=200.0, volume_step=0.01,
+            trade_stops_level=0, trade_freeze_level=0, point=0.01,
+            digits=2)
+
+        class _FakeMT5:
+            def symbol_info(self, symbol):
+                return _info
+
+        def _quote(bid, ask):
+            return {
+                "bid": bid, "ask": ask, "mid": (bid + ask) / 2,
+                "time_msc": int(time.time() * 1000),
+                "spread_points": int((ask - bid) / 0.01),
+                "spread_trustworthy": True, "symbol": "BTCUSDz",
+            }
+
+        calls = []
+
+        def _fake_place(request):
+            calls.append(request)
+            return _types.SimpleNamespace(
+                ok=True, ticket=4242, broker_symbol="BTCUSDz",
+                lots=request.lots, entry=47000.5, reason="")
+
+        def _patches(quote, realised=0.0):
+            return [
+                _mock.patch.object(
+                    _manual, "_verify_demo",
+                    lambda: _types.SimpleNamespace(
+                        balance=10000.0, login=123)),
+                _mock.patch.object(
+                    _manual, "_quote_full", lambda c: quote),
+                _mock.patch.object(
+                    _manual, "_symbol_info_for",
+                    lambda c: (_FakeMT5(), "BTCUSDz", None)),
+                _mock.patch.object(_manual, "_backend_place", _fake_place),
+                _mock.patch.object(
+                    _manual, "_today_realised_usd",
+                    lambda m: realised),
+                _mock.patch.object(
+                    _manual, "_atr_value", lambda c, tf="M15": 100.0),
+            ]
+
+        def _run(patches, fn):
+            for p in patches:
+                p.start()
+            try:
+                return fn()
+            finally:
+                for p in reversed(patches):
+                    p.stop()
+
+        # Soft override: wide spread -> confirmation -> reduced fill.
+        calls.clear()
+        wide = _quote(47000.0, 47500.0)
+        proposal = _run(_patches(wide), lambda: _manual.place_order_mt5(
+            "BTCUSD", "BUY", lots=0.03, stop_loss=46850.0,
+            take_profit=47300.0))
+        confirmed = dict(proposal.get("proposal") or {})
+        confirmed["soft_reasons"] = proposal.get("soft_reasons")
+        executed = _run(_patches(wide), lambda: _manual.place_order_mt5(
+            "BTCUSD", "BUY", lots=0.03, stop_loss=46850.0,
+            take_profit=47300.0, confirmed=confirmed))
+        record(
+            "soft gate override (simulated)",
+            "wide-spread manual BUY, then confirm reduced size",
+            f"first: needs_confirmation={proposal.get('kind')} "
+            f"reduced={confirmed.get('lots')}; confirmed ok="
+            f"{executed.get('ok')} sent_lots="
+            f"{calls[0].lots if calls else None}",
+            "MiG explained the spread block and offered half size "
+            "(capped by the 1% risk cap); on confirmation it "
+            "re-checked price/spread and sent the reduced order.",
+            "Wait for spread to normalise, or accept reduced size.",
+            "simulated fill (mocked backend)")
+
+        # Hard gate: daily loss cap.
+        calls.clear()
+        refused = _run(_patches(_quote(47000.0, 47001.0), realised=-5000.0),
+                       lambda: _manual.place_order_mt5(
+                           "BTCUSD", "BUY", lots=0.01,
+                           stop_loss=46850.0, take_profit=47300.0))
+        record(
+            "hard gate: daily loss cap (simulated)",
+            "manual BUY with realised losses past the 4% cap",
+            f"ok={refused.get('ok')} reason={refused.get('reason')!r}",
+            "MiG refuses outright - the daily loss cap is hard "
+            "and has no override at any size.",
+            "Stop for the day; the cap resets at UTC midnight.",
+            "no")
+
+        # No-stop proposal flow.
+        calls.clear()
+        proposal = _run(_patches(_quote(47000.0, 47001.0)),
+                        lambda: _manual.place_order_mt5(
+                            "BTCUSD", "BUY", lots=0.01,
+                            stop_loss=None, take_profit=None))
+        record(
+            "no-stop proposal flow (simulated)",
+            "manual BUY with no stop and no target",
+            f"needs_confirmation={proposal.get('kind')} "
+            f"proposed_stop={(proposal.get('proposal') or {}).get('stop_loss')}",
+            "MiG proposes a 1.5xATR stop (3.0xATR target) and asks "
+            "for confirmation instead of dead-ending. The stop "
+            "itself is never waived.",
+            "Confirm the proposal or send your own stop price.",
+            "no (proposal only)")
+
+        # Expired confirmation (server pending store).
+        try:
+            import server as _app_server
+
+            token = _app_server._manual_pending_create(
+                {"kind": "stop_proposal", "canonical": "BTCUSD"})
+            _app_server._MANUAL_PENDING[token]["expires_at"] = \
+                time.time() - 1
+            _taken, error = _app_server._manual_pending_take(token)
+            record(
+                "expired confirmation (simulated)",
+                "redeem a 60s confirmation token after expiry",
+                f"taken={_taken} error={error!r}",
+                "MiG refuses the stale confirmation and asks for "
+                "a fresh order at the current price.",
+                "Re-submit the order; proposals are repriced "
+                "every time.",
+                "no")
+        except Exception as error:
+            record(
+                "expired confirmation (simulated)",
+                "redeem a 60s confirmation token after expiry",
+                f"harness error: {error}",
+                "see simulated-case note in the script",
+                "re-submit the order",
+                "no")
+
+        # Price moved during confirmation.
+        calls.clear()
+        moved = _quote(47200.0, 47201.0)
+        refused = _run(_patches(moved), lambda: _manual.place_order_mt5(
+            "BTCUSD", "BUY", lots=0.01,
+            confirmed={
+                "stop_loss": 46850.5, "take_profit": 47300.5,
+                "price_at_proposal": 47000.5, "atr": 100.0}))
+        record(
+            "price moved during confirmation (simulated)",
+            "confirm a proposal after price moved 200 (2xATR)",
+            f"ok={refused.get('ok')} reason={refused.get('reason')!r}",
+            "MiG aborts: the proposed levels no longer describe "
+            "this market. Nothing was sent.",
+            "Place a fresh order at the current price.",
+            "no")
+
+    except Exception as error:
+        record(
+            "manual-path simulated cases",
+            "mocked manual MT5 flow",
+            f"harness error: {error}",
+            "see script output",
+            "run tools/rejection_matrix.py with the app imports "
+            "available",
+            "no")
+
     mt5.shutdown()
 
     out_dir = os.path.join(os.path.dirname(
