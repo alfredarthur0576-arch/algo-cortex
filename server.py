@@ -88,6 +88,7 @@ _MIG_PENDING = mig_chat.Pending()
 # stays pure - it only asks and relays.
 _MANUAL_PENDING = {}
 _MANUAL_ALERTS = []
+_VIEW_CACHE = {}
 _MANUAL_CONFIRM_TTL_SECONDS = 60
 
 
@@ -803,6 +804,59 @@ def _mig_snapshot(now=None):
             }
     except Exception:
         views, level_lines, pattern_lines = {}, {}, {}
+
+    # Routed symbols the scanner is not covering right now (BTCUSD
+    # while the route is disarmed) still answer analyse/why from a
+    # 60-second cached on-demand analysis. The cache bounds the cost
+    # to at most one extra analysis per symbol per minute.
+    try:
+        from execution.mt5_autopilot import route_canonicals
+
+        for canonical in route_canonicals():
+            if canonical in views:
+                continue
+            cached = _VIEW_CACHE.get(canonical)
+            if cached is not None and time.time() - cached[0] < 60:
+                analysis = cached[1]
+            else:
+                from analysis import analyse_instrument as _analyse
+
+                analysis = _analyse(canonical)
+                _VIEW_CACHE[canonical] = (time.time(), analysis)
+            if not isinstance(analysis, dict) or analysis.get("error"):
+                continue
+            from analysis.view import build_view as _build_view2
+
+            views[canonical] = _build_view2(
+                analysis, decision=decisions.get(canonical))
+            kl = analysis.get("key_levels") or {}
+            nearest = []
+            for side in ("support", "resistance"):
+                lvl = kl.get(side) or {}
+                if lvl.get("price") is not None:
+                    nearest.append({
+                        "type": lvl.get("type"),
+                        "price": lvl.get("price"),
+                        "score": lvl.get("score"),
+                        "source": lvl.get("source"),
+                    })
+            if nearest:
+                level_lines[canonical] = nearest
+            _setup = ((analysis.get("timeframes") or {}).get("M15") or {})
+            pattern_lines[canonical] = {
+                "triggers": [
+                    p.get("name")
+                    for p in (_setup.get("trigger_patterns") or [])
+                    if isinstance(p, dict) and p.get("name")
+                ],
+                "current": (
+                    _setup.get("current_pattern") or {}
+                ).get("name") if isinstance(
+                    _setup.get("current_pattern"), dict)
+                else _setup.get("current_pattern"),
+            }
+    except Exception:
+        pass
 
     safety = guard.full_report()
 
