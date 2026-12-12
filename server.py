@@ -668,6 +668,27 @@ def _mig_snapshot(now=None):
             "spread_trustworthy": quote.get("spread_trustworthy"),
         }
 
+    # Routed symbols the scanner is not covering right now (e.g.
+    # BTCUSD while the route is disarmed and the paper universe is
+    # gold-only) still get a live quote read, so the spread answer
+    # covers every instrument the route may trade.
+    try:
+        from data import fetcher as _fetcher
+        from execution.mt5_autopilot import route_canonicals
+
+        for canonical in route_canonicals():
+            if canonical in spread:
+                continue
+            quote = _fetcher.quote(canonical) or {}
+            spread[canonical] = {
+                "bid": quote.get("bid"),
+                "ask": quote.get("ask"),
+                "spread_points": quote.get("spread_points"),
+                "spread_trustworthy": quote.get("spread_trustworthy"),
+            }
+    except Exception:
+        pass
+
     try:
         from data import tick_logger as _tick_logger
 
