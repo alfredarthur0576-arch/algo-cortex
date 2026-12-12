@@ -260,9 +260,14 @@ if gold.get("ok"):
             f"stated {actual}, computed {expected:.2f}",
         )
 
-    # One row of the ladder must agree with a manual sizing request.
+    # One row of the ladder must agree with a manual sizing request
+    # at the PANEL's balance. (The panel is served by the app
+    # process, whose paper balance need not equal this test
+    # process's isolated balance - comparing across balances here
+    # measured the difference between two accounts, not the sizer.)
     row = gold["lot_ladder"][3]
-    manual_lots = m.risk_lots("XAUUSD", row["pips"])
+    manual_lots = m.risk_lots(
+        "XAUUSD", row["pips"], account_balance=gold["balance"])
 
     check("the ladder and the sizer agree",
           abs(manual_lots - row["lots"]) < 0.01,

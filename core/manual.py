@@ -215,40 +215,45 @@ def validate_order(canonical, direction, lots, stop_loss, take_profit,
             f"and slippage would close this before it moves."
         ), None
 
-    # A take profit is not optional either. A trade is a plan with a
-    # defined risk AND a defined reward; without the reward leg the
-    # exit is whatever the market happens to do, which is not a plan.
-    if take_profit in (None, "", 0, 0.0):
-        return False, (
-            "A take profit is required. Every position must define "
-            "both its stop loss and its target before it opens."
-        ), None
-
-    try:
-        take_profit = float(take_profit)
-    except (TypeError, ValueError):
-        return False, "Take profit must be a number.", None
-
-    if direction == "BUY" and take_profit <= price:
-        return False, (
-            f"A BUY take profit must sit above the entry. Entry is "
-            f"{price:.{digits}f}, your target is "
-            f"{take_profit:.{digits}f}."
-        ), None
-
-    if direction == "SELL" and take_profit >= price:
-        return False, (
-            f"A SELL take profit must sit below the entry. Entry "
-            f"is {price:.{digits}f}, your target is "
-            f"{take_profit:.{digits}f}."
-        ), None
-
-    # Reward:risk is checked but only warned about, not blocked.
-    # A user placing a 0.3R scalping trade on purpose should not be
-    # stopped by a ratio rule meant for automatic entries. The
-    # warning goes back to the caller so it can be displayed.
+    # A take profit is different from a stop loss. The stop is
+    # mandatory everywhere (hard rule, no exceptions). A missing
+    # target is warned about, not blocked, at THIS layer: the MT5
+    # manual flow proposes an ATR target and requires confirmation
+    # before sending (the broker send site still refuses a missing
+    # target), while the paper manual panel may open stop-only
+    # positions deliberately. Silently refusing here was a dead
+    # end with no offered fix.
     warning = None
     reward_risk = None
+
+    if take_profit in (None, "", 0, 0.0):
+        take_profit = None
+        warning = (
+            "No take profit set. In the MT5 manual flow MiG will "
+            "propose an ATR target (3x ATR) for confirmation before "
+            "sending; a stop-only paper position relies on the stop "
+            "alone for its exit."
+        )
+
+    else:
+        try:
+            take_profit = float(take_profit)
+        except (TypeError, ValueError):
+            return False, "Take profit must be a number.", None
+
+        if direction == "BUY" and take_profit <= price:
+            return False, (
+                f"A BUY take profit must sit above the entry. Entry is "
+                f"{price:.{digits}f}, your target is "
+                f"{take_profit:.{digits}f}."
+            ), None
+
+        if direction == "SELL" and take_profit >= price:
+            return False, (
+                f"A SELL take profit must sit below the entry. Entry "
+                f"is {price:.{digits}f}, your target is "
+                f"{take_profit:.{digits}f}."
+            ), None
 
     if take_profit:
         reward_risk = abs(take_profit - price) / stop_distance

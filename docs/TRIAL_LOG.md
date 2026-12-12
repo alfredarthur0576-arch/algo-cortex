@@ -258,6 +258,89 @@ daily), plus XAU/BTC rows from the reruns. 11 markets each.
   is mechanically C3 here. Recorded as a null variant; counted
   as trials.
 
+## Preregistration — Track B analysis layer (2026-12-12, before building)
+
+Exact parameters for Items B-F and the Item H ablation. Frozen
+before any run; changing any number below after seeing results
+requires a new dated entry here and counts as a new variant.
+
+### F. Confluence score (equal weights, 0/1/2 per component, max 10)
+1. Trend alignment (from C): 2 = aligned with the trade direction
+   and |alignment| >= 0.6; 1 = direction matches weakly or trend
+   is range; 0 = opposed.
+2. Level proximity: 2 = nearest scored level in the entry
+   direction within 0.5xATR; 1 = within 1.0xATR; 0 = farther.
+3. Pattern (E): 2 = aligned trigger pattern at a scored level in
+   the HTF trend direction; 1 = aligned pattern anywhere; 0 = none
+   or opposing.
+4. Regime: 2 = TRENDING aligned with direction; 1 = RANGING;
+   0 = opposite trend or chaos.
+5. Costs: 2 = effective spread <= 0.25xATR; 1 = <= 0.5xATR;
+   0 = wider. (BTC effective spread = max(measured, 5.0 floor).)
+
+### B. Bias / grade / tradeable
+- Bias: bullish if alignment score > +0.2, bearish if < -0.2, else
+  neutral (alignment from C, signed -1..1).
+- Grade: A = confluence >= 8; B = 5-7; C = <= 4.
+- tradeable_now: mirrors the latest gate verdict when a decision
+  row exists (ok/pass), else False with reason "no verdict yet".
+  "wait" (C grade / NO_SETUP) is a valid answer; nothing forces a
+  trade. B/F are analysis-only: **no automatic decision changes**
+  on the basis of this layer unless the owner approves after the
+  ablation (owner rule 6).
+
+### C. Structure engine v2 (NEW candidate family, not C6)
+- Swing multiple: **1.0 x ATR(14)** zigzag retracement on the same
+  timeframe. A swing high confirms when a later bar closes at
+  least 1.0xATR below the running extreme (mirror for lows).
+  Swings are usable only from their confirmation bar onward.
+- Labels: successive confirmed highs = HH/LH, lows = HL/LL.
+- Trend per timeframe from the last two confirmed pivots of each
+  type (HH+HL up, LL+LH down, else range), read on D1, H4, H1.
+- Alignment score = (2*D1 + 2*H4 + 1*H1 signed values) / 5,
+  each +1 up / -1 down / 0 range.
+- BOS: close beyond last confirmed swing in trend direction.
+  CHoCH: close beyond last confirmed swing against the trend.
+- The Track A C6 fractal-5 rules remain a frozen historical
+  trial; its numbers are never reused for this engine.
+
+### D. Key levels
+- Previous UTC day/week/month high/low from daily bars.
+- Round numbers: gold step 50 (major 100), BTC step 1000
+  (major 5000), nearest two above and below price.
+- Swing clusters within 0.25xATR (setup timeframe).
+- Score = touches x recency, recency = 1 / (1 + age_days/30) from
+  the last touch timestamp. Zones are the cluster ranges.
+
+### E. Candlestick patterns (ATR-relative, exact)
+range_vs_atr = bar range / ATR(14) on the same timeframe.
+- doji: body <= 0.10 x range AND range >= 0.5 x ATR
+- hammer: lower wick >= 2 x body, upper wick <= 0.5 x body,
+  range >= 0.5 x ATR (body 0 falls to pin bar)
+- shooting star: mirrored hammer
+- pin bar: dominant wick >= 60% of range, body <= 40% of range,
+  range >= 0.5 x ATR
+- engulfing: body fully engulfs prior body (opposite colours),
+  range >= 0.8 x ATR
+- inside bar: high < prior high AND low > prior low (strict)
+Trigger rule (confluence component 3): a pattern counts as a
+trigger only at a scored level (within 1.0xATR) AND in the
+higher-timeframe trend direction; elsewhere it is logged as
+informational only.
+
+### H. Ablation protocol (structure -> +levels -> +patterns)
+- S0 structure-only: entries on BOS/CHoCH-aligned swing breaks
+  from the v2 engine (spec at build time, frozen in the run log).
+- S1 = S0 + level filter (entry within 1.0xATR of a scored level).
+- S2 = S1 + pattern trigger required (E rules above).
+- Datasets: XAUUSD broker H4, BTCUSD Binance H4. Costs: corrected
+  price-terms stress, base + middle levels reported. Metrics per
+  amended GATES.md incl. phase splits. Every S-variant counts as
+  a trial; the penalty tier at ablation start is >25 variants
+  (PF >= 1.5 and positive every year) per GATES.md.
+- Neighbours for the v2 engine (swing multiple 0.75 / 1.25) run
+  ONLY if a base variant first passes the amended gate.
+
 ## Execution-realism checks (2026-12-12)
 - Signals use closed bars only: donor generators read bar[i]
   close at bar i; entries fill at bar i+1 open. Stored broker
