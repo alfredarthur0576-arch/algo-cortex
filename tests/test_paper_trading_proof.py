@@ -159,15 +159,15 @@ def test_the_daily_loss_cap_blocks_an_entry_in_paper_mode():
                 stop_loss=4100.0, take_profit=4200.0)
         check("risk: the first entry is allowed", first is not None)
 
-        for _ in range(3):
-            gov.record_trade_closed(-100.0)
+        for _ in range(2):
+            gov.record_trade_closed(-200.0)
 
         with mock.patch.object(gov_mod, "get_governor", lambda: gov):
             blocked = broker.open_position(
                 "XAUUSD", "BUY", 0.02, 4150.0,
                 stop_loss=4100.0, take_profit=4200.0)
 
-        check("risk: the 3% daily cap BLOCKS the next entry", blocked is None,
+        check("risk: the 4% daily cap BLOCKS the next entry", blocked is None,
               "a position was opened past the daily limit")
         check("risk: and the open one is not liquidated",
               len(broker.open_positions()) == 1)

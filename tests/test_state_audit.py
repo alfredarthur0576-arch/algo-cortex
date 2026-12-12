@@ -403,12 +403,12 @@ def test_an_orphan_does_not_change_daily_loss_arithmetic():
     """
     from risk.governor import daily_loss_verdict
 
-    check("daily loss: exactly the 300 ceiling blocks",
-          daily_loss_verdict(-300.0, 10000.0)[0] is False)
+    check("daily loss: exactly the 400 ceiling blocks",
+          daily_loss_verdict(-400.0, 10000.0)[0] is False)
     check("daily loss: past the ceiling blocks",
-          daily_loss_verdict(-300.01, 10000.0)[0] is False)
+          daily_loss_verdict(-400.01, 10000.0)[0] is False)
     check("daily loss: inside it does not",
-          daily_loss_verdict(-299.99, 10000.0)[0] is True)
+          daily_loss_verdict(-399.99, 10000.0)[0] is True)
     check("daily loss: an unknown balance blocks",
           daily_loss_verdict(0.0, None)[0] is False)
 

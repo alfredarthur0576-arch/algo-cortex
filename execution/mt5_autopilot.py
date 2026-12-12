@@ -16,12 +16,13 @@ book:
 
     exact server          Exness-MT5Trial10, in addition to DEMO
     flat start            no positions and no pending orders
-    one position          at most one bot-owned position ever
+    position cap          at most 40 bot-owned positions open at once
     one per setup         one confirmed fill per setup identity, persisted
-    fixed size            exactly 0.01 lots; a larger request is refused
+    fixed size            submitted at exactly 0.01 lots; a request
+                          above the 0.03 cap is refused
     broker-held exit      stop loss and take profit are mandatory
     first order hold      the first confirmed fill waits for confirmation
-    risk ledger           3% daily loss, 20 trades, 4 losses in a row
+    risk ledger           4% daily loss, 40 trades, 4 losses in a row
     standard profile      no explorer or experiment profile may be active
     phone account         a configured phone login refuses to arm
     fail closed           missing, stale or unreconciled data refuses
@@ -546,10 +547,14 @@ class MT5Route:
         fixed = float(getattr(config, "MT5_ROUTE_FIXED_LOTS", 0) or 0)
         cap = float(getattr(config, "MT5_ROUTE_MAX_LOTS", 0) or 0)
 
+        # Approved profile since 2026-12-12: orders SUBMIT at the
+        # fixed 0.01 lot, and no request above the 0.03 cap is
+        # accepted. Any other pair is refused rather than resolved.
         self._check(
-            checks, "Fixed 0.01 lot",
-            fixed == 0.01 and cap == 0.01,
-            f"Fixed {fixed}, cap {cap}. Both must be 0.01.",
+            checks, "Fixed 0.01 lot, cap 0.03",
+            fixed == 0.01 and cap == 0.03,
+            f"Fixed {fixed}, cap {cap}. Approved profile is fixed "
+            "0.01, cap 0.03.",
         )
 
         # Standard profile only. The explorer relaxes gates and the
@@ -841,7 +846,11 @@ class MT5Route:
                 typical = float(getattr(
                     config, "MT5_ROUTE_TYPICAL_STOP_DISTANCE", 0) or 0)
                 contract = float(facts["contract_size"] or 0)
-                risk_usd = typical * contract * cap
+                # The submitted size is the FIXED lot (0.01), not the
+                # cap: the cap is only the largest acceptable request.
+                # Reporting risk at the cap would overstate every
+                # order the route actually sends.
+                risk_usd = typical * contract * fixed
 
                 if balance_now > 0 and contract > 0 and risk_usd > 0:
                     pct = 100.0 * risk_usd / balance_now
@@ -856,7 +865,8 @@ class MT5Route:
                     )
                     stop_risk = {
                         "typical_stop_distance": round(typical, 4),
-                        "lots": cap,
+                        "lots": fixed,
+                        "cap_lots": cap,
                         "contract_size": contract,
                         "risk_usd": round(risk_usd, 2),
                         "balance": round(balance_now, 2),
@@ -871,8 +881,9 @@ class MT5Route:
                     self._check(
                         checks, "Stop-risk budget", True,
                         f"Typical stop {typical:.4f} x {contract:g} x "
-                        f"{cap} = ${risk_usd:.2f} at 0.01 lots = "
-                        f"{pct:.1f}% of ${balance_now:.2f}; 3% daily "
+                        f"{fixed} = ${risk_usd:.2f} at {fixed} lots = "
+                        f"{pct:.1f}% of ${balance_now:.2f}; "
+                        f"{float(config.MAX_DAILY_LOSS_PERCENT):g}% daily "
                         f"limit ${daily_limit:.2f}; MAX_STOP_RISK "
                         f"{config.MT5_ROUTE_MAX_STOP_RISK_PERCENT:.0f}% "
                         f"= ${stop_cap:.2f}.",
@@ -1111,7 +1122,7 @@ class MT5Route:
                 "ok": True,
                 "reason": (
                     "Exness DEMO route started. The next qualifying "
-                    "XAUUSD signal may open one position of exactly "
+                    "XAUUSD signal may open a position of exactly "
                     f"{getattr(config, 'MT5_ROUTE_FIXED_LOTS', config.MT5_ROUTE_MAX_LOTS)} "
                     "lots. The first confirmed ticket is held for your "
                     "confirmation before any second entry. No position "
@@ -1356,25 +1367,28 @@ class MT5Route:
 
         The route does not resize a larger request down to the cap:
         that would hide that the strategy asked for more risk than the
-        operator approved. A request above 0.01 is refused outright.
-        A valid request is always submitted at the fixed 0.01 lot.
+        operator approved. A request above the cap (0.03) is refused
+        outright. A valid request is always submitted at the fixed
+        0.01 lot: the cap bounds what may be ASKED, the fixed lot is
+        what is SENT.
         """
-        cap = float(getattr(config, "MT5_ROUTE_MAX_LOTS", 0.01))
+        cap = float(getattr(config, "MT5_ROUTE_MAX_LOTS", 0.03))
         fixed = float(getattr(config, "MT5_ROUTE_FIXED_LOTS", cap))
 
-        if fixed != cap:
+        if fixed > cap:
             raise LedgerError(
                 "LOT_CONFIG_MISMATCH",
                 f"MT5_ROUTE_FIXED_LOTS is {fixed}, but "
                 f"MT5_ROUTE_MAX_LOTS is {cap}. Refusing a size whose "
-                "ceiling and fixed value disagree.",
+                "fixed value exceeds its ceiling.",
             )
 
-        if fixed != 0.01 or cap != 0.01:
+        if fixed != 0.01 or cap != 0.03:
             raise LedgerError(
                 "LOT_CONFIG_NOT_APPROVED",
-                f"The route's approved size is 0.01, but config says "
-                f"fixed {fixed} and cap {cap}. Refusing.",
+                f"The route's approved sizes are fixed 0.01 and cap "
+                f"0.03, but config says fixed {fixed} and cap {cap}. "
+                "Refusing.",
             )
 
         try:
@@ -1733,14 +1747,16 @@ class MT5Route:
         # A fill larger than the approved size is a broker/book
         # anomaly, not a reason to send another. It is recorded and
         # then halts new entries so the operator can reconcile it.
-        over_cap = actual_lots > float(
-            getattr(config, "MT5_ROUTE_MAX_LOTS", 0.01)
-        ) + 1e-9
+        _approved_cap = float(
+            getattr(config, "MT5_ROUTE_MAX_LOTS", 0.03)
+        )
+        over_cap = actual_lots > _approved_cap + 1e-9
 
         if over_cap:
             reason = (
                 f"The broker filled {actual_lots} lots on ticket "
-                f"{int(ticket)}, above the approved 0.01. The route "
+                f"{int(ticket)}, above the approved cap "
+                f"{_approved_cap:g}. The route "
                 "halts new entries until this is reviewed."
             )
 
@@ -2152,11 +2168,12 @@ class MT5Route:
                 "last_decisions": self.last_decisions,
                 "note": (
                     "EXNESS DEMO is a separate venue from PAPER "
-                    "SIMULATOR. Every order is exactly 0.01 lots, one "
-                    "position, one per setup, with broker-held SL and "
-                    "TP. The first confirmed ticket is held for your "
-                    "confirmation before any second entry. START sends "
-                    "no order."
+                    "SIMULATOR. Every order is submitted at exactly "
+                    "0.01 lots (requests above the 0.03 cap are "
+                    "refused), one position per setup, with "
+                    "broker-held SL and TP. The first confirmed "
+                    "ticket is held for your confirmation before any "
+                    "second entry. START sends no order."
                 ),
             }
 

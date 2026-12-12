@@ -361,8 +361,8 @@ def test_settings_unchanged():
     check("RISK_PER_TRADE_PERCENT is still 0.5",
           config.RISK_PER_TRADE_PERCENT == 0.5,
           str(config.RISK_PER_TRADE_PERCENT))
-    check("MAX_DAILY_LOSS_PERCENT is still 3.0",
-          config.MAX_DAILY_LOSS_PERCENT == 3.0,
+    check("MAX_DAILY_LOSS_PERCENT is 4.0",
+          config.MAX_DAILY_LOSS_PERCENT == 4.0,
           str(config.MAX_DAILY_LOSS_PERCENT))
     check("MT5_ENABLED is still False", config.MT5_ENABLED is False)
     check("ALLOW_LIVE_ACCOUNT is still False",

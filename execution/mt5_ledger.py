@@ -818,7 +818,7 @@ class MT5Ledger:
             ),
             "trades_today": int(trades_today or 0),
             "max_daily_trades": int(
-                getattr(config, "MT5_ROUTE_MAX_DAILY_TRADES", 20)
+                getattr(config, "MT5_ROUTE_MAX_DAILY_TRADES", 40)
             ),
             "consecutive_losses": int(
                 self.state.get("consecutive_losses") or 0
@@ -965,7 +965,7 @@ class MT5Ledger:
 
         open_count = int(snapshot.get("open_positions") or 0)
         max_positions = int(
-            getattr(config, "MT5_ROUTE_MAX_POSITIONS", 1)
+            getattr(config, "MT5_ROUTE_MAX_POSITIONS", 40)
         )
 
         # This gate is about an impossible book, not about being full.

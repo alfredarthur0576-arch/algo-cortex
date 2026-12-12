@@ -312,8 +312,8 @@ check("the gold lot cap is 0.20",
       abs(float(caps.cap_for("XAUUSD")) - 0.20) < 1e-9,
       str(caps.cap_for("XAUUSD")))
 
-check("max daily loss is still 3.0%",
-      abs(float(config.MAX_DAILY_LOSS_PERCENT) - 3.0) < 1e-9)
+check("max daily loss is 4.0%",
+      abs(float(config.MAX_DAILY_LOSS_PERCENT) - 4.0) < 1e-9)
 
 check("max consecutive losses is still 4",
       config.MAX_CONSECUTIVE_LOSSES == 4)

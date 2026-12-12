@@ -564,12 +564,12 @@ def test_unchanged():
 
     check("MT5 is still off", config.MT5_ENABLED is False)
 
-    check("loss limits are untouched",
-          config.MAX_DAILY_LOSS_PERCENT == 3.0
+    check("loss limits are at approved values",
+          config.MAX_DAILY_LOSS_PERCENT == 4.0
           and config.MAX_CONSECUTIVE_LOSSES == 4)
 
     check("exposure protection is still on",
-          config.MAX_OPEN_POSITIONS == 6)
+          config.MAX_OPEN_POSITIONS == 40)
 
 
 # ============================================================

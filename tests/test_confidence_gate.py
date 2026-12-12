@@ -277,8 +277,8 @@ def test_the_change_is_strategy_only():
     check("safety: MT5 is off", config.MT5_ENABLED is False)
     check("safety: live accounts are not permitted",
           config.ALLOW_LIVE_ACCOUNT is False)
-    check("safety: the daily loss cap is untouched",
-          config.MAX_DAILY_LOSS_PERCENT == 3.0,
+    check("safety: the daily loss cap is the approved 4.0%",
+          config.MAX_DAILY_LOSS_PERCENT == 4.0,
           str(config.MAX_DAILY_LOSS_PERCENT))
     check("safety: risk per trade is untouched",
           config.RISK_PER_TRADE_PERCENT == 0.5,

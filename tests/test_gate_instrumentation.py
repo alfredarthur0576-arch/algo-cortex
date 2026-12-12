@@ -134,7 +134,7 @@ def test_instrumentation_does_not_move_any_threshold():
     check("unchanged: MT5 disabled", config.MT5_ENABLED is False)
     check("unchanged: live accounts prohibited",
           config.ALLOW_LIVE_ACCOUNT is False)
-    check("unchanged: daily loss cap", config.MAX_DAILY_LOSS_PERCENT == 3.0)
+    check("approved: daily loss cap is 4.0%", config.MAX_DAILY_LOSS_PERCENT == 4.0)
     check("unchanged: risk per trade", config.RISK_PER_TRADE_PERCENT == 0.5)
     check("unchanged: entry location tolerance",
           config.ENTRY_LOCATION_ATR == 0.35)

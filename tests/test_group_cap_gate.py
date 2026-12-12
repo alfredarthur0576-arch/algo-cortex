@@ -122,7 +122,7 @@ def _row(canonical="XAUUSD", decision="SIGNAL", blocking_rule=None):
 @test
 def test_the_cap_has_a_name_and_a_home():
     check("config owns the value",
-          config.MAX_POSITIONS_PER_GROUP == 2,
+          config.MAX_POSITIONS_PER_GROUP == 40,
           str(config.MAX_POSITIONS_PER_GROUP))
     check("scanner still exposes the old attribute name",
           scanner.MAX_POSITIONS_PER_GROUP == config.MAX_POSITIONS_PER_GROUP)
@@ -152,17 +152,20 @@ def test_it_is_kept_and_never_relaxed_by_the_explorer():
 @test
 def test_a_third_position_in_the_same_group_is_refused_by_name():
     with Book() as bk:
-        Book.open_gold(bk)
-        Book.open_gold(bk)
+        for _ in range(config.MAX_POSITIONS_PER_GROUP):
+            Book.open_gold(bk)
 
         allowed, reason = scanner.may_open_with_exposure("XAUUSD")
-        check("third gold: REFUSED", allowed is False, str(reason))
-        check("third gold: the reason is NAMED GROUP_CAP",
+        check("beyond-cap gold: REFUSED", allowed is False, str(reason))
+        check("beyond-cap gold: the reason is NAMED GROUP_CAP",
               str(reason).startswith("GROUP_CAP:"), str(reason)[:80])
-        check("third gold: it names the group and the limit",
-              "metals" in reason and "maximum is 2" in reason,
+        check("beyond-cap gold: it names the group and the limit",
+              "metals" in reason
+              and ("maximum is %d" % config.MAX_POSITIONS_PER_GROUP)
+              in reason,
               str(reason)[:140])
-        check("third gold: and it says the same-direction cap does not help",
+        check("beyond-cap gold: and it says the same-direction cap "
+              "does not help",
               "whatever the same-direction cap allows" in reason,
               str(reason)[-90:])
 
@@ -181,9 +184,10 @@ def test_the_first_and_second_are_allowed():
         allowed, reason = scanner.may_open_with_exposure("XAUUSD")
         check("second gold: allowed", allowed is True, str(reason))
 
-        Book.open_gold(bk)
+        for _ in range(config.MAX_POSITIONS_PER_GROUP - 1):
+            Book.open_gold(bk)
         allowed, _ = scanner.may_open_with_exposure("XAUUSD")
-        check("third gold: now refused", allowed is False)
+        check("beyond-cap gold: now refused", allowed is False)
 
 
 @test
@@ -195,10 +199,11 @@ def test_the_cap_counts_the_whole_group_not_one_instrument():
     """
     with Book() as bk:
         Book.open_gold(bk)
-        bk.open_position("XAGUSD", "BUY", 0.07, 4148.0, 4140.0, 4160.0)
+        for _ in range(config.MAX_POSITIONS_PER_GROUP - 1):
+            bk.open_position("XAGUSD", "BUY", 0.07, 4148.0, 4140.0, 4160.0)
 
         allowed, reason = scanner.may_open_with_exposure("XAUUSD")
-        check("gold + silver fills the metals group, so a third is refused",
+        check("gold + silver fills the metals group, so another is refused",
               allowed is False, str(reason)[:80])
         check("and the reason says metals",
               "metals" in reason, str(reason)[:80])
@@ -344,13 +349,18 @@ def test_the_explorer_cannot_relax_the_group_cap():
 @test
 def test_same_direction_cap_of_four_is_unreachable_for_one_group():
     """
-    Stated so it cannot be forgotten: the explorer advertises a
-    same-direction cap of 4, and on a single instrument that number can
-    never be reached, because the group cap of 2 refuses first.
+    Stated so it cannot be forgotten. This drill used to pin the old
+    relationship (group cap 2 refusing before the explorer's
+    same-direction cap of 4). Since 2026-12-12 the shipped group cap
+    is 40, ABOVE the explorer's 4, so the relationship has inverted:
+    on any profile where the explorer same-direction cap is in force
+    it binds first, and may_open_with_exposure's group cap is the
+    outer bound. Both numbers are pinned here so the inversion is a
+    deliberate edit, never an accident.
     """
     with Book() as bk:
         opened = 0
-        for _ in range(6):
+        for _ in range(config.MAX_POSITIONS_PER_GROUP + 5):
             allowed, _ = scanner.may_open_with_exposure("XAUUSD")
             if not allowed:
                 break
@@ -360,10 +370,12 @@ def test_same_direction_cap_of_four_is_unreachable_for_one_group():
     check("reachability: metals never exceeds config.MAX_POSITIONS_PER_GROUP",
           opened == config.MAX_POSITIONS_PER_GROUP,
           "opened %d" % opened)
-    check("reachability: which is 2, not the explorer's 4",
+    check("reachability: the shipped group cap is 40",
+          config.MAX_POSITIONS_PER_GROUP == 40)
+    check("reachability: the explorer advertises a same-direction cap of 4",
           explorer.cap_for("same_direction_max_open") == 4)
-    check("reachability: so the group cap is the binding constraint",
-          opened < explorer.cap_for("same_direction_max_open"))
+    check("reachability: so the group cap is now the OUTER bound",
+          opened > explorer.cap_for("same_direction_max_open"))
 
 
 def main():

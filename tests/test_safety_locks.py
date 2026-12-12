@@ -388,8 +388,8 @@ def test_risk_limits():
     check("RISK_PER_TRADE_PERCENT is still 0.5",
           config.RISK_PER_TRADE_PERCENT == 0.5,
           str(config.RISK_PER_TRADE_PERCENT))
-    check("MAX_DAILY_LOSS_PERCENT is still 3.0",
-          config.MAX_DAILY_LOSS_PERCENT == 3.0,
+    check("MAX_DAILY_LOSS_PERCENT is 4.0",
+          config.MAX_DAILY_LOSS_PERCENT == 4.0,
           str(config.MAX_DAILY_LOSS_PERCENT))
     check("MAX_CONSECUTIVE_LOSSES is unchanged",
           config.MAX_CONSECUTIVE_LOSSES >= 1,

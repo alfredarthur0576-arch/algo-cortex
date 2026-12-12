@@ -200,8 +200,8 @@ def test_settings_untouched():
     check("MIN_SIGNAL_SCORE is still 20", config.MIN_SIGNAL_SCORE is None)
     check("RISK_PER_TRADE_PERCENT is still 0.5",
           config.RISK_PER_TRADE_PERCENT == 0.5)
-    check("MAX_DAILY_LOSS_PERCENT is still 3.0",
-          config.MAX_DAILY_LOSS_PERCENT == 3.0)
+    check("MAX_DAILY_LOSS_PERCENT is 4.0",
+          config.MAX_DAILY_LOSS_PERCENT == 4.0)
     check("MT5_ENABLED is still False", config.MT5_ENABLED is False)
 
     # The validation path must not write to config either.

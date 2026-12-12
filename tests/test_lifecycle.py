@@ -326,9 +326,9 @@ def test_the_daily_loss_halt_blocks_the_next_entry_and_leaves_the_open_one():
 
         check("halt: the first entry is allowed", first is not None)
 
-        # Three stops at ~100 each is 300, which is exactly 3% of 10,000.
-        for _ in range(3):
-            gov.record_trade_closed(-100.0)
+        # Two stops at ~200 each is 400, which is exactly 4% of 10,000.
+        for _ in range(2):
+            gov.record_trade_closed(-200.0)
 
         with mock.patch.object(gov_mod, "get_governor", lambda: gov):
             blocked = broker.open_position(
@@ -406,7 +406,7 @@ def test_every_safety_constant_is_unchanged():
     check("safety: MT5 execution disabled", config.MT5_ENABLED is False)
     check("safety: live accounts prohibited",
           config.ALLOW_LIVE_ACCOUNT is False)
-    check("safety: daily loss 3%", config.MAX_DAILY_LOSS_PERCENT == 3.0)
+    check("safety: daily loss 4%", config.MAX_DAILY_LOSS_PERCENT == 4.0)
     check("safety: risk per trade 0.5%",
           config.RISK_PER_TRADE_PERCENT == 0.5)
     check("safety: entry location 0.35 ATR",

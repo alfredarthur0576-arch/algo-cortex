@@ -16,17 +16,19 @@ What is proven
     and a refused START leaves the route unarmed and MT5_ENABLED False.
   * STOP disarms, never closes a position, and is the one-step kill
     switch.
-  * Every order is exactly 0.01 lots; a larger request is refused,
-    and a stop and a take profit are mandatory before anything is sent.
-  * The one-position cap refuses a second entry without halting the
-    route, and one setup can produce only one confirmed fill.
+  * Every order submits at exactly 0.01 lots; a request above the
+    0.03 cap is refused, and a stop and a take profit are mandatory
+    before anything is sent.
+  * The forty-position cap refuses entries beyond forty open without
+    halting the route, and one setup can produce only one confirmed
+    fill.
   * The first confirmed fill is held until CONFIRM FIRST ORDER is
     supplied, and the hold survives a reload.
   * A phone-account login, an explorer/experiment profile, an existing
     position and a pending order all refuse START.
   * A real armed route writes a lock file and blocks a second process
     or a test run; STOP clears it.
-  * The persistent ledger halts on the 3% daily loss (realised and
+  * The persistent ledger halts on the 4% daily loss (realised and
     floating), the daily trade ceiling and the consecutive-loss
     streak, and survives a reload. A DAILY_LOSS_LIMIT halt survives
     the day roll until CLEAR MT5 HALT is typed.
@@ -537,23 +539,25 @@ check("ALLOW_LIVE_ACCOUNT is False",
       config.ALLOW_LIVE_ACCOUNT is False)
 check("ALLOW_CONTEST_ACCOUNT is False",
       config.ALLOW_CONTEST_ACCOUNT is False)
-check("the 3% daily loss limit is unchanged",
-      float(config.MAX_DAILY_LOSS_PERCENT) == 3.0,
+check("the 4% daily loss limit is the operator-approved value",
+      float(config.MAX_DAILY_LOSS_PERCENT) == 4.0,
       str(config.MAX_DAILY_LOSS_PERCENT))
 check("the route is pinned to the exact demo server",
       config.MT5_ROUTE_SERVER == "Exness-MT5Trial10")
 check("the route is pinned to XAUUSDz",
       config.MT5_ROUTE_BROKER_SYMBOL == "XAUUSDz")
-check("every route order is exactly 0.01 lots",
-      float(config.MT5_ROUTE_MAX_LOTS) == 0.01
+check("every route order submits at 0.01 with a 0.03 cap",
+      float(config.MT5_ROUTE_MAX_LOTS) == 0.03
       and float(config.MT5_ROUTE_FIXED_LOTS) == 0.01,
       f"cap {config.MT5_ROUTE_MAX_LOTS}, "
       f"fixed {config.MT5_ROUTE_FIXED_LOTS}")
 check("the fixed strategy lot is 0.01, not a balance percentage",
       float(config.FIXED_LOT_SIZE) == 0.01,
       str(config.FIXED_LOT_SIZE))
-check("the route allows one position at a time",
-      int(config.MT5_ROUTE_MAX_POSITIONS) == 1)
+check("the route allows forty positions at a time",
+      int(config.MT5_ROUTE_MAX_POSITIONS) == 40)
+check("the route allows forty trades a day",
+      int(config.MT5_ROUTE_MAX_DAILY_TRADES) == 40)
 check("the phone account is removed from the refusal list",
       81753474 not in tuple(config.MT5_ROUTE_PHONE_LOGINS),
       str(config.MT5_ROUTE_PHONE_LOGINS))
@@ -784,7 +788,7 @@ check("  preflight reports stops, freeze and spread",
 check("  preflight states the typical stop risk in dollars and percent",
       report["stop_risk"]["risk_usd"] == 9.82
       and report["stop_risk"]["percent_of_balance"] == 0.1
-      and report["stop_risk"]["daily_loss_limit_usd"] == 300.0,
+      and report["stop_risk"]["daily_loss_limit_usd"] == 400.0,
       str(report.get("stop_risk")))
 
 fake, route, ledger = install(balance=30.0, free=30.0)
@@ -792,7 +796,7 @@ report = route.preflight()
 check("a $30 balance reports the typical stop as ~33% of balance",
       report["stop_risk"]["risk_usd"] == 9.82
       and report["stop_risk"]["percent_of_balance"] == 32.7
-      and report["stop_risk"]["daily_loss_limit_usd"] == 0.9
+      and report["stop_risk"]["daily_loss_limit_usd"] == 1.2
       and report["stop_risk"]["max_stop_risk_usd"] == 12.0,
       str(report.get("stop_risk")))
 
@@ -903,7 +907,7 @@ fake, route, ledger = install()
 route.start()
 outcome = route.open(buy_signal(lots=0.5, signal_id="cap-2"),
                      signal_id="cap-2")
-check("a request above 0.01 is refused, not resized",
+check("a request above the 0.03 cap is refused, not resized",
       outcome["ok"] is False
       and outcome["blocked_by"] == "LOTS_OVER_ROUTE_CAP",
       str(outcome.get("blocked_by")))
@@ -912,13 +916,24 @@ check("  and no ticket is reported", outcome["ticket"] is None)
 
 fake, route, ledger = install()
 route.start()
-outcome = route.open(buy_signal(lots=0.02, signal_id="cap-3"),
+outcome = route.open(buy_signal(lots=0.04, signal_id="cap-3"),
                      signal_id="cap-3")
-check("a 0.02 request is refused",
+check("a 0.04 request is refused",
       outcome["ok"] is False
       and outcome["blocked_by"] == "LOTS_OVER_ROUTE_CAP",
       str(outcome.get("blocked_by")))
 check("  and nothing is sent", sent(fake) == 0)
+
+# Within the cap, a request is still SUBMITTED at the fixed 0.01:
+# the cap bounds what may be asked, the fixed lot is what is sent.
+fake, route, ledger = install()
+route.start()
+outcome = route.open(buy_signal(lots=0.02, signal_id="cap-3b"),
+                     signal_id="cap-3b")
+check("a within-cap 0.02 request fills at the fixed 0.01",
+      outcome["ok"] is True and outcome["opened"] is True
+      and float(fake.__state__["sends"][0]["volume"]) == 0.01,
+      str(outcome.get("reason")))
 
 fake, route, ledger = install()
 route.start()
@@ -1027,15 +1042,38 @@ check("the exact phrase releases the first-order hold",
       ok is True and ledger.first_order_pending() is False)
 
 second = route.open(buy_signal(signal_id="one-3"), signal_id="one-3")
-check("a second entry with one position open is refused",
-      second["ok"] is False)
-check("  the refusal says the position is already held",
-      "already holds" in str(second["reason"]).lower(),
-      str(second["reason"]))
-check("  the route is not halted by holding its allowed position",
+check("a second entry opens under the forty-position cap",
+      second["ok"] is True and second["opened"] is True,
+      str(second.get("reason")))
+check("  exactly two orders were sent", sent(fake) == 2)
+check("  the route is not halted by holding its allowed positions",
       ledger.status()["halted"] is False,
       str(ledger.status()["halt_reason"]))
-check("  exactly one order was sent in total", sent(fake) == 1)
+
+# Fill the book to the concurrent cap with real fills (distinct
+# setups), then the next entry must be refused.
+_cap = int(config.MT5_ROUTE_MAX_POSITIONS)
+while sent(fake) < _cap:
+    _n = sent(fake) + 10
+    _extra = route.open(
+        buy_signal(signal_id="one-%d" % _n),
+        signal_id="one-%d" % _n,
+    )
+    if not _extra.get("opened"):
+        break
+
+check("the book fills to the concurrent cap", sent(fake) == _cap,
+      "sent %d" % sent(fake))
+
+third = route.open(buy_signal(signal_id="one-last"), signal_id="one-last")
+check("an entry at the forty-position cap is refused",
+      third["ok"] is False, str(third.get("reason")))
+# Forty fills also reach the forty-trades daily ceiling, whose halt
+# is the ledger's own stop for the day - distinct from a refusal.
+check("  and the daily trade ceiling halts the ledger at forty",
+      ledger.status()["halt_code"] == "DAILY_TRADE_LIMIT",
+      str(ledger.status()["halt_reason"]))
+check("  no further order is sent", sent(fake) == _cap)
 
 # One fill per setup is persistent. Re-offering the same setup after its
 # position has closed must still be refused.
@@ -1199,21 +1237,21 @@ check("  and no order is sent", sent(fake) == 0)
 
 section("5. RISK LEDGER")
 
-# A losing day: -400 on a 10,000 day-start balance is over 3%.
+# A losing day: -500 on a 10,000 day-start balance is over 4%.
 ledger = new_ledger()
 deals = [
     ledger_deal(1, 5001, 0),
-    ledger_deal(2, 5001, 1, profit=-400.0),
+    ledger_deal(2, 5001, 1, profit=-500.0),
 ]
 snapshot = ledger.sync(
     dict(ACCOUNT), [], [], deals,
 )
 allowed, reason, checks = ledger.check(snapshot)
-check("a 400 loss breaches the 3% daily limit", allowed is False)
-check("  the loss used is reported", snapshot["loss_used"] == 400.0,
+check("a 500 loss breaches the 4% daily limit", allowed is False)
+check("  the loss used is reported", snapshot["loss_used"] == 500.0,
       str(snapshot["loss_used"]))
-check("  the limit is 3% of the day-start balance",
-      snapshot["loss_limit"] == 300.0, str(snapshot["loss_limit"]))
+check("  the limit is 4% of the day-start balance",
+      snapshot["loss_limit"] == 400.0, str(snapshot["loss_limit"]))
 check("  the ledger is halted with the loss code",
       ledger.status()["halt_code"] == "DAILY_LOSS_LIMIT",
       str(ledger.status()["halt_code"]))
@@ -1224,12 +1262,12 @@ position = {
     "ticket": 6001, "symbol": "XAUUSDz", "magic": config.MT5_MAGIC,
     "volume": 0.07, "type": 0, "price_open": 4200.0,
     "price_current": 3700.0, "sl": 4195.0, "tp": 4220.0,
-    "profit": -350.0, "time": time.time(), "comment": "",
+    "profit": -450.0, "time": time.time(), "comment": "",
 }
 snapshot = ledger.sync(dict(ACCOUNT), [position], [], [])
 allowed, reason, checks = ledger.check(snapshot)
 check("a floating loss counts against the daily limit",
-      allowed is False and snapshot["loss_used"] == 350.0,
+      allowed is False and snapshot["loss_used"] == 450.0,
       str(snapshot["loss_used"]))
 
 # Four losses in a row is the consecutive-loss halt.
@@ -1509,13 +1547,13 @@ check("status masks the login",
 check("status reports the account name",
       status["account"]["name"] == "Route Fake",
       str(status["account"].get("name")))
-check("status exposes the fixed 0.01 size",
-      float(status["max_lots"]) == 0.01
+check("status exposes the fixed 0.01 size and 0.03 cap",
+      float(status["max_lots"]) == 0.03
       and float(status["fixed_lots"]) == 0.01)
-check("status exposes the one-position cap",
-      int(status["max_positions"]) == 1)
-check("status exposes the 3% loss limit",
-      float(status["max_daily_loss_percent"]) == 3.0)
+check("status exposes the forty-position cap",
+      int(status["max_positions"]) == 40)
+check("status exposes the 4% loss limit",
+      float(status["max_daily_loss_percent"]) == 4.0)
 check("status reports the first order as held",
       status["first_order_hold"] is True
       and status["first_order"]["status"] == "AWAITING_CONFIRMATION")

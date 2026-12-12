@@ -199,10 +199,10 @@ class TestRiskControlsUntouched(unittest.TestCase):
         self.assertEqual(config.RISK_PER_TRADE_PERCENT, 0.5)
 
     def test_daily_loss_limit_unchanged(self):
-        self.assertEqual(config.MAX_DAILY_LOSS_PERCENT, 3.0)
+        self.assertEqual(config.MAX_DAILY_LOSS_PERCENT, 4.0)
 
     def test_position_limit_unchanged(self):
-        self.assertEqual(config.MAX_OPEN_POSITIONS, 6)
+        self.assertEqual(config.MAX_OPEN_POSITIONS, 40)
 
     def test_mt5_still_disabled(self):
         self.assertFalse(config.MT5_ENABLED)

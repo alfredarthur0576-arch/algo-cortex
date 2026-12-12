@@ -299,9 +299,9 @@ def test_the_gate_is_safety_ordered_and_kept():
 
 
 @test
-def test_the_same_direction_cap_is_one():
-    check("cap: SAME_DIRECTION_MAX_OPEN is 1",
-          config.SAME_DIRECTION_MAX_OPEN == 1,
+def test_the_same_direction_cap_is_forty():
+    check("cap: SAME_DIRECTION_MAX_OPEN is 40",
+          config.SAME_DIRECTION_MAX_OPEN == 40,
           str(config.SAME_DIRECTION_MAX_OPEN))
 
 
@@ -315,7 +315,16 @@ class _Basket:
 
 
 def _verdict(open_positions, when, stop=LEVEL, level=LEVEL):
-    """Run the real gate chain with entry location forced to pass."""
+    """Run the real gate chain with entry location forced to pass.
+
+    The session-TIME gate is mocked alongside the other peripheral
+    gates below: this helper passes `when` as an epoch float (the
+    fixture constants, which the duplicate/same-direction gates
+    consume), and the session gate expects a datetime. That mismatch
+    was latent while the same-direction cap of 1 refused the
+    new-setup drill before the session gate; at the approved cap of
+    40 the drill now flows through to it.
+    """
     analysis = {
         "overall": {"bias": "BULLISH", "score": 90},
         "timeframes": {},
@@ -356,6 +365,13 @@ def _verdict(open_positions, when, stop=LEVEL, level=LEVEL):
                               lambda *a, **k: {"pass": True, "checks": [],
                                                "blocked_by": [],
                                                "reason": ""}), \
+            mock.patch.object(dec.session_gate, "check",
+                              lambda *a, **k: {"pass": True,
+                                               "check": {"reason": "fixture pass"}}), \
+            mock.patch.object(dec.session_gate, "session_quality",
+                              lambda *a, **k: "fixture"), \
+            mock.patch.object(dec.session_gate, "active_sessions",
+                              lambda *a, **k: []), \
             mock.patch("risk.basket.get_manager", lambda: _Basket()):
         return dec.evaluate_signal(
             analysis, "XAUUSD", quote=quote, when=when,

@@ -209,8 +209,8 @@ def test_nothing_protected_was_changed():
           config.ALLOW_LIVE_ACCOUNT is False)
     check("safety: risk per trade still 0.5%",
           config.RISK_PER_TRADE_PERCENT == 0.5)
-    check("safety: daily loss still 3.0%",
-          config.MAX_DAILY_LOSS_PERCENT == 3.0)
+    check("safety: daily loss is 4.0%",
+          config.MAX_DAILY_LOSS_PERCENT == 4.0)
     check("safety: reward:risk floor still 1.5",
           config.MIN_REWARD_RISK == 1.5)
     # REDUCED FROM 2 TO 1 IN R1 (2026-10-29). The cap of two was never
@@ -219,11 +219,11 @@ def test_nothing_protected_was_changed():
     # the same stop. DUPLICATE_SETUP refuses that by identity; this cap
     # is the dumber net underneath it. A change back to 2 has to fail
     # here, because it would restore the doubling.
-    check("caps: the SHIPPED same-direction cap is 1",
-          config.SAME_DIRECTION_MAX_OPEN == 1,
+    check("caps: the SHIPPED same-direction cap is 40",
+          config.SAME_DIRECTION_MAX_OPEN == 40,
           str(config.SAME_DIRECTION_MAX_OPEN))
-    check("caps: the SHIPPED position cap is still 6",
-          config.MAX_OPEN_POSITIONS == 6, str(config.MAX_OPEN_POSITIONS))
+    check("caps: the SHIPPED position cap is 40",
+          config.MAX_OPEN_POSITIONS == 40, str(config.MAX_OPEN_POSITIONS))
     check("caps: the explorer values are separate",
           explorer.cap_for("same_direction_max_open") == 4
           and explorer.cap_for("max_open_positions") == 8

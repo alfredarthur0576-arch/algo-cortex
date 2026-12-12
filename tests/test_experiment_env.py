@@ -165,7 +165,7 @@ def test_the_override_moves_no_hard_protection():
 
     check("safety: MT5 execution is disabled", on["mt5"] is False)
     check("safety: live accounts are prohibited", on["live"] is False)
-    check("safety: daily loss is 3%", on["daily"] == 3.0)
+    check("safety: daily loss is 4.0%", on["daily"] == 4.0)
     check("safety: risk per trade is 0.5%", on["risk"] == 0.5)
     check("safety: reward:risk floor is 1.5", on["rr"] == 1.5)
     check("safety: the spread check is required", on["spread"] is True)

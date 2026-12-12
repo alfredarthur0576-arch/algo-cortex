@@ -328,9 +328,9 @@ check("contest accounts still refused",
 
 check("autopilot still off", get_autopilot().may_open()[0] is False)
 
-check("risk limits untouched",
+check("risk limits at the operator-approved values",
       config.RISK_PER_TRADE_PERCENT == 0.5
-      and config.MAX_DAILY_LOSS_PERCENT == 3.0
+      and config.MAX_DAILY_LOSS_PERCENT == 4.0
       and config.MIN_REWARD_RISK == 1.5
       and config.PROFIT_TAKE_MIN_R == 0.5)
 

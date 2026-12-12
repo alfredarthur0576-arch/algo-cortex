@@ -886,11 +886,23 @@ RISK_PER_TRADE_PERCENT = 0.5
 # lot that grows after a winning run and shrinks after a losing one, and
 # the operator asked for a fixed, auditable size instead. On gold a
 # 0.01 lot is 1 oz, so a 1-point stop costs $1 and a 20-point stop
-# costs $20. The guarded MT5 route refuses any request above 0.01.
+# costs $20. The guarded MT5 route refuses any request above its cap
+# (MT5_ROUTE_MAX_LOTS, 0.03) and submits at the fixed 0.01.
 FIXED_LOT_SIZE = 0.01
-MAX_DAILY_LOSS_PERCENT = 3.0
+
+# Raised from 3.0 to 4.0 on the operator's instruction of 2026-12-12.
+# This is the single daily-loss ceiling both books read: the route
+# ledger and the paper governor stop new entries for the day once the
+# realised loss reaches this percent of the day-start balance.
+MAX_DAILY_LOSS_PERCENT = 4.0
 MAX_CONSECUTIVE_LOSSES = 4
-MAX_OPEN_POSITIONS = 6
+
+# Raised from 6 to 40 on 2026-12-12 so the total-open ceiling matches
+# the route's concurrent-position cap (MT5_ROUTE_MAX_POSITIONS). The
+# route trades one instrument, so this total and the route cap are
+# the same bound seen from two layers; a smaller total here would
+# silently override the route cap operator set.
+MAX_OPEN_POSITIONS = 40
 MIN_REWARD_RISK = 1.5
 
 # ---- Entry strategy ----
@@ -1155,18 +1167,28 @@ MT5_ROUTE_BROKER_SYMBOL = "XAUUSDz"
 # The route does not clamp a larger request down to this number: a
 # request above it is REFUSED, because a silent resize hides that the
 # strategy asked for more risk than the operator approved. Every order
-# is submitted at MT5_ROUTE_FIXED_LOTS, which must equal this cap.
-MT5_ROUTE_MAX_LOTS = 0.01
+# is submitted at MT5_ROUTE_FIXED_LOTS (0.01), which must not exceed
+# this cap.
+#
+# Raised from 0.01 to 0.03 on the operator's instruction of
+# 2026-12-12. The submitted size stays the fixed 0.01; the cap is the
+# largest request the route will accept before refusing.
+MT5_ROUTE_MAX_LOTS = 0.03
 
 # The one lot size the route will ever submit. Fixed on instruction;
 # not a percentage of balance and not a function of the stop distance.
 MT5_ROUTE_FIXED_LOTS = 0.01
 
-# At most one bot-owned position at a time, across the whole account,
-# and at most one position per setup identity. The setup ceiling is
-# persistent: a setup that has already produced a confirmed fill can
-# never produce a second one, even after the first has closed.
-MT5_ROUTE_MAX_POSITIONS = 1
+# At most this many bot-owned positions open at once, across the whole
+# account, and at most one position per setup identity. The setup
+# ceiling is persistent: a setup that has already produced a confirmed
+# fill can never produce a second one, even after the first has closed.
+#
+# Raised from 1 to 40 on 2026-12-12 on the operator's instruction.
+# The one-position-per-setup rule is unchanged and still bounds how
+# fast the count can grow: forty concurrent positions need forty
+# distinct setups.
+MT5_ROUTE_MAX_POSITIONS = 40
 
 # P&L thresholds for closing a MANUAL position, checked on every scan
 # pass while the route is armed. Positions owned by this bot (magic
@@ -1213,7 +1235,12 @@ MT5_ROUTE_FIRST_ORDER_CONFIRM = "CONFIRM FIRST ORDER"
 # Mirrors risk/governor.py's daily trade ceiling. Kept here so the
 # route's ledger can enforce it without reaching into the paper
 # governor's state, which is a different account.
-MT5_ROUTE_MAX_DAILY_TRADES = 20
+#
+# Raised from 20 to 40 on 2026-12-12 on the operator's instruction.
+# This is a CAP, not a target: the bot opens at most this many trades
+# in a day, and only on real signals. Nothing forces entries to reach
+# any minimum count.
+MT5_ROUTE_MAX_DAILY_TRADES = 40
 
 # How far back deal history is read for reconciliation. The daily loss
 # figure still only counts today's deals; the longer window is what
@@ -1380,7 +1407,17 @@ SAME_DIRECTION_COOLDOWN_MINUTES = 60  # LEGACY - not consulted
 # position per direction per instrument, whatever the identity says.
 # The explorer's raise to 4 is still permitted for its own profile but
 # can no longer produce a duplicate: DUPLICATE_SETUP is a kept gate.
-SAME_DIRECTION_MAX_OPEN = 1
+#
+# RAISED TO 40 ON 2026-12-12 on the operator's instruction, to match
+# the route's concurrent-position cap (MT5_ROUTE_MAX_POSITIONS = 40).
+# The reasoning above still stands, and DUPLICATE_SETUP remains the
+# binding protection against the same setup being taken twice; this
+# count cap no longer pretends to be that protection. Forty
+# same-direction positions on one instrument are one correlated bet,
+# and the operator accepted that exposure explicitly for the demo
+# route. The explorer's cap of 4, when that profile is in force,
+# still lowers this number for paper exploration only.
+SAME_DIRECTION_MAX_OPEN = 40
 
 
 # ---- How many positions may be open in one GROUP at once ---------
@@ -1423,7 +1460,14 @@ SAME_DIRECTION_MAX_OPEN = 1
 # The aggregate ceiling this implies across the enabled set is
 # 5 groups x 2 = 10, so the explorer's max_open_positions of 8 is still
 # the binding total. The group cap binds per group, not overall.
-MAX_POSITIONS_PER_GROUP = 2
+#
+# RAISED TO 40 ON 2026-12-12 on the operator's instruction, matching
+# MT5_ROUTE_MAX_POSITIONS and MAX_OPEN_POSITIONS. The route trades a
+# single instrument in a single group, so a group cap below 40 would
+# silently override the route cap the operator set. The correlation
+# warning above is unchanged: positions in one group share a stop
+# behaviour, and forty of them are one bet at forty times the size.
+MAX_POSITIONS_PER_GROUP = 40
 
 
 # ============================================================

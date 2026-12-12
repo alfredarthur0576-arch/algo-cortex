@@ -65,14 +65,14 @@ def _governor(balance):
 
 @test
 def test_the_limit_is_the_configured_percentage_of_the_opening_balance():
-    check("limit: 3% of 10,000 is 300",
-          abs(governor_module.daily_loss_limit(10000.0) - 300.0) < 1e-9,
+    check("limit: 4% of 10,000 is 400",
+          abs(governor_module.daily_loss_limit(10000.0) - 400.0) < 1e-9,
           str(governor_module.daily_loss_limit(10000.0)))
     check("limit: the percentage is config's, not a literal",
           abs(governor_module.daily_loss_limit(10000.0)
               - 10000.0 * config.MAX_DAILY_LOSS_PERCENT / 100.0) < 1e-9)
-    check("limit: the percentage is still 3.0",
-          config.MAX_DAILY_LOSS_PERCENT == 3.0,
+    check("limit: the percentage is still 4.0",
+          config.MAX_DAILY_LOSS_PERCENT == 4.0,
           str(config.MAX_DAILY_LOSS_PERCENT))
 
 
@@ -113,14 +113,14 @@ def test_parity_across_the_loss_range():
     cases = [
         (10000.0, 0.0),
         (10000.0, -50.0),
-        (10000.0, -299.99),
-        (10000.0, -300.0),
-        (10000.0, -300.01),
+        (10000.0, -399.99),
+        (10000.0, -400.0),
+        (10000.0, -400.01),
         (10000.0, -1000.0),
         (10000.0, 250.0),
-        (9000.0, -270.0),
-        (9000.0, -269.0),
-        (50000.0, -1500.0),
+        (9000.0, -360.0),
+        (9000.0, -359.0),
+        (50000.0, -2000.0),
     ]
 
     for balance, realised in cases:
@@ -184,7 +184,7 @@ def test_parity_of_the_governor_object_against_the_shared_function():
 @test
 def test_accumulated_losses_cross_the_cap_and_block_subsequent_entries():
     """
-    Losses accumulating past 3% must stop NEW entries, on the real
+    Losses accumulating past 4% must stop NEW entries, on the real
     broker.closed records, through the real governor.
     """
     with tempfile.TemporaryDirectory() as tmp:
@@ -196,7 +196,7 @@ def test_accumulated_losses_cross_the_cap_and_block_subsequent_entries():
 
         import unittest.mock as mock
 
-        # Four stops of ~100 each is 400, past a 300 ceiling.
+        # Four stops of ~100 each is 400, exactly a 400 ceiling.
         crossed_at = None
         opened_before = []
 
@@ -219,9 +219,9 @@ def test_accumulated_losses_cross_the_cap_and_block_subsequent_entries():
             elif crossed_at is None:
                 crossed_at = index + 1
 
-        check("cap: the block kicks in once losses cross 3%",
-              crossed_at == 3,
-              "blocked after %s stops of 100 (ceiling is 300)"
+        check("cap: the block kicks in once losses cross 4%",
+              crossed_at == 4,
+              "blocked after %s stops of 100 (ceiling is 400)"
               % crossed_at)
 
         # Positions opened BEFORE the cap are expected to still be
@@ -229,7 +229,7 @@ def test_accumulated_losses_cross_the_cap_and_block_subsequent_entries():
         # What must not have happened is a position created AFTER it.
         check("cap: no position was created after the block",
               all(p in broker.positions.values() for p in opened_before)
-              and len(opened_before) == 2,
+              and len(opened_before) == 3,
               "%d were opened before the block" % len(opened_before))
 
 
@@ -333,11 +333,11 @@ def test_a_new_day_starts_from_zero_and_re_measures_the_ceiling():
               "reason=%s" % reason)
 
         limit = governor_module.daily_loss_limit(9600.0)
-        check("reset: day two's ceiling is 3% of the NEW opening balance",
-              abs(limit - 288.0) < 1e-9, "%.4f" % limit)
+        check("reset: day two's ceiling is 4% of the NEW opening balance",
+              abs(limit - 384.0) < 1e-9, "%.4f" % limit)
         check("reset: day two's ceiling is not yesterday's",
-              abs(limit - 300.0) > 1.0,
-              "the backtest used to hold 300 for the whole replay")
+              abs(limit - 400.0) > 1.0,
+              "the backtest used to hold 400 for the whole replay")
 
 
 @test

@@ -225,8 +225,8 @@ def test_gate_counts_what_is_really_open():
     scanner_module.get_broker = lambda: broker
 
     try:
-        # The cap is 2, so the sequence is: one open allows a second,
-        # two open refuses a third.
+        # One open allows a second; filling the group to its cap
+        # refuses the next.
         first = open_on(broker, "GBPUSD")
 
         allowed, _ = may_open_with_exposure("EURGBP")
@@ -238,13 +238,17 @@ def test_gate_counts_what_is_really_open():
             pattern_names=["TEST"],
         )
 
+        while len(broker.open_positions()) < MAX_POSITIONS_PER_GROUP:
+            open_on(broker, "EURGBP")
+
         check(
-            "forex now holds 2 positions",
-            len(broker.open_positions()) == 2,
+            f"forex now holds {MAX_POSITIONS_PER_GROUP} positions",
+            len(broker.open_positions()) == MAX_POSITIONS_PER_GROUP,
         )
 
         allowed, reason = may_open_with_exposure("AUDUSD")
-        check("a third is refused", not allowed, str(reason))
+        check("one beyond the group cap is refused", not allowed,
+              str(reason))
 
         # Closing one must free a slot. A gate that counts lifetime
         # positions rather than open ones would lock the account
@@ -254,7 +258,7 @@ def test_gate_counts_what_is_really_open():
 
         check(
             "the closed position is gone",
-            len(broker.open_positions()) == 1,
+            len(broker.open_positions()) == MAX_POSITIONS_PER_GROUP - 1,
             f"{len(broker.open_positions())} still open",
         )
 

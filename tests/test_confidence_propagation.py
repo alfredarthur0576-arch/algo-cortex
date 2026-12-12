@@ -298,8 +298,8 @@ def test_no_trading_or_risk_setting_changed():
     check("unchanged: MIN_REWARD_RISK", config.MIN_REWARD_RISK == 1.5)
     check("unchanged: RISK_PER_TRADE_PERCENT",
           config.RISK_PER_TRADE_PERCENT == 0.5)
-    check("unchanged: MAX_DAILY_LOSS_PERCENT",
-          config.MAX_DAILY_LOSS_PERCENT == 3.0)
+    check("approved: MAX_DAILY_LOSS_PERCENT is 4.0",
+          config.MAX_DAILY_LOSS_PERCENT == 4.0)
     check("unchanged: MT5 disabled", config.MT5_ENABLED is False)
     check("unchanged: live accounts prohibited",
           config.ALLOW_LIVE_ACCOUNT is False)

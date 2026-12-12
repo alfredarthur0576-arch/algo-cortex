@@ -129,8 +129,8 @@ def gov(name, balance=None, provider=None, **state):
 section("0. THE BOUNDARIES")
 # ============================================================
 
-check("MAX_DAILY_LOSS_PERCENT is 3.0",
-      config.MAX_DAILY_LOSS_PERCENT == 3.0,
+check("MAX_DAILY_LOSS_PERCENT is 4.0",
+      config.MAX_DAILY_LOSS_PERCENT == 4.0,
       str(config.MAX_DAILY_LOSS_PERCENT))
 
 check("MT5_ENABLED is False", config.MT5_ENABLED is False)
@@ -155,22 +155,22 @@ check("PaperBroker is active",
 section("1. THE PRIMARY REQUIREMENT: LOSS BEYOND THE LIMIT BLOCKS")
 # ============================================================
 
-# 3% of 10,000 is 300.
+# 4% of 10,000 is 400.
 g = gov("beyond", balance=10000.0)
 
 ok, reason = g.check_daily_loss()
 
 check("a fresh day is clear to trade", ok, reason)
 
-# Just inside the limit: 299 lost.
-g.record_trade_closed(-299.0)
+# Just inside the limit: 399 lost.
+g.record_trade_closed(-399.0)
 
 ok, reason = g.check_daily_loss()
 
 check("a loss just inside the limit still allows trading", ok, reason)
 
 check("and the remaining budget is positive and correct",
-      "299.00" not in reason and "of 300.00" in reason, reason)
+      "399.00" not in reason and "of 400.00" in reason, reason)
 
 # One dollar past the line.
 g.record_trade_closed(-1.0)
@@ -215,7 +215,7 @@ check("the running total is the sum of the closes",
       realised == -150.0, str(realised))
 
 check("the reported budget counts down as losses mount",
-      "150.00 of 300.00" in g.check_daily_loss()[1],
+      "250.00 of 400.00" in g.check_daily_loss()[1],
       g.check_daily_loss()[1])
 
 # A win does not restore budget, because the ceiling is on realised
@@ -228,24 +228,24 @@ check("a small win leaves the day inside the limit",
 check("and the total is net, not gross",
       g.state["realised_pnl"] == -130.0, str(g.state["realised_pnl"]))
 
-# Exactly at the limit: 300 lost of 300 allowed.
+# Exactly at the limit: 400 lost of 400 allowed.
 g = gov("exactly", balance=10000.0)
 
-g.record_trade_closed(-300.0)
+g.record_trade_closed(-400.0)
 
 ok, reason = g.check_daily_loss()
 
 check("losing exactly the limit blocks", not ok, reason)
 
-check("3% of 1000 is 30, so 29 is still allowed",
-      (lambda s: (s.record_trade_closed(-29.0),
+check("4% of 1000 is 40, so 39 is still allowed",
+      (lambda s: (s.record_trade_closed(-39.0),
                   s.check_daily_loss()[0])[1])(
           gov("small", balance=1000.0)
       ) is True,
-      "29 of 30")
+      "39 of 40")
 
-check("and 30 blocks",
-      (lambda s: (s.record_trade_closed(-30.0),
+check("and 40 blocks",
+      (lambda s: (s.record_trade_closed(-40.0),
                   s.check_daily_loss()[0])[1])(
           gov("small2", balance=1000.0)
       ) is False)
@@ -253,16 +253,16 @@ check("and 30 blocks",
 # The ceiling is a percentage of the account, not a fixed amount.
 large = gov("large", balance=100000.0)
 
-large.record_trade_closed(-3000.0)
+large.record_trade_closed(-4000.0)
 
-check("3% of 100000 is 3000, so 3000 exactly blocks",
+check("4% of 100000 is 4000, so 4000 exactly blocks",
       large.check_daily_loss()[0] is False)
 
 large2 = gov("large2", balance=100000.0)
 
-large2.record_trade_closed(-2999.0)
+large2.record_trade_closed(-3999.0)
 
-check("and 2999 is still allowed", large2.check_daily_loss()[0] is True)
+check("and 3999 is still allowed", large2.check_daily_loss()[0] is True)
 
 
 # ============================================================
@@ -334,8 +334,8 @@ ok, reason = g.check_daily_loss(2500.0)
 
 check("an explicit opening balance is used", ok, reason)
 
-check("giving 3% of 2500, not of 777",
-      "of 75.00" in reason, reason)
+check("giving 4% of 2500, not of 777",
+      "of 100.00" in reason, reason)
 
 
 # ============================================================
@@ -427,9 +427,9 @@ section("5. THE OPENING BALANCE NEVER MOVES DURING THE DAY")
 # ============================================================
 # The figure means "what the day opened at". Refreshing it as the
 # account moves makes the ceiling chase the losses it exists to stop:
-# on a 10,000 account down 1,000, a 3% ceiling measured against the
-# live 9,000 becomes 270 instead of 300, and the account is stopped
-# after about 2,730 of loss rather than 3,000.
+# on a 10,000 account down 1,000, a 4% ceiling measured against the
+# live 9,000 becomes 360 instead of 400, and the account is stopped
+# after about 3,640 of loss rather than 4,000.
 
 live = {"balance": 10000.0}
 
@@ -450,8 +450,8 @@ check("after losing 1000 the opening balance is STILL 10000",
       g.state["starting_balance"] == 10000.0,
       str(g.state["starting_balance"]))
 
-check("and the limit is still 300, not 270",
-      "of 300.00" in g.check_daily_loss()[1], g.check_daily_loss()[1])
+check("and the limit is still 400, not 360",
+      "of 400.00" in g.check_daily_loss()[1], g.check_daily_loss()[1])
 
 # The account losing money must not let it back in.
 g.record_trade_closed(-1000.0)
@@ -469,7 +469,7 @@ check("neither does a profit",
       str(g.state["starting_balance"]))
 
 check("and the limit has still not moved",
-      "of 300.00" in g.check_daily_loss()[1], g.check_daily_loss()[1])
+      "of 400.00" in g.check_daily_loss()[1], g.check_daily_loss()[1])
 
 # Explicit calls must not reseed either.
 g.ensure_opening_balance(50000.0)
@@ -491,14 +491,14 @@ section("6. A NEW DAY")
 
 g = gov("rollover", balance=10000.0)
 
-g.record_trade_closed(-295.0)
+g.record_trade_closed(-395.0)
 
-check("295 down on a 10000 day does not yet halt",
+check("395 down on a 10000 day does not yet halt",
       g.check_daily_loss()[0] is True)
 
 g.record_trade_closed(-10.0)
 
-check("305 down does halt", g.check_daily_loss()[0] is False)
+check("405 down does halt", g.check_daily_loss()[0] is False)
 
 # Pretend it is tomorrow.
 g.state["day"] = "1999-01-01"
@@ -531,16 +531,16 @@ check("the trade count resets",
 
 # The record is kept, in its own field, which is what the old
 # carry-forward was for. Counted once, not once per close.
-check("yesterday's -305 is carried to the cumulative record",
-      rolled.state["cumulative_realised_pnl"] == -305.0,
+check("yesterday's -405 is carried to the cumulative record",
+      rolled.state["cumulative_realised_pnl"] == -405.0,
       str(rolled.state.get("cumulative_realised_pnl")))
 
-check("yesterday's -305 is NOT counted against today",
+check("yesterday's -405 is NOT counted against today",
       rolled.check_daily_loss()[0] is True,
       rolled.check_daily_loss()[1])
 
-check("and today's budget is the full 300",
-      "of 300.00" in rolled.check_daily_loss()[1],
+check("and today's budget is the full 400",
+      "of 400.00" in rolled.check_daily_loss()[1],
       rolled.check_daily_loss()[1])
 
 check("the opening balance is re-established from the account",
@@ -566,11 +566,11 @@ check("a close after midnight lands on the new day",
       str(rolled.state["realised_pnl"]))
 
 check("and counts once against the new day, not twice",
-      "100.00 of 300.00" in rolled.check_daily_loss()[1],
+      "200.00 of 400.00" in rolled.check_daily_loss()[1],
       rolled.check_daily_loss()[1])
 
 check("the cumulative record is unchanged by today's closes",
-      rolled.state["cumulative_realised_pnl"] == -305.0,
+      rolled.state["cumulative_realised_pnl"] == -405.0,
       str(rolled.state["cumulative_realised_pnl"]))
 
 # And rolling again carries the new day in as well.
@@ -581,7 +581,7 @@ again = Governor(state_path=scratch / "rollover.json",
                  balance_provider=lambda: 10000.0)
 
 check("a second rollover accumulates the second day",
-      again.state["cumulative_realised_pnl"] == -505.0,
+      again.state["cumulative_realised_pnl"] == -605.0,
       str(again.state["cumulative_realised_pnl"]))
 
 check("with no loss carried into today",
@@ -612,8 +612,8 @@ check("and the trade count",
       survived.state["trades_taken"] == 1,
       str(survived.state["trades_taken"]))
 
-check("so the budget is 180 remaining of 300",
-      "180.00 of 300.00" in survived.check_daily_loss()[1],
+check("so the budget is 280 remaining of 400",
+      "280.00 of 400.00" in survived.check_daily_loss()[1],
       survived.check_daily_loss()[1])
 
 check("a restart does not reset a halt taken today",
@@ -886,13 +886,13 @@ check("the day's first close does not become the baseline",
       f"baseline {late.state['starting_balance']}, "
       f"account {account['balance']}")
 
-check("the ceiling is 3% of the pre-loss 10,000",
-      "of 300.00" in reason, reason)
+check("the ceiling is 4% of the pre-loss 10,000",
+      "of 400.00" in reason, reason)
 
 check("a loss inside the ceiling still allows trading", ok, reason)
 
 check("and the remaining budget is measured from 10,000",
-      "150.00 of 300.00" in reason, reason)
+      "250.00 of 400.00" in reason, reason)
 
 # The dangerous direction: a win first would inflate the baseline and
 # hand back room that the day never had.
@@ -905,8 +905,8 @@ check("a win before the first gate does not inflate the ceiling",
       f"baseline {early_win.state['starting_balance']}, "
       f"account {account['balance']}")
 
-check("the ceiling is still 300, not 306",
-      "of 300.00" in reason, reason)
+check("the ceiling is still 400, not 408",
+      "of 400.00" in reason, reason)
 
 # A loss already past the line must still halt, and must name the
 # ceiling of the balance the day opened at.
@@ -916,8 +916,8 @@ ok, reason = over.check_daily_loss()
 
 check("a first-close stop-out past the line still halts", not ok, reason)
 
-check("and the halt names the 300.00 ceiling",
-      "of 300.00" in reason, reason)
+check("and the halt names the 400.00 ceiling",
+      "of 400.00" in reason, reason)
 
 
 # ------------------------------------------------------------

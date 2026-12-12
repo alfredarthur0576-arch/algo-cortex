@@ -266,8 +266,8 @@ class TestRiskControlsUntouched(unittest.TestCase):
         self.assertEqual(config.ENTRY_LOCATION_ATR, 0.35)
         self.assertEqual(config.MIN_REWARD_RISK, 1.5)
         self.assertEqual(config.RISK_PER_TRADE_PERCENT, 0.5)
-        self.assertEqual(config.MAX_DAILY_LOSS_PERCENT, 3.0)
-        self.assertEqual(config.MAX_OPEN_POSITIONS, 6)
+        self.assertEqual(config.MAX_DAILY_LOSS_PERCENT, 4.0)
+        self.assertEqual(config.MAX_OPEN_POSITIONS, 40)
         self.assertTrue(config.MARGIN_GATE_ENABLED)
 
     def test_execution_still_disabled(self):

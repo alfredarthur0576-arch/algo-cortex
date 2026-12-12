@@ -72,6 +72,15 @@ def gate(direction="SELL", positions=None):
     )
 
 
+def flood_of(count, direction="SELL", minutes=2, first_ticket=1):
+    """`count` same-direction positions, oldest first in ticket order."""
+    return [
+        FakePosition(first_ticket + i, "XAUUSD", direction,
+                     ago(minutes + count - 1 - i))
+        for i in range(count)
+    ]
+
+
 # ============================================================
 section("1. THE SETTING EXISTS AND IS ON")
 # ============================================================
@@ -80,8 +89,8 @@ check("the cooldown is configured",
       hasattr(config, "SAME_DIRECTION_COOLDOWN_MINUTES"),
       "SAME_DIRECTION_COOLDOWN_MINUTES is missing")
 
-check("and the cap is 1", 
-      getattr(config, "SAME_DIRECTION_MAX_OPEN", None) == 1,
+check("and the cap is 40",
+      getattr(config, "SAME_DIRECTION_MAX_OPEN", None) == 40,
       str(getattr(config, "SAME_DIRECTION_MAX_OPEN", "MISSING")))
 
 # WHY THIS IS NOW 1 AND NOT 2.
@@ -97,9 +106,15 @@ check("and the cap is 1",
 # which refuses the repeat by identity before this cap is reached. The
 # cap is now the dumber net underneath the identity check: one position
 # per direction per instrument, whatever the identity says.
-check("the cap is the one-setup-one-position value",
-      config.SAME_DIRECTION_MAX_OPEN == 1,
-      "a two would restore the doubling the identity gate exists to stop")
+#
+# RAISED TO 40 ON 2026-12-12 on the operator's instruction, matching
+# the route's concurrent-position cap. DUPLICATE_SETUP remains the
+# binding protection against the same setup taken twice; this count
+# cap is now the outer bound, and the drills below build their floods
+# from the configured value so they keep tripping the gate.
+check("the cap is the operator-approved forty value",
+      config.SAME_DIRECTION_MAX_OPEN == 40,
+      "a smaller value would silently override the route cap")
 
 check("the gate function is exported from parity",
       callable(getattr(parity, "same_direction_cooldown", None)))
@@ -117,18 +132,13 @@ result = gate("SELL", [])
 check("with nothing open the gate passes",
       result["pass"] is True, str(result.get("reason")))
 
-# The measured incident, reconstructed exactly. The cap stops it at
-# two open rather than one.
-flood = [
-    FakePosition(1000003, "XAUUSD", "SELL", ago(4)),
-    FakePosition(1000004, "XAUUSD", "SELL", ago(3)),
-    FakePosition(1000005, "XAUUSD", "SELL", ago(2)),
-    FakePosition(1000006, "XAUUSD", "SELL", ago(1)),
-]
+# The measured incident's shape, at the approved cap: a same-direction
+# flood occupying every slot.
+flood = flood_of(config.SAME_DIRECTION_MAX_OPEN, first_ticket=1000003)
 
 result = gate("SELL", flood)
 
-check("a third SELL into that flood is refused",
+check("a SELL into that flood is refused",
       result["pass"] is False, str(result.get("reason")))
 
 check("and it names the tickets it is waiting on",
@@ -136,23 +146,23 @@ check("and it names the tickets it is waiting on",
       str(result["blocked_by_ticket"]))
 
 check("and it counts the same-direction positions",
-      result["open_same_direction"] == 4,
+      result["open_same_direction"] == config.SAME_DIRECTION_MAX_OPEN,
       str(result["open_same_direction"]))
 
 check("and it states the limit",
       result["same_direction_limit"] == config.SAME_DIRECTION_MAX_OPEN,
       str(result["same_direction_limit"]))
 
-# ONE OPEN NOW REFUSES THE SECOND, and that is the R1 change in one
-# check. The gate still works exactly as before - it counts - but the
-# number it counts against is 1. A second entry on the same set-up is
-# the duplicate the identity gate also refuses; this is the backstop if
+# A FULL BOOK refuses the next, and that is the cap in one check. The
+# gate still works exactly as before - it counts - but the number it
+# counts against is the configured cap. A repeat of the same set-up is
+# the duplicate the identity gate refuses; this is the backstop if
 # anything ever bypasses the decision layer.
-result = gate("SELL", [FakePosition(1, "XAUUSD", "SELL", ago(2))])
-check("one SELL open REFUSES a second concurrent SELL",
+result = gate("SELL", flood_of(config.SAME_DIRECTION_MAX_OPEN))
+check("a full same-direction book REFUSES the next SELL",
       result["pass"] is False, str(result.get("reason")))
-check("and the refusal counts one open position",
-      result["open_same_direction"] == 1,
+check("and the refusal counts the capped positions",
+      result["open_same_direction"] == config.SAME_DIRECTION_MAX_OPEN,
       str(result["open_same_direction"]))
 
 # THE MECHANISM IS UNCHANGED: it is a COUNT against whatever the config
@@ -169,24 +179,20 @@ try:
 finally:
     config.SAME_DIRECTION_MAX_OPEN = _saved
 
-result = gate("SELL", [
-    FakePosition(1, "XAUUSD", "SELL", ago(5)),
-    FakePosition(2, "XAUUSD", "SELL", ago(1)),
-])
-check("two SELLs open refuse the third",
+result = gate("SELL", flood_of(config.SAME_DIRECTION_MAX_OPEN))
+check("a full book of SELLs refuses the next",
       result["pass"] is False, str(result.get("reason")))
 
 # Age is irrelevant now. The cap counts positions, not minutes.
-result = gate("SELL", [
-    FakePosition(1, "XAUUSD", "SELL", ago(600)),
-    FakePosition(2, "XAUUSD", "SELL", ago(600)),
-])
-check("two OLD SELLs still refuse a third",
+result = gate("SELL", flood_of(config.SAME_DIRECTION_MAX_OPEN,
+                               minutes=600))
+check("a full book of OLD SELLs still refuses the next",
       result["pass"] is False,
       "the cap is a count; ten-hour-old positions still occupy slots")
 
-result = gate("SELL", [FakePosition(1, "XAUUSD", "SELL", ago(600))])
-check("one OLD SELL refuses a second under the cap of 1",
+result = gate("SELL", flood_of(config.SAME_DIRECTION_MAX_OPEN,
+                               minutes=600))
+check("a full OLD book refuses the next under the cap",
       result["pass"] is False,
       str(result.get("reason")))
 
@@ -224,12 +230,14 @@ check("another instrument is unaffected",
 section("4. IT IS A COUNT, NOT A CLOCK")
 # ============================================================
 
-result = gate("SELL", [FakePosition(1, "XAUUSD", "SELL", ago(61))])
-check("an old SELL still occupies its slot",
+result = gate("SELL", flood_of(config.SAME_DIRECTION_MAX_OPEN,
+                               minutes=61))
+check("a full book of old SELLs still occupies every slot",
       result["pass"] is False, str(result.get("reason")))
 
-result = gate("SELL", [FakePosition(1, "XAUUSD", "SELL", ago(59))])
-check("a young SELL occupies it just the same",
+result = gate("SELL", flood_of(config.SAME_DIRECTION_MAX_OPEN,
+                               minutes=59))
+check("a full book of young SELLs occupies them just the same",
       result["pass"] is False, str(result.get("reason")))
 
 # A position that closed is simply gone. The gate has no memory of it,

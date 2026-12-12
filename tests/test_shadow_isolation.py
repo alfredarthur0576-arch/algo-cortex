@@ -206,8 +206,8 @@ def test_the_on_disk_threshold_is_unchanged():
     check("config: MT5 execution disabled", config.MT5_ENABLED is False)
     check("config: live accounts prohibited",
           config.ALLOW_LIVE_ACCOUNT is False)
-    check("config: daily loss cap unchanged",
-          config.MAX_DAILY_LOSS_PERCENT == 3.0)
+    check("config: daily loss cap is 4.0",
+          config.MAX_DAILY_LOSS_PERCENT == 4.0)
     check("config: risk per trade unchanged",
           config.RISK_PER_TRADE_PERCENT == 0.5)
     check("config: spread must be trustworthy",

@@ -283,8 +283,8 @@ def test_governor_daily_loss():
     ok, reason = gov.check_daily_loss(1000.0)
     check("fresh day is clear to trade", ok, reason)
 
-    # 3% of 1000 is 30 dollars. Lose 29, still fine.
-    gov.record_trade_closed(-29.0)
+    # 4% of 1000 is 40 dollars. Lose 39, still fine.
+    gov.record_trade_closed(-39.0)
     ok, _ = gov.check_daily_loss(1000.0)
     check("just under the limit is still allowed", ok)
 
@@ -346,8 +346,9 @@ def test_governor_position_count():
     ok, _ = gov.check_position_count([1, 2])
     check("under the limit is fine", ok)
 
-    # MAX_OPEN_POSITIONS is now 6.  7 is over the limit and blocked.
-    ok, reason = gov.check_position_count([1, 2, 3, 4, 5, 6, 7])
+    # MAX_OPEN_POSITIONS is now 40.  41 is over the limit and blocked.
+    ok, reason = gov.check_position_count(
+        list(range(1, config.MAX_OPEN_POSITIONS + 2)))
     check("over the limit is blocked", not ok)
     check("reason names the limit", str(config.MAX_OPEN_POSITIONS) in reason)
 

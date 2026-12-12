@@ -153,10 +153,10 @@ def run():
 
     allowed, reason = governor.check_daily_loss()
 
-    check("the ceiling is 3% of 10,000, not 3% of 9,900",
-          "of 300.00" in reason, reason)
+    check("the ceiling is 4% of 10,000, not 4% of 9,900",
+          "of 400.00" in reason, reason)
     check("and the remaining budget is the full loss minus 100",
-          "200.00" in reason, reason)
+          "300.00" in reason, reason)
     check("the day is still allowed", allowed is True, reason)
 
     print()

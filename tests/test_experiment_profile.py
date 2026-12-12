@@ -140,8 +140,8 @@ def test_the_experiment_moves_no_risk_control():
               config.MT5_ENABLED is False)
         check("safety: live accounts still prohibited",
               config.ALLOW_LIVE_ACCOUNT is False)
-        check("safety: the daily loss cap is untouched",
-              config.MAX_DAILY_LOSS_PERCENT == 3.0)
+        check("safety: the daily loss cap is the approved 4.0%",
+              config.MAX_DAILY_LOSS_PERCENT == 4.0)
         check("safety: risk per trade is untouched",
               config.RISK_PER_TRADE_PERCENT == 0.5)
         check("safety: the spread check is untouched",

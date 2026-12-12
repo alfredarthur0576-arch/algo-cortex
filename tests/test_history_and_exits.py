@@ -511,11 +511,11 @@ check("SHIPPED_MIN_SIGNAL_SCORE is 20",
 
 check("the three-instrument universe", config.trading_universe() == ["XAUUSD", "EURUSD", "USDJPY"])
 
-check("daily loss 3.0%", config.MAX_DAILY_LOSS_PERCENT == 3.0)
+check("daily loss 4.0%", config.MAX_DAILY_LOSS_PERCENT == 4.0)
 
 check("risk per trade 0.5%", config.RISK_PER_TRADE_PERCENT == 0.5)
 
-check("max 6 positions", config.MAX_OPEN_POSITIONS == 6)
+check("max 40 positions", config.MAX_OPEN_POSITIONS == 40)
 
 check("max 4 consecutive losses", config.MAX_CONSECUTIVE_LOSSES == 4)
 
