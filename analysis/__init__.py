@@ -533,9 +533,15 @@ def analyse_instrument(canonical, resolution=None, timeframes=None,
 
     market_regime = regime_module.detect_regime(setup_candles)
 
+    _setup_atr = (
+        (((per_timeframe.get(setup_timeframe) or {})
+          .get("indicators") or {}).get("atr") or {}).get("value"))
+
     key_levels = levels.compute_levels(
         candles_by_timeframe, setup_timeframe,
         pip_size=(config.INSTRUMENTS.get(canonical) or {}).get("pip", 0.0001),
+        canonical=canonical,
+        atr_value=_setup_atr,
     )
 
     # The alternate entry strategy's read of these same closed bars.

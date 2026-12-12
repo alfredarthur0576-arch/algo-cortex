@@ -40,6 +40,7 @@ def collect_levels(candles, left=3, right=3):
             "type": "RESISTANCE",
             "touches": 1,
             "last_touch_index": swing["index"],
+            "last_touch_time": swing.get("time"),
         })
 
     for swing in swings["lows"]:
@@ -48,6 +49,7 @@ def collect_levels(candles, left=3, right=3):
             "type": "SUPPORT",
             "touches": 1,
             "last_touch_index": swing["index"],
+            "last_touch_time": swing.get("time"),
         })
 
     return levels
@@ -76,6 +78,11 @@ def cluster_levels(levels, tolerance_pips=10, pip_size=0.0001):
                 cluster["last_touch_index"],
                 level["last_touch_index"],
             )
+            _times = [t for t in (
+                cluster.get("last_touch_time"),
+                level.get("last_touch_time")) if t is not None]
+            if _times:
+                cluster["last_touch_time"] = max(_times)
 
             # Track whether it has acted as both, which is a
             # significance flip level.
@@ -88,6 +95,164 @@ def cluster_levels(levels, tolerance_pips=10, pip_size=0.0001):
         cluster["strength"] = min(cluster["touches"] * 25, 100)
 
     return clusters
+
+
+def score_clusters(clusters, reference_time=None):
+    """
+    Touch x recency score (Item D preregistration):
+    score = touches * (1 / (1 + age_days/30)), where age is from
+    the cluster's last touch time to `reference_time`. Clusters
+    without a touch time (round-number levels) score recency 1.0.
+    """
+    scored = []
+    for cluster in clusters:
+        item = dict(cluster)
+        touches = int(cluster.get("touches") or 0)
+        last_touch = cluster.get("last_touch_time")
+        if last_touch is not None and reference_time is not None:
+            age_days = max(
+                (float(reference_time) - float(last_touch)) / 86400.0, 0.0)
+            recency = 1.0 / (1.0 + age_days / 30.0)
+        else:
+            recency = 1.0
+        item["score"] = round(touches * recency, 3)
+        item["recency"] = round(recency, 3)
+        scored.append(item)
+    return scored
+
+
+# ============================================================
+# PERIOD HIGHS/LOWS + ROUND NUMBERS (Item D)
+# ============================================================
+
+ROUND_STEPS = {
+    # canonical: (minor step, major step) in price units
+    "XAUUSD": (50.0, 100.0),
+    "BTCUSD": (1000.0, 5000.0),
+}
+
+
+def _utc_date(epoch):
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(
+        float(epoch), tz=timezone.utc).date()
+
+
+def prev_period_levels(daily_bars):
+    """
+    Previous day/week/month high and low from daily bars.
+
+    Day buckets are UTC dates of the bar timestamps (broker D1
+    bars stamp midnight UTC; Yahoo daily stamps the exchange-day
+    boundary - either way each bar is one trading day). Levels
+    carry touches=1 (the period extreme itself is the touch).
+    """
+    if not daily_bars:
+        return []
+
+    bars = sorted(daily_bars, key=lambda b: b["time"])
+    current_day = _utc_date(bars[-1]["time"])
+
+    def _level(price, kind, source, bar):
+        return {
+            "price": float(price),
+            "type": "RESISTANCE" if kind == "high" else "SUPPORT",
+            "touches": 1,
+            "last_touch_index": bars.index(bar),
+            "last_touch_time": bar["time"],
+            "source": source,
+        }
+
+    levels = []
+
+    prev_days = [b for b in bars if _utc_date(b["time"]) < current_day]
+    if prev_days:
+        last_day = _utc_date(prev_days[-1]["time"])
+        day_bars = [b for b in prev_days if _utc_date(b["time"]) == last_day]
+        levels.append(_level(
+            max(float(b["high"]) for b in day_bars), "high",
+            "prev_day_high", day_bars[-1]))
+        levels.append(_level(
+            min(float(b["low"]) for b in day_bars), "low",
+            "prev_day_low", day_bars[-1]))
+
+    monday = current_day.fromordinal(
+        current_day.toordinal() - current_day.weekday())
+    prev_week = [
+        b for b in bars
+        if monday.fromordinal(monday.toordinal() - 7)
+        <= _utc_date(b["time"]) < monday
+    ]
+    if prev_week:
+        levels.append(_level(
+            max(float(b["high"]) for b in prev_week), "high",
+            "prev_week_high", prev_week[-1]))
+        levels.append(_level(
+            min(float(b["low"]) for b in prev_week), "low",
+            "prev_week_low", prev_week[-1]))
+
+    # Bars in calendar months before the current one.
+    prev_month_bars = [
+        b for b in bars
+        if (_utc_date(b["time"]).year,
+            _utc_date(b["time"]).month)
+        < (current_day.year, current_day.month)
+    ]
+    if prev_month_bars:
+        last_month = (_utc_date(prev_month_bars[-1]["time"]).year,
+                      _utc_date(prev_month_bars[-1]["time"]).month)
+        month_bars = [
+            b for b in prev_month_bars
+            if (_utc_date(b["time"]).year, _utc_date(b["time"]).month)
+            == last_month
+        ]
+        levels.append(_level(
+            max(float(b["high"]) for b in month_bars), "high",
+            "prev_month_high", month_bars[-1]))
+        levels.append(_level(
+            min(float(b["low"]) for b in month_bars), "low",
+            "prev_month_low", month_bars[-1]))
+
+    return levels
+
+
+def round_levels(canonical, price, atr_value=None):
+    """
+    Round-number levels near price (gold 50/100, BTC 1000/5000).
+
+    Generated within 3xATR of price (two steps each side when no
+    ATR is available). Majors (multiples of the major step) carry
+    source "round_major", minors "round_minor".
+    """
+    steps = ROUND_STEPS.get(str(canonical or "").upper())
+    if not steps or not price:
+        return []
+
+    minor, major = steps
+    window = (3.0 * float(atr_value)) if atr_value else 2 * minor
+
+    levels = []
+    start = int((float(price) - window) // minor)
+    end = int((float(price) + window) // minor) + 1
+
+    for k in range(start, end + 1):
+        level_price = round(k * minor, 10)
+        if level_price <= 0:
+            continue
+        is_major = int(round(level_price / major)) * major == level_price \
+            if abs(level_price / major - round(level_price / major)) < 1e-9 \
+            else False
+        levels.append({
+            "price": float(level_price),
+            "type": "RESISTANCE" if level_price > price else "SUPPORT",
+            "touches": 1,
+            "last_touch_index": 0,
+            "last_touch_time": None,
+            "source": "round_major" if is_major else "round_minor",
+        })
+
+    return levels
 
 
 # ============================================================
@@ -193,7 +358,8 @@ LEVEL_LOOKBACK = {
 
 
 def compute_levels(candles_by_timeframe, setup_timeframe="M15",
-                   pip_size=0.0001, reference_price=None):
+                   pip_size=0.0001, reference_price=None,
+                   canonical=None, atr_value=None):
     """
     The complete level picture for an instrument.
 
@@ -270,7 +436,41 @@ def compute_levels(candles_by_timeframe, setup_timeframe="M15",
                 "source_timeframe": timeframe,
             })
 
-    clusters = cluster_levels(combined, 10, pip_size)
+    # Period highs/lows + round numbers join the same clustering,
+    # so scoring/proximity treats every level kind uniformly.
+    daily = candles_by_timeframe.get("D1") or []
+    if daily:
+        for level in prev_period_levels(daily):
+            combined.append({
+                "price": level["price"], "type": level["type"],
+                "touches": level["touches"],
+                "last_touch_index": level["last_touch_index"],
+                "last_touch_time": level.get("last_touch_time"),
+                "weight": 0.5, "source_timeframe": "D1",
+                "source": level.get("source"),
+            })
+
+    for level in round_levels(canonical, price, atr_value):
+        combined.append({
+            "price": level["price"], "type": level["type"],
+            "touches": level["touches"],
+            "last_touch_index": 0,
+            "last_touch_time": None,
+            "weight": 0.35, "source_timeframe": "round",
+            "source": level.get("source"),
+        })
+
+    # ATR-width clustering when an ATR is supplied (Item D);
+    # otherwise the historical fixed 10-pip tolerance.
+    if atr_value and pip_size:
+        tolerance_pips = (0.25 * float(atr_value)) / float(pip_size)
+    else:
+        tolerance_pips = 10
+
+    clusters = cluster_levels(combined, tolerance_pips, pip_size)
+
+    reference_time = setup[-1].get("time") if setup else None
+    clusters = score_clusters(clusters, reference_time=reference_time)
 
     support = nearest_support(clusters, price)
     resistance = nearest_resistance(clusters, price)
