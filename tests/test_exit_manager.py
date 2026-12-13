@@ -25,6 +25,12 @@ sys.path.insert(0, ROOT)
 import config
 from execution.exit_manager import ExitManager, symbol_mode
 
+# Sections 1-4 pin the original fast_basket rules. The frozen
+# Item-4 config puts both symbols in trend mode; restored in
+# section 5 before the defaults checks.
+config.SYMBOL_STRATEGY_MODE["XAUUSD"] = "fast_basket"
+config.SYMBOL_STRATEGY_MODE["BTCUSD"] = "fast_basket"
+
 _results = {"pass": 0, "fail": 0}
 
 
@@ -209,6 +215,8 @@ check("actions carry the mode field",
       actions and all(a.get("mode") == "fast_basket" for a in actions),
       str(actions))
 
+config.SYMBOL_STRATEGY_MODE["XAUUSD"] = "trend"
+config.SYMBOL_STRATEGY_MODE["BTCUSD"] = "trend"
 saved_mode = config.SYMBOL_STRATEGY_MODE.get("BTCUSD")
 try:
     config.SYMBOL_STRATEGY_MODE["BTCUSD"] = "trend"
@@ -223,12 +231,12 @@ finally:
     else:
         config.SYMBOL_STRATEGY_MODE["BTCUSD"] = saved_mode
 
-check("defaults preserve current behaviour (all fast_basket)",
-      symbol_mode("XAUUSD") == "fast_basket"
-      and symbol_mode("BTCUSD") == "fast_basket",
+check("routed symbols frozen trend for the Item 4 forward test",
+      symbol_mode("XAUUSD") == "trend"
+      and symbol_mode("BTCUSD") == "trend",
       "%s/%s" % (symbol_mode("XAUUSD"), symbol_mode("BTCUSD")))
 check("broker symbol names resolve by canonical prefix",
-      symbol_mode("XAUUSDz") == "fast_basket")
+      symbol_mode("XAUUSDz") == "trend")
 check("unlisted symbols fall back to SYMBOL_MODE_DEFAULT",
       symbol_mode("UNLISTED") == config.SYMBOL_MODE_DEFAULT)
 

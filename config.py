@@ -961,16 +961,24 @@ ENTRY_STRATEGY = "ema_cross"
 # selected independently so either brain can be changed (for example
 # back to "checklist") without touching the other instrument's rule.
 ENTRY_STRATEGY_BY_INSTRUMENT = {
-    "XAUUSD": "ema_cross",
-    "BTCUSD": "ema_cross",
+    "XAUUSD": "donchian_c3",
+    "BTCUSD": "donchian_c3",
 }
+# Frozen for the Item 4 forward test (docs/FORWARD_TEST.md,
+# preregistered before enabling): both routed instruments run
+# the Track A C3 Donchian D1 rule. The global fallback above
+# stays ema_cross for unlisted instruments.
 
 # Strategy version stamped on every signal/order from this run.
 # Set to "ema_cross_plumbing_test" for the demo plumbing test
 # (owner instruction 2026-12-12): those trades validate plumbing
 # only and are EXCLUDED from all research evidence. Revert to
 # "ema_cross" when the plumbing test ends.
-STRATEGY_VERSION_TAG = "ema_cross_plumbing_test"
+STRATEGY_VERSION_TAG = "c3_donchian_goldbtc_fwd1"
+# Frozen forward-test tag (Item 4, owner choice 2026-12-13).
+# Only trades under this tag count as forward-test evidence.
+# The previous "ema_cross_plumbing_test" tag remains the
+# plumbing exclusion label in historical records.
 
 # ---- Reliability layer (observe first, block rarely) ----
 #
@@ -978,7 +986,7 @@ STRATEGY_VERSION_TAG = "ema_cross_plumbing_test"
 # strategy version above). Bump on every live logic change and
 # record date + reason in docs/CHANGELOG.md. Shown in alerts
 # and on the dashboard.
-LIVE_LOGIC_VERSION = "reliability-2.1-alert-gaps"
+LIVE_LOGIC_VERSION = "forward-test-1-c3"
 
 # ---- Strategy mode per symbol (Master Brief Item 2) ----
 #
@@ -995,9 +1003,12 @@ LIVE_LOGIC_VERSION = "reliability-2.1-alert-gaps"
 # CHANGELOG entry at that time). Unlisted symbols use
 # SYMBOL_MODE_DEFAULT.
 SYMBOL_STRATEGY_MODE = {
-    "XAUUSD": "fast_basket",
-    "BTCUSD": "fast_basket",
+    "XAUUSD": "trend",
+    "BTCUSD": "trend",
 }
+# Both routed symbols flipped to trend for the Item 4 forward
+# test (owner freeze decision 2026-12-13): C3 positions exit
+# via broker stops/targets only, never the profit-exit rule.
 SYMBOL_MODE_DEFAULT = "fast_basket"
 
 # Telegram alerts. Token/chat id come from the environment or
@@ -1038,6 +1049,12 @@ BACKTEST_RANGES = {
         "profit_factor": [0.838, 0.894],
         "win_rate": [0.326, 0.334],
         "avg_r": [-0.297, -0.006],
+    },
+    # Gold+BTC C3 pooled (228 trades): base/middle envelope.
+    "c3_donchian_goldbtc_fwd1": {
+        "profit_factor": [1.502, 1.591],
+        "win_rate": [0.461, 0.461],
+        "avg_r": [0.301, 0.341],
     },
 }
 

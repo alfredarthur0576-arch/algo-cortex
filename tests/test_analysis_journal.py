@@ -110,6 +110,13 @@ check("neutral bias: raw move recorded, directional None",
       and neutral[0]["horizons"]["1d"]["directional_atr"] is None,
       str(neutral[0]["horizons"]))
 
+late_row = journal.record("chat", "XAUUSD", fake_view("A", "bullish"),
+                          4000.0, 10.0, ts=base_ts + 11 * 86400)
+late_filled = journal.fill_forward([late_row], {"XAUUSD": bars})
+check("horizon beyond available bars stays unfilled (no stale fill)",
+      "7d" not in late_filled[0]["horizons"],
+      str(late_filled[0]["horizons"]))
+
 print()
 print("=" * 64)
 print("%d passed, %d failed" % (_results["pass"], _results["fail"]))

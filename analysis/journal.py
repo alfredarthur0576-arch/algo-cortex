@@ -191,6 +191,10 @@ def fill_forward(rows, bars_by_symbol):
                 idx = bisect.bisect_right(times, target) - 1
                 if idx < 0 or idx >= len(bars):
                     continue
+                # Not matured yet: target lies beyond the last
+                # available bar's day. Never fill from a stale bar.
+                if target >= times[idx] + 86400:
+                    continue
                 close = float(bars[idx]["close"])
                 move_atr = (close - price) / atr_value
                 horizons[key] = {

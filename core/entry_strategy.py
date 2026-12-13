@@ -14,6 +14,13 @@ ENTRY STRATEGY - where the trade idea comes from
                   ATR(14) and the target is 3.0 x ATR(14); both are
                   mandatory.
 
+    "donchian_c3" Frozen forward-test candidate (Item 4): close
+                  beyond the prior-55 D1 high on the last CLOSED
+                  D1 bar, long only, only when that close is above
+                  its 200-bar SMA. Stop 1.5 x ATR14(D1), target
+                  3.0 x. Entry reference is the signal-bar close;
+                  the signal stays valid until the next D1 close.
+
 Every SAFETY gate still runs for either strategy: data provenance,
 spread / news / session filters, the basket cooldown, position sizing
 and margin, mandatory stop and target, the duplicate-setup rule, the
@@ -47,6 +54,13 @@ from indicators import atr, ema
 
 CHECKLIST = "checklist"
 EMA_CROSS = "ema_cross"
+DONCHIAN_C3 = "donchian_c3"
+
+DONCHIAN_LOOKBACK = 55
+DONCHIAN_SMA_PERIOD = 200
+# A D1 signal stays live while its bar is the newest closed D1
+# bar, plus one extra day of grace for session-blocked entries.
+DONCHIAN_VALID_SPANS = 2
 
 # The cross, the trend filter and the risk multiples. These are the
 # strategy's own constants; none of them can change a safety rule.
@@ -63,7 +77,7 @@ TARGET_ATR = 3.0
 # not chase a bar that has already run.
 ENTRY_WINDOW_SECONDS = 180
 
-_KNOWN = (CHECKLIST, EMA_CROSS)
+_KNOWN = (CHECKLIST, EMA_CROSS, DONCHIAN_C3)
 
 
 def active(canonical=None):
@@ -96,8 +110,8 @@ def active(canonical=None):
     return raw if raw in _KNOWN else CHECKLIST
 
 
-def _no(reason, **extra):
-    result = {"ok": False, "reason": reason, "name": EMA_CROSS}
+def _no(reason, name=EMA_CROSS, **extra):
+    result = {"ok": False, "reason": reason, "name": name}
     result.update(extra)
     return result
 
@@ -352,6 +366,160 @@ def observe(candles_by_timeframe, quote=None, now=None):
     }
 
 
+def _sma_last(closes, period):
+    if len(closes) < period:
+        return None
+    window = closes[-period:]
+    return sum(window) / float(period)
+
+
+def observe_donchian_c3(candles_by_timeframe, quote=None, now=None):
+    """
+    Frozen C3 on the last CLOSED D1 bar (Track A rules verbatim):
+    close > prior-55-bar high (signal bar excluded) and close >
+    SMA200. Long only. Entry reference = signal-bar close (stable
+    identity all day; the live fill happens at the first
+    gate-passing scan and the slippage tracker measures the gap).
+    Valid until the next D1 close (+1 day grace for sessions).
+    """
+    now = int(now if now is not None else time.time())
+    candles_by_timeframe = candles_by_timeframe or {}
+    d1_span = bar_span("D1") or 86400
+    d1 = _closed(candles_by_timeframe.get("D1") or [], d1_span, now)
+
+    needed = DONCHIAN_SMA_PERIOD + DONCHIAN_LOOKBACK + 1
+    if len(d1) < needed:
+        return _no(
+            "Only %d closed D1 bars are available; Donchian C3 needs "
+            "at least %d (55-bar channel + 200-bar SMA)."
+            % (len(d1), needed),
+            name=DONCHIAN_C3,
+        )
+
+    last = d1[-1]
+    try:
+        signal_time = int(last.get("time"))
+        close = float(last.get("close"))
+    except (TypeError, ValueError, AttributeError):
+        return _no("The last closed D1 bar is unreadable.",
+                   name=DONCHIAN_C3)
+
+    if now >= signal_time + DONCHIAN_VALID_SPANS * d1_span:
+        return _no(
+            "Donchian C3 signal from the D1 bar that opened at %s "
+            "has expired (a fresher closed D1 bar supersedes it)."
+            % signal_time,
+            name=DONCHIAN_C3, bar_time=signal_time,
+        )
+
+    closes = []
+    for candle in d1:
+        try:
+            closes.append(float(candle.get("close")))
+        except (TypeError, ValueError, AttributeError):
+            return _no("A closed D1 bar has no readable close.",
+                       name=DONCHIAN_C3)
+
+    sma200 = _sma_last(closes, DONCHIAN_SMA_PERIOD)
+    if sma200 is None:
+        return _no("The D1 SMA%d is not formed." % DONCHIAN_SMA_PERIOD,
+                   name=DONCHIAN_C3)
+
+    if close <= sma200:
+        return _no(
+            "Donchian C3 is long-only above the %d-bar SMA: last "
+            "closed D1 close %.5f is not above SMA%d %.5f."
+            % (DONCHIAN_SMA_PERIOD, close, DONCHIAN_SMA_PERIOD, sma200),
+            name=DONCHIAN_C3, bar_time=signal_time,
+            sma200=sma200, close=close,
+        )
+
+    prior = d1[-(DONCHIAN_LOOKBACK + 1):-1]
+    channel_high = max(float(b.get("high")) for b in prior)
+
+    if close <= channel_high:
+        return _no(
+            "No Donchian breakout: last closed D1 close %.5f has not "
+            "broken the prior-%d high %.5f."
+            % (close, DONCHIAN_LOOKBACK, channel_high),
+            name=DONCHIAN_C3, bar_time=signal_time,
+            channel_high=channel_high, sma200=sma200, close=close,
+        )
+
+    atr_series = atr(d1, ATR_PERIOD)
+    atr_value = _series_at(atr_series, len(d1) - 1)
+    if atr_value is None or float(atr_value) <= 0:
+        return _no(
+            "ATR(%d) is not available on closed D1 bars, so a stop "
+            "cannot be placed." % ATR_PERIOD,
+            name=DONCHIAN_C3, bar_time=signal_time,
+        )
+    atr_value = float(atr_value)
+
+    entry = close
+    stop_loss = entry - STOP_ATR * atr_value
+    take_profit = entry + TARGET_ATR * atr_value
+
+    # If the live quote has already traded through the planned
+    # stop, the reference is stale: refuse rather than send a
+    # doomed order (recorded as this setup's no-trade reason).
+    live = quote or {}
+    live_price = live.get("mid") or live.get("bid") or live.get("ask")
+    if live_price:
+        try:
+            if float(live_price) <= stop_loss:
+                return _no(
+                    "Donchian C3 breakout (close %.5f > prior-%d high "
+                    "%.5f) but the live quote %.5f has already traded "
+                    "through the planned stop %.5f. No chase."
+                    % (close, DONCHIAN_LOOKBACK, channel_high,
+                       float(live_price), stop_loss),
+                    name=DONCHIAN_C3, bar_time=signal_time,
+                    channel_high=channel_high, sma200=sma200,
+                    close=close,
+                )
+        except (TypeError, ValueError):
+            pass
+
+    return {
+        "ok": True,
+        "name": DONCHIAN_C3,
+        "direction": "BUY",
+        "entry": entry,
+        "stop_loss": stop_loss,
+        "take_profit": take_profit,
+        "atr": atr_value,
+        "risk_distance": STOP_ATR * atr_value,
+        "reward_distance": TARGET_ATR * atr_value,
+        "reward_risk": TARGET_ATR / STOP_ATR,
+        "bar_time": signal_time,
+        "entry_bar_time": signal_time + d1_span,
+        "entry_source": "signal_bar_close_reference",
+        "channel_high": channel_high,
+        "sma200": sma200,
+        "close": close,
+        "reason": (
+            "Donchian C3: last closed D1 close %.5f broke the "
+            "prior-%d high %.5f and is above SMA%d %.5f. Entry ref "
+            "%.5f, stop %.5f (%.1fx ATR), target %.5f (%.1fx ATR)."
+            % (close, DONCHIAN_LOOKBACK, channel_high,
+               DONCHIAN_SMA_PERIOD, sma200, entry, stop_loss, STOP_ATR,
+               take_profit, TARGET_ATR)
+        ),
+    }
+
+
+def observe_active(canonical, candles_by_timeframe, quote=None, now=None):
+    """Dispatch to the configured strategy's detector."""
+    name = active(canonical)
+    if name == DONCHIAN_C3:
+        return observe_donchian_c3(
+            candles_by_timeframe, quote=quote, now=now)
+    if name == EMA_CROSS:
+        return observe(candles_by_timeframe, quote=quote, now=now)
+    return None
+
+
 def verdict(analysis, quote=None, now=None):
     """
     The strategy verdict for an analysis.
@@ -361,7 +529,10 @@ def verdict(analysis, quote=None, now=None):
     the plan. Falls back to raw `analysis["candles"]` for callers that
     carry them, and refuses - never guesses - when neither is present.
     """
-    block = (analysis or {}).get("ema_cross")
+    canonical = (analysis or {}).get("canonical")
+    name = active(canonical)
+    block_key = DONCHIAN_C3 if name == DONCHIAN_C3 else "ema_cross"
+    block = (analysis or {}).get(block_key)
 
     if isinstance(block, dict):
         return block
@@ -369,14 +540,16 @@ def verdict(analysis, quote=None, now=None):
     candles = (analysis or {}).get("candles")
 
     if candles:
-        return observe(
+        return observe_active(
+            canonical,
             candles,
             quote=quote or (analysis or {}).get("quote"),
             now=now,
         )
 
     return _no(
-        "The EMA cross strategy has no closed M15/H1 candles to "
-        "evaluate. Refusing rather than falling back to another "
-        "strategy."
+        "The %s strategy has no closed candles to evaluate. "
+        "Refusing rather than falling back to another strategy."
+        % name,
+        name=name,
     )

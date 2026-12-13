@@ -172,7 +172,9 @@ def build_signal_plan(analysis, decision_threshold=None,
         )
 
         result["strategy"] = entry_strategy.active(canonical)
-        result["ema_cross"] = strategy
+        result["entry_strategy"] = strategy
+        if strategy.get("name") == entry_strategy.EMA_CROSS:
+            result["ema_cross"] = strategy
 
         if not strategy.get("ok"):
             result.update({
@@ -542,7 +544,9 @@ def build_signal_plan(analysis, decision_threshold=None,
             strategy.get("name") or entry_strategy.active(canonical))
         result["strategy_bar_time"] = strategy.get("bar_time")
         result["strategy_entry_source"] = strategy.get("entry_source")
-        result["ema_cross"] = strategy
+        result["entry_strategy"] = strategy
+        if strategy.get("name") == entry_strategy.EMA_CROSS:
+            result["ema_cross"] = strategy
 
     return result
 

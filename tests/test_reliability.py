@@ -431,8 +431,8 @@ check("close alerts fired for both closes",
       len(svc2_transport.calls) >= 2, str(len(svc2_transport.calls)))
 
 svc2.on_opened("XAUUSD", "BUY", 0.01, 4000.0, 777)
-check("service opened alert resolves mode from config (Item 2)",
-      "Mode: fast_basket" in svc2_transport.texts[-1],
+check("service opened alert resolves mode from config (Item 2+4)",
+      "Mode: trend" in svc2_transport.texts[-1],
       svc2_transport.texts[-1])
 
 reloaded = ReliabilityService(

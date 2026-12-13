@@ -567,26 +567,34 @@ def analyse_instrument(canonical, resolution=None, timeframes=None,
     # the analysis screen must still render, and no trade is proposed
     # when the cross cannot be evaluated.
     ema_cross = None
+    entry_block = None
+    _active_name = "ema_cross"
 
     try:
         from core import entry_strategy
 
-        if entry_strategy.active(canonical) != entry_strategy.CHECKLIST:
-            ema_cross = entry_strategy.observe(
+        _active_name = entry_strategy.active(canonical)
+        if _active_name != entry_strategy.CHECKLIST:
+            entry_block = entry_strategy.observe_active(
+                canonical,
                 candles_by_timeframe,
                 quote=bundle.get("quote"),
                 now=int(time.time()),
             )
+            if _active_name == entry_strategy.EMA_CROSS:
+                ema_cross = entry_block
 
     except Exception as error:
-        ema_cross = {
+        entry_block = {
             "ok": False,
-            "name": "ema_cross",
+            "name": _active_name,
             "reason": (
-                "The EMA cross strategy could not be evaluated (%s). "
-                "No trade is proposed." % error
+                "The selected entry strategy could not be "
+                "evaluated (%s). No trade is proposed." % error
             ),
         }
+        if _active_name == "ema_cross":
+            ema_cross = entry_block
 
     result = {
         "canonical": canonical,
@@ -617,7 +625,12 @@ def analyse_instrument(canonical, resolution=None, timeframes=None,
         ),
         # None while the checklist profile is selected; a plan-shaped
         # verdict when ENTRY_STRATEGY is an alternate strategy.
+        # "ema_cross" is kept for its existing readers; the generic
+        # block lives under "entry_strategy" (and "donchian_c3").
         "ema_cross": ema_cross,
+        "entry_strategy": entry_block,
+        "donchian_c3": entry_block
+        if _active_name == "donchian_c3" else None,
         "timestamp": int(time.time()),
     }
 

@@ -5,6 +5,22 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-13 — forward-test-1-c3
+
+Reason (Master Brief Item 4, owner freeze choice): gold+BTC
+C3 Donchian candidate frozen for a demo forward test under
+`docs/FORWARD_TEST.md` (preregistered/committed before
+enabling). Live logic changes: new `donchian_c3` entry
+strategy (D1 Donchian-55 long-only + SMA200, ATR 1.5/3.0)
+selected for XAUUSD+BTCUSD; both symbols flipped to
+`trend` mode (Item 2 separation); strategy tag
+`c3_donchian_goldbtc_fwd1`; backtest range registered for
+the live-vs-backtest tracker. Route NOT armed by this
+change — the test clock starts only when the owner arms
+the demo route with this frozen config. No logic changes
+during the test without bump + changelog + TRIAL_LOG
+amendment (see protocol change control).
+
 ## 2026-12-13 — reliability-2.1-alert-gaps
 
 Gap-closure pass on the reliability layer (Master Brief
