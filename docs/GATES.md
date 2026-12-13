@@ -117,3 +117,58 @@ without a new entry.
   trial server); the assumed floor in `config.py`
   (`BTCUSD_ASSUMED_SPREAD_FLOOR`) is replaced by measured values
   from cost sampling before any BTC result is quoted as final.
+
+## Tiered drawdown response — PREREGISTERED 2026-12-13 (before enabling)
+
+Owner-specified reliability rule (the ONLY new blocking logic in
+the reliability layer; everything else observes). Preregistered
+here and committed before the guard is enabled in code.
+
+**Drawdown definition.** Realised drawdown on the account:
+`(peak realised balance - current realised balance) / peak`
+as a **percentage** (never nominal dollars). Current realised
+balance = MT5 account balance (it moves only when trades close,
+so it is exactly the realised curve, manual trades included —
+one account, one book). Peak = highest realised balance the
+guard has observed since it was initialised; the guard persists
+its peak in `storage/drawdown_guard.json` so restarts cannot
+reset the measurement.
+
+**Threshold derivation (Monte Carlo, fixed before use).**
+Bootstrap (iid resampling with replacement, seed 20261213,
+10,000 paths) of the pooled per-trade net returns (% of the
+10,000 base) from the ema_cross walk-forward equity curves
+(`reports/ema_walkforward_XAUUSD.csv` 876 trades +
+`reports/ema_walkforward_BTCUSD.csv` 2,941 trades = 3,817
+trades, base costs), path length = 3,817 trades, statistic =
+maximum peak-to-trough drawdown % per path. Resulting
+percentiles, frozen as the operative thresholds:
+
+- **YELLOW at the 50th percentile: DD >= 14.40%** — alert only.
+- **ORANGE at the 80th percentile: DD >= 17.92%** — new position
+  sizes halved + alert. "Halved" at the 0.01 broker minimum lot
+  means alternate entries are withheld (deterministic 1-in-2),
+  because 0.005 lots cannot be sent; the rule is recorded with
+  its reason, never silently.
+- **RED beyond the 95th percentile: DD > 21.34%** — pause NEW
+  entries only. Also RED if live results are clearly below the
+  backtest range: >= 30 closed live trades under the current
+  strategy version AND live profit factor < 0.70 (the ema_cross
+  backtest PFs were 0.838-0.894 base; 0.70 sits below that range
+  with margin). Exits, broker stops/targets and the exit
+  manager keep working on open positions at every tier; the
+  guard is consulted only before sending a new entry and has
+  no close/modify capability at all.
+
+**Resume.** RED requires an explicit owner resume: dashboard
+button or Telegram `/resume`. Auto-resume is OFF by default
+(`DD_GUARD_AUTO_RESUME = False`) and stays off unless the owner
+changes it in config. Resume returns the guard to evaluating
+tiers normally; it does not reset the peak.
+
+**Scale honesty.** The MC percentages come from the 10k-base /
+0.01-lot backtests. On the current demo account (balance
+~$676k, 0.01 lots) a 14-21% realised drawdown is not reachable
+in practice; the thresholds are correct as percentages and
+become operative wherever lot size is meaningful relative to
+the account. This is recorded, not hidden.
