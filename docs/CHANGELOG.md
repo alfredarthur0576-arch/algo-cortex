@@ -5,6 +5,17 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-13 — forward-test-1-c3-news-shadow
+
+Reason (Master Brief Item 5): LLM news-context layer added
+in shadow mode — `news/context.py` summarises official-source
+headlines for gold/BTC, logs summaries with prices for
+forward scoring, alerts on HIGH escalation, and records
+`would_veto` as data. Nothing is wired into decisions; the
+Item-4 freeze (entries/exits/sizing) is unchanged. Dormant
+until AI provider keys exist in `.env`. Additive only;
+clock not yet started.
+
 ## 2026-12-13 — forward-test-1-c3
 
 Reason (Master Brief Item 4, owner freeze choice): gold+BTC

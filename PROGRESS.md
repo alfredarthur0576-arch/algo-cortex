@@ -142,6 +142,13 @@ Next: Item 4 forward-test protocol — needs owner freeze decision (candidate: g
 - App restarted: frozen tag/modes live, journal logging, route OFF in-process, Dec-12 lock untouched. CLOCK STARTS ONLY when owner arms the demo route (+ first-order hold applies). Paper autopilot must stay OFF during test. .env creds still absent (alerts/heartbeat dormant) — recommended before arming.
 - Next: Item 5 — DO NOT start until owner reviews Items 1-4 and says go.
 
+## Master Brief Item 5 (2026-12-13, DONE — queue complete)
+- Second family preregistered+committed (8a7df5a) before running: band-fade mean reversion (family 7). **FAILS the gate**: all configs PF<1 at base (pooled 0.87), middle CIs entirely <1.0; uncorrelated with C3 (−0.178) but edgeless. Closed, not promoted.
+- Meta-label feasibility (preregistered): train<2021 → test≥2021 filtering HURTS OOS (base PF 1.719→1.358; gold→BTC keeps 0 trades). **Meta-labeling CLOSED**, nothing wired live.
+- News context SHADOW layer built (`news/context.py`, /api/news-context + refresh, Monitor panel, HIGH-escalation alerts; would_veto recorded never applied; decision.py untouched — verified by test). Dormant until AI keys in .env. Logic version forward-test-1-c3-news-shadow.
+- VPS plan written (`docs/VPS_PLAN.md`): Windows 2vCPU/4GB, $25–35/mo tier researched 2026-12-13, Tailscale-only dashboard access, NSSM service, heartbeat-monitored. Nothing purchased.
+- App restarted: frozen C3 tag/modes live, route OFF, Dec-12 lock untouched, journal logging. Queue complete pending owner decisions: arm forward test, restore .env keys, VPS go/no-go.
+
 ## Corrective round (2026-12-13, DONE — trend-portfolio research CLOSED)
 - Stress calibration fix preregistered in GATES (37d165f) before rerun: non-gold/BTC stress = 1.5/3/6x realistic RT (measured EUR 0.000095/GBP 0.00018/JPY 0.012/NDX 0.68; documented XAG 0.02/XPT 0.80/ETH 1.00/SPX 1.29/DJI 2.00; commission $0/lot assumed non-BTC). Item-1 non-gold/BTC stress marked superseded in TRIAL_LOG (old EUR mid was 11.6xRT, SPX 0.69xRT, XAG >1.6R/trade).
 - `tools/portfolio_corrected.py` → `reports/portfolio_corrected.json`. Corrected mid: C2 PF 0.749 CI≤0.863; C3 PF 0.867 CI [0.718,1.031] — both FAIL family tier + CI clause; 11-market P1/P2 −79%…−100% at mid. N_eff = 4.5 of 11. Failure is not a stress artefact (FX fails at base too).

@@ -78,6 +78,9 @@ export const api = {
   syncStatus: () => get('/api/sync-status'),
   reliability: () => get('/api/reliability'),
   selftest: () => get('/api/selftest'),
+  newsContext: () => get('/api/news-context'),
+  refreshNewsContext: () =>
+    post('/api/control/news-context/refresh', {}),
   analysisEvents: () => get('/api/analysis-events'),
   candles: (canonical, timeframe, count = 150) =>
     get(`/api/candles/${canonical}?timeframe=${timeframe}&count=${count}`),

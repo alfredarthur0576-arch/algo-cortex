@@ -1345,6 +1345,55 @@ def _apply_drawdown_resume(source="dashboard"):
     }
 
 
+def _news_context_payload():
+    """Latest shadow news-context summary (Item 5). Read-only."""
+    configured = False
+    try:
+        from ai import analyst
+
+        configured = any(
+            p.get("configured")
+            for p in analyst.provider_status().values()
+            if isinstance(p, dict))
+    except Exception:
+        configured = False
+    try:
+        from news.context import latest as _latest_summary
+
+        latest_row = _latest_summary()
+    except Exception as error:
+        return {"configured": configured, "latest": None,
+                "shadow_only": True, "error": str(error)}
+    return {"configured": configured, "latest": latest_row,
+            "shadow_only": True}
+
+
+def _refresh_news_context():
+    """Generate one shadow summary now (never vetoes anything)."""
+    from news.context import summarise_once
+
+    prices = {}
+    try:
+        book = _mt5_readonly_book()
+        if book.get("ok"):
+            for canonical, tick in (book.get("ticks") or {}).items():
+                bid = float(tick.get("bid") or 0)
+                ask = float(tick.get("ask") or 0)
+                if bid > 0 and ask > 0:
+                    prices[canonical] = (bid + ask) / 2.0
+    except Exception:
+        prices = {}
+
+    try:
+        from core.reliability import get_reliability
+
+        alerter = get_reliability().alerter
+    except Exception:
+        alerter = None
+
+    return summarise_once(prices=prices, alerter=alerter)
+
+
 def _reliability_payload():
     """Aggregated reliability snapshot for the dashboard (read-only)."""
     payload = {"checked_at": time.time()}
@@ -2595,6 +2644,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(_reliability_payload())
                 return
 
+            if path == "/api/news-context":
+                self._json(_news_context_payload())
+                return
+
             if path == "/api/selftest":
                 self._json(_run_selftest())
                 return
@@ -2848,6 +2901,13 @@ class Handler(BaseHTTPRequestHandler):
             # never involved. Also available as Telegram /resume.
             if path == "/api/control/drawdown/resume":
                 self._json(_apply_drawdown_resume("dashboard"))
+                return
+
+            # ---- News-context shadow refresh (Item 5) ----
+            # Generates and logs one LLM summary. Shadow only:
+            # the would_veto flag is recorded, never applied.
+            if path == "/api/control/news-context/refresh":
+                self._json(_refresh_news_context())
                 return
 
             if path == "/api/control/stop":

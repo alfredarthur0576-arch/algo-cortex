@@ -20,6 +20,8 @@ export default function Monitor() {
   // live-vs-backtest, slippage, heartbeat and self-test. All
   // observe-only except the one-tap RED resume below.
   const rel = usePoll(api.reliability, 10000, []);
+  const newsCtx = usePoll(api.newsContext, 30000, []);
+  const [refreshingNews, setRefreshingNews] = React.useState(false);
   const [resuming, setResuming] = React.useState(false);
   const [testing, setTesting] = React.useState(false);
 // The out-of-process paper session. Its own endpoint, because it runs
@@ -94,6 +96,66 @@ const session = usePoll(api.externalSession, 10000, []);
           <b>Trading is halted.</b> {gov.data?.state?.halt_reason}
         </div>
       )}
+
+      {/* --- News context (Item 5, SHADOW ONLY: summaries are
+          logged and alerted, never applied as a veto) --- */}
+      <Panel
+        title="News Context (shadow)"
+        subtitle="LLM summary of official-source news for gold/BTC. Recorded with prices for forward scoring; would_veto is data, not a gate."
+        action={
+          <Badge
+            kind={
+              newsCtx.data?.latest?.risk_level === 'HIGH'
+                ? 'neg'
+                : newsCtx.data?.latest
+                  ? 'bull'
+                  : 'neutral'
+            }
+          >
+            {newsCtx.data?.latest?.risk_level || 'NO SUMMARY'}
+          </Badge>
+        }
+      >
+        {newsCtx.data?.latest ? (
+          <>
+            <div className="notice">
+              <b>Gold:</b> {newsCtx.data.latest.gold}
+            </div>
+            <div className="notice">
+              <b>BTC:</b> {newsCtx.data.latest.btc}
+            </div>
+            <div className="small faint">
+              {newsCtx.data.latest.would_veto
+                ? 'Would veto (shadow only — not applied). '
+                : ''}
+              {agoText(newsCtx.data.latest.ts)} ·{' '}
+              {newsCtx.data.latest.provider || 'provider?'}/
+              {newsCtx.data.latest.model || '?'} ·{' '}
+              {(newsCtx.data.latest.reasons || []).join('; ')}
+            </div>
+          </>
+        ) : (
+          <Empty>
+            {newsCtx.data?.configured
+              ? 'No summary yet — refresh to generate one (shadow).'
+              : 'AI provider not configured (no OPENROUTER_API_KEY / GEMINI_API_KEY in .env) — summaries dormant.'}
+          </Empty>
+        )}
+        <div style={{ marginTop: 8 }}>
+          <button
+            className="btn sm"
+            disabled={refreshingNews}
+            onClick={async () => {
+              setRefreshingNews(true);
+              await api.refreshNewsContext();
+              setRefreshingNews(false);
+              newsCtx.reload();
+            }}
+          >
+            {refreshingNews ? 'Summarising…' : 'Refresh summary (shadow)'}
+          </button>
+        </div>
+      </Panel>
 
       {/* --- Reliability layer (observe-first; only the RED
           resume touches anything, and only new entries) --- */}
