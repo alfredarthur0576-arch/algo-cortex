@@ -421,6 +421,80 @@ keys in `config.py` (all scaled per 0.01 lot by
   already failed the gate (above); plumbing fills prove only that
   orders, stops, caps and the exit manager work mechanically.
 
+## Preregistration — Portfolio research (Master Brief Item 1, 2026-12-13, before running)
+
+Frozen candidates (no tuning, harness `tools/tracka_candidates.py`
++ `tools/ema_walkforward.simulate`): **C2** Donchian-55 both
+directions, **C3** Donchian-55 long-only with signal-bar close
+above the 200-bar SMA; ATR14 stop 1.5x / target 3.0x; serial
+per-market simulation; `scenarios_for` costs (base + middle
+stress, price-terms/%-of-median-close as already implemented).
+
+Markets (11): XAUUSD-yahoo-D1, BTCUSD-binance-D1, XAGUSD-yahoo,
+XPTUSD-yahoo, ETHUSD-binance, EURUSD/GBPUSD/USDJPY-broker-D1,
+SPX500/NDX100/DJI30-yahoo (all D1).
+
+### Portfolio constructions (applied to the frozen per-market
+trade lists, merged by entry time; overlapping trades allowed)
+- **P1 equal risk:** every trade risks the same % of current
+  realised equity, applied to the trade's net R at exit.
+  Reported at 0.5% / 1% / 2% per trade.
+- **P2 volatility-targeted:** per-trade risk = 1% base scaled by
+  `clip(expanding_median_atr_pct / atr_pct_at_signal, 0.5, 2.0)`
+  where atr_pct = ATR14/close at the signal bar and the median
+  is expanding-to-date per market; **total open-risk cap 6%**
+  of equity (new trades scaled down to fit, skipped when the
+  cap is already reached); **de-risk:** while realised equity
+  is >10% below its realised peak, new sizes are halved until
+  a new realised high. Also reported at 0.5/1/2% base scalings
+  of the same construction (cap and de-risk unchanged).
+- Comparators: (a) the same P1/P2 on gold+BTC only; (b)
+  equal-weight buy-and-hold over the stated common window
+  (first date all 11 markets have bars → last common date),
+  1x unlevered, costs at base scenarios, read in %.
+
+### Reporting (per candidate x construction x scenario)
+CAGR %, max drawdown %, longest underwater (days), Calmar,
+trade count, net PF + block-bootstrap 95% CI (GATES amendment:
+5000 resamples, block 20, seed 20261213, at middle stress),
+Monte Carlo p95 max drawdown (5000 iid trade-R resamples at
+1% risk), per-market PF/R table, phase splits (existing
+labels), per-year net %, correlation matrix of per-market
+daily realised returns on the common window, and the
+pre-2021 vs 2021+ split (gold spliced Yahoo→broker-D1 by
+date at 2021-01-01 for the tradable rerun; other markets
+split on their own series where the span allows).
+
+### Tradable-subset rerun
+Exness terminal symbol list queried read-only (symbol, min
+lot, contract size); rerun P1/P2 at 1% on tradable markets
+only, broker spreads/contracts where broker bars exist,
+middle stress as implemented; minimum account for 1% risk
+at minimum lot = median stop-risk-at-min-lot / 0.01 per
+market. Virtual $2k/$5k accounts: % curves are scale-free
+by construction except min-lot feasibility, so the
+minimum-account table is the $2k/$5k answer (stated, not
+simulated with fake fractional lots).
+
+### C7 addendum
+C3+pyramiding (frozen preregistration above) on XAU+BTC
+pooled: max drawdown %, Calmar, Monte Carlo p95 at base and
+middle stress.
+
+### Analysis journal (build now, grade when filled)
+Every H1-close MiG analysis and every chat "analyse" appends
+one JSONL row (bias, grade, components, tradeable, symbol,
+price, ATR) to `data/analysis_journal.jsonl`; a filler adds
++1/+3/+7-day price changes in ATR units as bars mature.
+Grading report compares A vs B vs C on filled rows only,
+with counts stated (small-n honesty applies).
+
+Pass lines for the verdict: amended GATES (family tier
+PF ≥ 1.3 pooled + CI lower bound PF > 1.0 at middle stress),
+reported under both counting rules (variant tier PF ≥ 1.5 +
+every-year-positive shown alongside). Drawdown/Calmar have
+no preregistered pass line; they inform the verdict.
+
 ## Execution-realism checks (2026-12-12)
 - Signals use closed bars only: donor generators read bar[i]
   close at bar i; entries fill at bar i+1 open. Stored broker
