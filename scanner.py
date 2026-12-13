@@ -1651,7 +1651,8 @@ class Scanner:
                                     action.get("net"),
                                     action.get("reason"),
                                     ticket=action.get("ticket"),
-                                    version="manual")
+                                    version="manual",
+                                    exit_price=_pos.get("price_current"))
                         except Exception:
                             pass
 

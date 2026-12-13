@@ -142,7 +142,7 @@ class ReliabilityService:
 
     def on_closed(self, symbol, direction, lots, net, reason,
                   ticket=None, r=None, version=None, at=None,
-                  mode=None):
+                  mode=None, exit_price=None):
         try:
             with self._lock:
                 self._state["live_closed"].append({
@@ -163,6 +163,21 @@ class ReliabilityService:
                 symbol=symbol, direction=direction, lots=lots,
                 net_pnl=net, reason=reason, ticket=ticket,
                 mode=mode or symbol_mode(symbol))
+
+            # Trade review (additive recording only, Lab item 4).
+            try:
+                from core import trade_review as _trade_review
+
+                _lab_tag = getattr(
+                    config, "GOLD_INTRADAY_LAB_TAG", "gold_intraday_lab")
+                _source = ("manual" if version == "manual"
+                           else "lab" if version == _lab_tag else "bot")
+                _trade_review.capture_exit(
+                    _source, ticket, symbol, exit_price,
+                    at if at is not None else time.time(),
+                    reason, net=net, r=r)
+            except Exception:
+                pass
         except Exception:
             pass
 

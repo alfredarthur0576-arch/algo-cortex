@@ -1001,6 +1001,25 @@ def place_order_mt5(canonical, direction, lots=None, stop_loss=None,
         "corrected": corrected,
     })
 
+    # Trade review entry capture (additive, Lab item 4):
+    # manual-path trades are plumbing/practice tagged and are
+    # excluded from forward-test evidence by construction.
+    try:
+        from core import trade_review as _trade_review
+
+        _trade_review.capture_entry(
+            "manual", getattr(result, "ticket", None), canonical,
+            direction, getattr(result, "lots", lots),
+            getattr(result, "entry", price), stop_loss, take_profit,
+            _trade_review.context_from(
+                {"direction": direction,
+                 "entry": getattr(result, "entry", price),
+                 "patterns": []},
+                {"quote": quote}),
+            "manual_plumbing")
+    except Exception:
+        pass
+
     return {
         "ok": True,
         "ticket": getattr(result, "ticket", None),

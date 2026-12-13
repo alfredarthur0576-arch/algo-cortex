@@ -150,6 +150,12 @@ Next: Item 4 forward-test protocol — needs owner freeze decision (candidate: g
 5. Outage log live: monitor transitions append start/end+duration rows to data/reliability/outages.jsonl by kind (mig_scanner/mt5_sync/internet_or_healthchecks); weekly tool summarises. 4–6 weeks → VPS evidence.
 6. Arm-time summary via upgraded tools/prearm_checklist.py (PASSED exit 0; telegram/healthchecks INFO-dormant). Route NOT armed — awaiting owner arm action (stale Dec-12 lock still on disk).
 
+## Gold Intraday Lab (2026-12-13/14, items 1+2+4 DONE — candidates deferred)
+- Lane separated inertly: GOLD_INTRADAY_LAB_* config (disabled, tag gold_intraday_lab, mode lab_intraday, XAUUSD only). Frozen C3 running process untouched (no restart this round; passes climbing, ARMED).
+- Behaviour study done: docs/GOLD_PLAYBOOK.md + reports/gold_behaviour.json. Headline: BOS/CHoCH continuation ≈49%, sweeps ≈51%, level bounce 49.8% — all CIs include coin-flip; impulses ~2.3–2.6 ATR all regimes; vol peaks 13–14 UTC. No established intraday edge in measured effects.
+- Trade review module built additive (core/trade_review.py + hooks in autopilot/manual/reliability, tool tools/trade_review_report.py; 13/13 tests) — NOT deployed until next approved restart. Zero captured trades yet (module dormant in running process).
+- Candidates NOT preregistered/tested/enabled this round (sketches in report only). Chat review commands (item 5) also deferred. Awaiting owner go-ahead.
+
 ## Post-arm follow-ups (2026-12-13 night)
 - `tools/get_chat_id.py` built+tested (prints chat ids only, token never printed incl. failures). `.env.example` already carries the three variables empty (committed earlier).
 - Exposure monitor: no-stop positions now display "undefined (no stop)" in red (total + per-symbol) instead of $0/0%.

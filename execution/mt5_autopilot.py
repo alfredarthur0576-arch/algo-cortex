@@ -1404,6 +1404,7 @@ class MT5Route:
                     r=r_value,
                     version=opened.get("strategy_version"),
                     at=closure.get("time"),
+                    exit_price=closure.get("price"),
                 )
 
         except Exception:
@@ -2069,6 +2070,25 @@ class MT5Route:
                 expected=(signal or {}).get("entry"),
                 contract=contract,
                 spread_usd=_spread_usd)
+
+            # Trade review entry capture (additive, Lab item 4).
+            try:
+                from core import trade_review as _trade_review
+
+                _trade_review.capture_entry(
+                    "bot", int(ticket), canonical, direction,
+                    actual_lots, result.entry,
+                    (broker_sl
+                     if broker_sl not in (None, "", 0, 0.0)
+                     else result.stop_loss),
+                    (broker_tp
+                     if broker_tp not in (None, "", 0, 0.0)
+                     else result.take_profit),
+                    _trade_review.context_from(signal or {}),
+                    (signal or {}).get("strategy_version")
+                    or getattr(config, "STRATEGY_VERSION_TAG", None))
+            except Exception:
+                pass
         except Exception:
             pass
 

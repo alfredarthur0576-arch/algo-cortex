@@ -510,6 +510,40 @@ recorded as data only. Dormant until AI keys exist in
 `.env`; forward scoring begins when summaries exist. No
 veto is wired into decisions (Item-4 freeze intact).
 
+## 2026-12-13 — Gold Intraday Lab lane registered; behaviour study done; candidates NOT yet preregistered
+
+Lane: `gold_intraday_lab` tag/mode (`lab_intraday`), XAUUSD
+only, DISABLED in config. Frozen C3 forward test untouched
+(same tag, modes, detector; running process not restarted
+for this round). Lab trades are practice only, never
+forward-test evidence, until a candidate passes GATES.md.
+
+Behaviour study (`tools/gold_behaviour_study.py` →
+`docs/GOLD_PLAYBOOK.md`, broker H1 2021–2026 / M15
+2022–2026, ATR-zigzag structure engine): impulse legs
+median ~2.3–2.6 ATR in every regime/direction; with-trend
+pullbacks ~0.92–0.94 of impulse vs ~1.05 counter-direction.
+BOS continuation (first ±1 ATR in 24h) 49.4% H1 (n=1124,
+CI includes 50%); CHoCH 48.6% (n=1643); sweep-reclaim
+51.6%/50.9% (CIs include 50%); scored-level bounce 49.8%
+(n=636 touched; support 53.1% vs resistance 46.5%,
+high-score tercile 53.8% — subgroup CIs in the JSON).
+Volatility peaks 13:00 UTC (1.63 ATR median) and 14:00
+(1.51); quietest 20:00–22:00 (~0.5). No measured intraday
+effect is established beyond noise at the preregistered
+CI standard — BOS continuation by year flips around 50%
+(2021: 44.9% … 2026: 52.8%).
+
+Candidates: **none preregistered yet.** Weakest-signal
+sketches (support-touch bounce in the 12–16 UTC window;
+sweep-reclaim only at high-score levels) are recorded as
+proposals in the Item report only. Next round may
+preregister 2–4 exact candidates from these numbers
+before any test. Trade-review module built additive
+(`core/trade_review.py`, MAE/MFE + verdicts + weekly
+aggregate; proposals-only stop suggestions) — not yet
+deployed into the running process.
+
 ## Preregistration — Track B analysis layer (2026-12-12, before building)
 
 Exact parameters for Items B-F and the Item H ablation. Frozen

@@ -1011,6 +1011,20 @@ SYMBOL_STRATEGY_MODE = {
 # via broker stops/targets only, never the profit-exit rule.
 SYMBOL_MODE_DEFAULT = "fast_basket"
 
+# ---- Gold Intraday Lab (separate lane, DISABLED) ----
+#
+# Research lane for gold-only intraday candidates. Frozen C3
+# (above) is untouched by everything here: the lab has its own
+# tag/mode/config namespace, is disabled by default, and its
+# trades (if ever enabled by owner approval after passing
+# docs/GATES.md) are tagged practice until then - never
+# forward-test evidence. See docs/GOLD_PLAYBOOK.md.
+GOLD_INTRADAY_LAB_ENABLED = False
+GOLD_INTRADAY_LAB_TAG = "gold_intraday_lab"
+GOLD_INTRADAY_LAB_MODE = "lab_intraday"
+GOLD_INTRADAY_LAB_SYMBOLS = ("XAUUSD",)
+GOLD_INTRADAY_LAB_LOT = 0.01
+
 # Telegram alerts. Token/chat id come from the environment or
 # .env (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID) - never from code,
 # never logged. Alerts stay dormant until both are set.
