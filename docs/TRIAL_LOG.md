@@ -477,6 +477,39 @@ Walk-forward honesty: train on C3 trades entered before
   train gold-only, test BTC-only. If OOS filtering does not
   improve PF and avgR, meta-labeling is closed.
 
+## 2026-12-13 — Item 5 results: band-fade FAILS, meta-labeling CLOSED
+
+**Band-fade mean reversion (family 7, frozen preregistration
+above; `tools/bandfade_research.py`):** every config loses
+at base costs — base PF 0.87 pooled (XAU 0.897 / BTC 0.815),
+band1.5 0.846, band2.5 0.717, atr1.25/1.75 0.848,
+atr2.0/2.5 0.826, no-mean-exit 0.834. At middle stress all
+CIs sit entirely below 1.0 (base config CI [0.696, 0.952]).
+Losing years at base: 15 of 26 (incl. 2018–2020, 2022–2026
+run). It IS uncorrelated with C3 (daily realised-R
+correlation −0.178; 0% direction agreement on 329 shared
+signal days) — decorrelation without edge is still no edge.
+**FAIL under both counting rules; family 7 closed, not
+promoted, no live wiring.**
+
+**Meta-label feasibility (preregistered above;
+`tools/meta_label_study.py`):** pooled train<2021 (159
+trades) → test ≥2021 (69): filtering at P≥0.5 keeps 27
+trades and *hurts* — base PF 1.719→1.358, avgR 0.387→0.214;
+middle PF 1.695→1.336, avgR 0.378→0.203. Gold-train→BTC-test
+keeps 0 of 36 trades (degenerate transfer). **Meta-labeling
+CLOSED: no out-of-sample improvement; the brief's condition
+(a proven rule edge worth filtering) is not met by the
+filter either.**
+
+**News context (shadow):** built (`news/context.py`,
+`/api/news-context`, refresh endpoint, Monitor panel) —
+LLM summaries of official-source headlines logged with
+prices, HIGH-escalation Telegram alerts, `would_veto`
+recorded as data only. Dormant until AI keys exist in
+`.env`; forward scoring begins when summaries exist. No
+veto is wired into decisions (Item-4 freeze intact).
+
 ## Preregistration — Track B analysis layer (2026-12-12, before building)
 
 Exact parameters for Items B-F and the Item H ablation. Frozen
