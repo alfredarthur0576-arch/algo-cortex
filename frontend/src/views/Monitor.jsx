@@ -144,6 +144,14 @@ const session = usePoll(api.externalSession, 10000, []);
                 value={(rel.data?.sync_state || 'unknown').toUpperCase()}
                 tone={rel.data?.sync_state === 'red' ? 'down' : ''}
               />
+              <Stat
+                label="Exit-manager modes"
+                value={Object.entries(rel.data?.symbol_modes || {})
+                  .filter(([k]) => !k.startsWith('_'))
+                  .map(([k, v]) => `${k} ${v}`)
+                  .join(' · ') || '—'}
+                note="trend = stops/targets only, never basket-closed"
+              />
             </div>
 
             {relGuard.red_paused && (

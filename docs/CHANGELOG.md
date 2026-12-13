@@ -5,6 +5,25 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-13 — reliability-2-mode-separation
+
+Reason (Master Brief Item 2): the basket/single profit-exit
+rule works against trend following, which earns from rare
+large winners. Per-symbol `mode: fast_basket | trend`
+(`config.SYMBOL_STRATEGY_MODE`, default `fast_basket` for
+every symbol) now separates them: the exit manager applies
+only to `fast_basket` symbols; `trend` positions exit via
+broker stops/targets and trend exits only and are never
+basket-closed. Mode is shown per symbol on the dashboard
+(Workspace MT5 positions + Monitor reliability panel) and
+in Telegram open/close alerts. Defaults preserve current
+behaviour exactly; flipping symbols to `trend` happens
+only when a candidate passes the amended gate (owner
+decision, recorded here at that time). Tests:
+`tests/test_exit_manager.py` section 5 (trend basket/single
+never closed, mixed book, config-driven), reliability
+alert-mode checks.
+
 ## 2026-12-13 — reliability-1
 
 Reason: observability without reluctance. MiG should say more,

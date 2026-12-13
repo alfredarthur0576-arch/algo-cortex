@@ -23,6 +23,12 @@ reporting tags only, never permissions. The broker-side stop
 loss on every position is never removed or widened here: this
 module only ever closes whole positions, at a profit, and only
 when its master switch (config.AUTO_CLOSE_ENABLED) is on.
+
+Strategy-mode separation (Master Brief Item 2): symbols in
+"trend" mode (config.SYMBOL_STRATEGY_MODE) are skipped
+entirely - trend positions exit via broker stops/targets
+and trend exits only, because the profit-exit rule would
+cut the rare large winners trend following earns from.
 """
 
 import config
@@ -53,6 +59,27 @@ def _lots_of(position):
         return 0.0
 
 
+def symbol_mode(canonical):
+    """
+    Strategy mode for a symbol (Master Brief Item 2):
+    "fast_basket" (profit-exit rule applies) or "trend"
+    (stops/trend exits only; the rule never touches it).
+    Per-symbol config, never magic numbers. Broker names
+    (XAUUSDz) resolve by canonical prefix; unlisted symbols
+    use config.SYMBOL_MODE_DEFAULT.
+    """
+    table = getattr(config, "SYMBOL_STRATEGY_MODE", {}) or {}
+    default = str(getattr(config, "SYMBOL_MODE_DEFAULT",
+                          "fast_basket") or "fast_basket").lower()
+    name = str(canonical or "").upper()
+    if name in table:
+        return str(table[name] or default).lower()
+    for known, mode in table.items():
+        if name.startswith(str(known).upper()):
+            return str(mode or default).lower()
+    return default
+
+
 class ExitManager:
     """
     Stateful evaluator: peaks are tracked per basket (by symbol and
@@ -70,7 +97,7 @@ class ExitManager:
         self._single_peak.clear()
 
     def evaluate(self, positions, close_fn, canonical_of=None,
-                 enabled=None):
+                 enabled=None, mode_of=None):
         """
         Evaluate the rule over one book snapshot.
 
@@ -80,6 +107,10 @@ class ExitManager:
         dict-like result (route.close_any shape).
         canonical_of(position) -> canonical name; defaults to the
         position's own "canonical" key, falling back to "symbol".
+        mode_of(canonical) -> "fast_basket" | "trend"; defaults to
+        symbol_mode() (per-symbol config). Trend-mode groups are
+        skipped entirely: no basket close, no single close, no
+        peak tracking - their exits are stops/targets only.
 
         Returns the list of action dicts taken (closes attempted),
         each with ticket, reason, net and rule. When the master
@@ -122,6 +153,20 @@ class ExitManager:
                 self._basket_peak.pop(canonical, None)
 
         for canonical, group in grouped.items():
+            # Strategy-mode separation (Item 2): trend symbols are
+            # never touched by the profit-exit rule.
+            _mode = None
+            if mode_of is not None:
+                try:
+                    _mode = mode_of(canonical)
+                except Exception:
+                    _mode = None
+            _mode = str(_mode or symbol_mode(canonical)).lower()
+
+            if _mode != "fast_basket":
+                self._basket_peak.pop(canonical, None)
+                continue
+
             commission = _commission_for(canonical)
             nets = {
                 p["ticket"]: net_profit(p, commission) for p in group
@@ -163,6 +208,7 @@ class ExitManager:
                             "ticket": ticket, "canonical": canonical,
                             "reason": reason, "net": nets[ticket],
                             "rule": trigger, "ok": result,
+                            "mode": _mode,
                         })
                     self._basket_peak.pop(canonical, None)
                 continue
@@ -202,6 +248,7 @@ class ExitManager:
                     "ticket": ticket, "canonical": canonical,
                     "reason": reason, "net": net,
                     "rule": trigger, "ok": result,
+                    "mode": _mode,
                 })
                 self._single_peak.pop(ticket, None)
 

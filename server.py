@@ -1066,11 +1066,15 @@ def _sync_status():
                             bot_magic, sampler_magic)]
 
     from execution.mt5_autopilot import mask_login
+    from execution.exit_manager import symbol_mode
 
     positions = [
         {
             **p,
             "canonical": canonical_for_broker_symbol(p.get("symbol")),
+            "mode": symbol_mode(
+                canonical_for_broker_symbol(p.get("symbol"))
+                or p.get("symbol")),
             "source": (
                 "bot" if int(p.get("magic") or 0) == bot_magic else
                 "sampler" if int(p.get("magic") or 0) == sampler_magic
@@ -1360,6 +1364,13 @@ def _reliability_payload():
                 config, "LIVE_LOGIC_VERSION", ""),
             "paper_strategy_version": paper_version,
         }
+        from execution.exit_manager import symbol_mode as _symbol_mode
+        from execution.mt5_autopilot import (
+            route_canonicals as _route_canonicals)
+
+        payload["symbol_modes"] = {
+            _c: _symbol_mode(_c) for _c in _route_canonicals()}
+        payload["symbol_modes"]["_default"] = _symbol_mode("UNLISTED")
     except Exception as error:
         payload["versions"] = {"error": str(error)}
 

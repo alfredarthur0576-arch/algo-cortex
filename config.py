@@ -978,7 +978,27 @@ STRATEGY_VERSION_TAG = "ema_cross_plumbing_test"
 # strategy version above). Bump on every live logic change and
 # record date + reason in docs/CHANGELOG.md. Shown in alerts
 # and on the dashboard.
-LIVE_LOGIC_VERSION = "reliability-1"
+LIVE_LOGIC_VERSION = "reliability-2-mode-separation"
+
+# ---- Strategy mode per symbol (Master Brief Item 2) ----
+#
+# fast_basket: the basket/single profit-exit rule applies.
+# trend: positions are exited by broker stop/target and trend
+# exits ONLY - the profit-exit rule never touches them (it
+# would cut the rare large winners trend following earns
+# from). Mode is per symbol, by canonical name; magic numbers
+# remain reporting tags only and never decide this.
+#
+# Default is fast_basket for every symbol, preserving current
+# behaviour. Flip symbols to "trend" only when a candidate
+# passes the amended gate (owner decision, version bump +
+# CHANGELOG entry at that time). Unlisted symbols use
+# SYMBOL_MODE_DEFAULT.
+SYMBOL_STRATEGY_MODE = {
+    "XAUUSD": "fast_basket",
+    "BTCUSD": "fast_basket",
+}
+SYMBOL_MODE_DEFAULT = "fast_basket"
 
 # Telegram alerts. Token/chat id come from the environment or
 # .env (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID) - never from code,

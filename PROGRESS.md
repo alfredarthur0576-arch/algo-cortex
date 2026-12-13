@@ -124,6 +124,12 @@ Observe-first layer: Telegram alerts (opened/closed/refusals/RED sync/tiers/dail
 - Analysis journal built (`analysis/journal.py` + scanner/chat hooks, tests 12/12), live since restart 2026-12-13; 0 horizons filled yet — A/B/C grading starts maturing 2026-12-14 (1d) / 2026-12-20 (7d). Tool: `tools/analysis_journal_report.py`.
 - Next: Item 2 (strategy mode separation) — DO NOT start until owner says go.
 
+## Master Brief Item 2 — strategy mode separation (2026-12-13, DONE, awaiting owner go for Item 3)
+- `config.SYMBOL_STRATEGY_MODE` per symbol (XAUUSD/BTCUSD = fast_basket; SYMBOL_MODE_DEFAULT=fast_basket). Defaults preserve current behaviour exactly; flip to trend only when a candidate passes the amended gate (owner decision + changelog then).
+- `execution.exit_manager.symbol_mode()` + evaluate(mode_of=...) skip: trend groups never basket/single-closed, no peak tracking. Mode shown on dashboard (Workspace MT5 position badges, Monitor reliability stat, /api/sync-status + /api/reliability payloads) and in Telegram open/close alerts. LIVE_LOGIC_VERSION → reliability-2-mode-separation + CHANGELOG entry.
+- Tests: test_exit_manager 24/24 (section 5: trend basket/single never closed, mixed book, config-driven, defaults), test_reliability 58/58, test_mt5_autopilot 268/268, test_mig 165/165. App restarted to deploy; route OFF in-process, Dec-12 lock untouched, scanner + journal running.
+- Next: Item 3 (reliability layer) — already built in the pre-brief reliability pass (see reliability-1/2 entries above); confirm scope with owner before Item 4 forward-test protocol.
+
 ## Corrective round (2026-12-13, DONE — trend-portfolio research CLOSED)
 - Stress calibration fix preregistered in GATES (37d165f) before rerun: non-gold/BTC stress = 1.5/3/6x realistic RT (measured EUR 0.000095/GBP 0.00018/JPY 0.012/NDX 0.68; documented XAG 0.02/XPT 0.80/ETH 1.00/SPX 1.29/DJI 2.00; commission $0/lot assumed non-BTC). Item-1 non-gold/BTC stress marked superseded in TRIAL_LOG (old EUR mid was 11.6xRT, SPX 0.69xRT, XAG >1.6R/trade).
 - `tools/portfolio_corrected.py` → `reports/portfolio_corrected.json`. Corrected mid: C2 PF 0.749 CI≤0.863; C3 PF 0.867 CI [0.718,1.031] — both FAIL family tier + CI clause; 11-market P1/P2 −79%…−100% at mid. N_eff = 4.5 of 11. Failure is not a stress artefact (FX fails at base too).

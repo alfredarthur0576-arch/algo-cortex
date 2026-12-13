@@ -388,6 +388,14 @@ export default function Workspace({ selected, onSelect, toast, reload }) {
                               }
                             >
                               {p.source}
+                            </Badge>{' '}
+                            <Badge
+                              kind={
+                                p.mode === 'trend' ? 'info' : 'neutral'
+                              }
+                              title="Strategy mode: trend positions exit via stops/targets only; fast_basket positions are also managed by the profit-exit rule"
+                            >
+                              {p.mode || 'fast_basket'}
                             </Badge>
                           </span>
                           <span className="item-sub text">

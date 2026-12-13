@@ -28,6 +28,7 @@ from core import monitors as monitors_mod
 from core import reluctance as reluctance_mod
 from core.heartbeat import HealthchecksPinger
 from execution.drawdown_guard import get_guard
+from execution.exit_manager import symbol_mode
 
 
 def _state_path():
@@ -95,7 +96,7 @@ class ReliabilityService:
 
     def on_opened(self, symbol, direction, lots, entry, ticket,
                   stop=None, target=None, expected=None,
-                  contract=None, spread_usd=None):
+                  contract=None, spread_usd=None, mode=None):
         try:
             if expected is not None and contract:
                 self.slippage.record(
@@ -104,12 +105,14 @@ class ReliabilityService:
             self.meter.record_opened()
             self.alerter.alert_opened(
                 symbol=symbol, direction=direction, lots=lots,
-                entry=entry, ticket=ticket, stop=stop, target=target)
+                entry=entry, ticket=ticket, stop=stop, target=target,
+                mode=mode or symbol_mode(symbol))
         except Exception:
             pass
 
     def on_closed(self, symbol, direction, lots, net, reason,
-                  ticket=None, r=None, version=None, at=None):
+                  ticket=None, r=None, version=None, at=None,
+                  mode=None):
         try:
             with self._lock:
                 self._state["live_closed"].append({
@@ -119,6 +122,7 @@ class ReliabilityService:
                     "r": r, "reason": str(reason or ""),
                     "version": version
                     or getattr(config, "STRATEGY_VERSION_TAG", None),
+                    "mode": mode or symbol_mode(symbol),
                     "ticket": ticket,
                     "at": time.time() if at is None else at,
                 })
@@ -127,7 +131,8 @@ class ReliabilityService:
                 self._save()
             self.alerter.alert_closed(
                 symbol=symbol, direction=direction, lots=lots,
-                net_pnl=net, reason=reason, ticket=ticket)
+                net_pnl=net, reason=reason, ticket=ticket,
+                mode=mode or symbol_mode(symbol))
         except Exception:
             pass
 

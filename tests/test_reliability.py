@@ -92,6 +92,12 @@ check("opened text carries symbol, ticket, SL and version",
 check("token never appears in message text",
       "SECRETTOKEN123" not in text, text)
 
+check("opened alert carries strategy mode when supplied",
+      alerter.alert_opened(symbol="XAUUSDz", direction="BUY",
+                           lots=0.01, entry=4000.5, ticket=112,
+                           mode="trend")
+      and "Mode: trend" in transport.texts[-1], transport.texts[-1])
+
 check("closed alert sent with net + rule reason",
       alerter.alert_closed(symbol="BTCUSDz", direction="SELL",
                            lots=0.01, net_pnl=-3.25,
@@ -414,6 +420,11 @@ check("live_closed persisted + PF computed (12.5/5 = 2.5)",
       pf == 2.5 and closed_n == 2, "%s %s" % (pf, closed_n))
 check("close alerts fired for both closes",
       len(svc2_transport.calls) >= 2, str(len(svc2_transport.calls)))
+
+svc2.on_opened("XAUUSD", "BUY", 0.01, 4000.0, 777)
+check("service opened alert resolves mode from config (Item 2)",
+      "Mode: fast_basket" in svc2_transport.texts[-1],
+      svc2_transport.texts[-1])
 
 reloaded = ReliabilityService(
     guard=DrawdownGuard(state_path=tpath("svc_guard.json")),

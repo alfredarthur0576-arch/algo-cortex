@@ -23,7 +23,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 import config
-from execution.exit_manager import ExitManager
+from execution.exit_manager import ExitManager, symbol_mode
 
 _results = {"pass": 0, "fail": 0}
 
@@ -175,6 +175,62 @@ check("closing never modifies the positions' stop losses",
       original == snapshot
       and all(isinstance(r, str) and r for _t, r in rec.calls),
       str(rec.calls))
+
+print("\n5. STRATEGY-MODE SEPARATION (Master Brief Item 2)")
+
+mgr = ExitManager()
+rec = Recorder()
+trend_basket = [pos(1, 2.0), pos(2, 2.0), pos(3, 2.0)]
+mgr.evaluate(trend_basket, rec,
+             mode_of=lambda c: "trend" if c == "BTCUSD"
+             else "fast_basket")
+check("trend-mode basket at target profit is NEVER closed",
+      rec.calls == [], str(rec.calls))
+
+mgr = ExitManager()
+rec = Recorder()
+mgr.evaluate([pos(9, 8.5)], rec, mode_of=lambda c: "trend")
+check("trend-mode single at hard-close profit is NEVER closed",
+      rec.calls == [], str(rec.calls))
+
+mgr = ExitManager()
+rec = Recorder()
+mixed = ([pos(1, 1.6, canonical="XAUUSD"),
+          pos(2, 1.6, canonical="XAUUSD"),
+          pos(3, 1.6, canonical="XAUUSD")]
+         + [pos(4, 2.0), pos(5, 2.0), pos(6, 2.0)])
+actions = mgr.evaluate(
+    mixed, rec,
+    mode_of=lambda c: "trend" if c == "BTCUSD" else "fast_basket")
+closed_tickets = {t for t, _r in rec.calls}
+check("mixed book: fast_basket basket closes, trend basket untouched",
+      closed_tickets == {1, 2, 3}, str(rec.calls))
+check("actions carry the mode field",
+      actions and all(a.get("mode") == "fast_basket" for a in actions),
+      str(actions))
+
+saved_mode = config.SYMBOL_STRATEGY_MODE.get("BTCUSD")
+try:
+    config.SYMBOL_STRATEGY_MODE["BTCUSD"] = "trend"
+    mgr = ExitManager()
+    rec = Recorder()
+    mgr.evaluate([pos(1, 2.0), pos(2, 2.0), pos(3, 2.0)], rec)
+    check("config-driven trend mode skips without mode_of override",
+          rec.calls == [], str(rec.calls))
+finally:
+    if saved_mode is None:
+        config.SYMBOL_STRATEGY_MODE.pop("BTCUSD", None)
+    else:
+        config.SYMBOL_STRATEGY_MODE["BTCUSD"] = saved_mode
+
+check("defaults preserve current behaviour (all fast_basket)",
+      symbol_mode("XAUUSD") == "fast_basket"
+      and symbol_mode("BTCUSD") == "fast_basket",
+      "%s/%s" % (symbol_mode("XAUUSD"), symbol_mode("BTCUSD")))
+check("broker symbol names resolve by canonical prefix",
+      symbol_mode("XAUUSDz") == "fast_basket")
+check("unlisted symbols fall back to SYMBOL_MODE_DEFAULT",
+      symbol_mode("UNLISTED") == config.SYMBOL_MODE_DEFAULT)
 
 print()
 print("=" * 64)
