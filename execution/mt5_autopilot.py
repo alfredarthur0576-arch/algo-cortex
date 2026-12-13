@@ -1326,8 +1326,88 @@ class MT5Route:
             self._last_error = snapshot.get("halt_reason")
 
             self._register_closed_cooldowns(market["mt5"], snapshot)
+            self._notify_reliability_closures(snapshot)
 
             return snapshot
+
+    # MT5 DEAL_REASON codes -> plain English for close alerts.
+    _DEAL_REASON_TEXT = {
+        0: "client/manual close", 1: "mobile close",
+        2: "web close", 3: "expert close (MiG)",
+        4: "broker stop loss", 5: "broker take profit",
+        6: "broker stop-out", 7: "rollover close",
+        8: "variation margin close", 9: "split close",
+    }
+
+    def _notify_reliability_closures(self, snapshot):
+        """
+        Reliability layer (observe-only): alert + live-trade record
+        for every newly detected bot closure, with NET P/L and the
+        plain-English close reason from the broker deal. R is
+        computed from the ledger opening (entry/stop) when known.
+        Never raises.
+        """
+        closures = snapshot.get("closures") or []
+
+        if not closures:
+            return
+
+        try:
+            from core.monitors import CONTRACT_SIZES
+            from core.reliability import get_reliability
+
+            service = get_reliability()
+            opened_index = {
+                str(item.get("position_id") or item.get("ticket")): item
+                for item in self.ledger.state.get("opened") or []
+            }
+
+            for closure in closures:
+                opened = opened_index.get(
+                    str(closure.get("position_id"))) or {}
+                canonical = (
+                    canonical_for_broker_symbol(closure.get("symbol"))
+                    or closure.get("symbol") or "?")
+                contract = float(
+                    CONTRACT_SIZES.get(str(canonical).upper(), 0) or 0)
+                r_value = None
+                entry = opened.get("entry")
+                stop = opened.get("stop_loss")
+
+                if entry and stop and contract > 0:
+                    risk_usd = (
+                        abs(float(entry) - float(stop)) * contract
+                        * float(closure.get("volume") or 0))
+                    if risk_usd > 0:
+                        r_value = (
+                            float(closure.get("net") or 0) / risk_usd)
+
+                reason_code = closure.get("reason_code")
+                try:
+                    reason_code = int(reason_code)
+                except (TypeError, ValueError):
+                    reason_code = None
+                reason_text = self._DEAL_REASON_TEXT.get(
+                    reason_code,
+                    "closed per broker deal history")
+                comment = str(closure.get("comment") or "").strip()
+                if comment:
+                    reason_text = "%s (%s)" % (reason_text, comment)
+
+                service.on_closed(
+                    canonical,
+                    opened.get("direction") or "",
+                    closure.get("volume"),
+                    closure.get("net"),
+                    reason_text,
+                    ticket=closure.get("position_id"),
+                    r=r_value,
+                    version=opened.get("strategy_version"),
+                    at=closure.get("time"),
+                )
+
+        except Exception:
+            pass
 
     def _register_closed_cooldowns(self, mt5, snapshot):
         """
@@ -1556,6 +1636,20 @@ class MT5Route:
 
     def _refusal(self, reason, code="ROUTE_REFUSED", signal=None,
                  checks=None, decision="BLOCKED_BY_ROUTE"):
+        # Reliability layer (observe-only): every route refusal is
+        # Telegram-alerted with its plain-English reason and counted
+        # by the reluctance meter under its gate code. Best-effort:
+        # alerting must never change the refusal itself.
+        try:
+            from core.reliability import get_reliability
+
+            get_reliability().on_rejection(
+                (signal or {}).get("canonical")
+                or (signal or {}).get("symbol") or "route order",
+                reason, gate=code)
+        except Exception:
+            pass
+
         return {
             "ok": False,
             "opened": False,
@@ -1730,6 +1824,44 @@ class MT5Route:
                 f"${balance_now:.2f}). Refusing the order.",
                 "MAX_STOP_RISK", signal, checks,
             )
+
+        # Tiered drawdown guard (reliability layer; thresholds
+        # preregistered in docs/GATES.md). Consulted here, immediately
+        # before sending, and ONLY here: it can pause or halve NEW
+        # entries (at the 0.01 minimum lot, halving = deterministic
+        # alternation) and has no capability to touch open
+        # positions, their broker stops, or the exit manager.
+        # Fail-open on internal error: a reliability bug must never
+        # wedge entries silently; the self-test watches the guard.
+        try:
+            from execution.drawdown_guard import get_guard
+
+            _pf, _closed_n = None, 0
+            try:
+                from core.reliability import get_reliability
+
+                _pf, _closed_n = get_reliability().live_pf()
+            except Exception:
+                pass
+
+            _guard = get_guard()
+            _guard.evaluate(
+                balance_now, live_pf=_pf,
+                live_closed_trades=_closed_n)
+            _gate = _guard.entry_gate()
+
+            if not _gate.get("allowed"):
+                return self._refusal(
+                    _gate.get("reason")
+                    or "Drawdown guard paused new entries.",
+                    "DRAWDOWN_RED"
+                    if _gate.get("tier") == "red"
+                    else "DRAWDOWN_ORANGE",
+                    signal, checks,
+                )
+
+        except Exception:
+            pass
 
         # A duplicate protection that does not depend on the broker:
         # the same decision cannot be sent twice in a short window even
@@ -1907,6 +2039,38 @@ class MT5Route:
                 "first_order_hold": first_hold,
             },
         )
+
+        # Reliability layer (observe-only): opened-position alert,
+        # reluctance opened counter, and slippage record
+        # (decision-layer expected entry vs broker fill).
+        try:
+            from core.reliability import get_reliability
+
+            _spread_usd = None
+            try:
+                if spread_points is not None and contract > 0:
+                    _point = float(
+                        _get(info, "point", 0.001) or 0.001)
+                    _spread_usd = (
+                        float(spread_points) * _point
+                        * contract * actual_lots)
+            except Exception:
+                _spread_usd = None
+
+            get_reliability().on_opened(
+                canonical, direction, actual_lots, result.entry,
+                int(ticket),
+                stop=(broker_sl
+                      if broker_sl not in (None, "", 0, 0.0)
+                      else result.stop_loss),
+                target=(broker_tp
+                        if broker_tp not in (None, "", 0, 0.0)
+                        else result.take_profit),
+                expected=(signal or {}).get("entry"),
+                contract=contract,
+                spread_usd=_spread_usd)
+        except Exception:
+            pass
 
         reason = (
             f"Opened {direction} {actual_lots} lots of "

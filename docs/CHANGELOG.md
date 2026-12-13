@@ -1,0 +1,71 @@
+# Live logic changelog
+
+Every live logic change gets a version tag, date and reason
+here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
+version tags (`config.STRATEGY_VERSION_TAG`) are separate and
+stamp trades/signals.
+
+## 2026-12-13 — reliability-1
+
+Reason: observability without reluctance. MiG should say more,
+show more, and prove it is alive — while the only new thing
+allowed to stop a trade is the preregistered tiered drawdown
+pause.
+
+- **Telegram alerts** (`core/alerts.py`): position opened,
+  closed (net P/L + rule reason), every route refusal with its
+  plain-English reason, RED sync episodes, tier changes, daily
+  summary with the reluctance meter, and inbound `/status` +
+  `/resume` commands. Credentials from env/.env only; dormant
+  (reported, not faked) until `TELEGRAM_BOT_TOKEN` +
+  `TELEGRAM_CHAT_ID` exist. Note: `.env` was absent on this
+  machine at deploy time, so alerts are code-ready but silent.
+- **External heartbeat** (`core/heartbeat.py` +
+  `core/reliability.py` monitor thread): pings Healthchecks.io
+  every minute while healthy; `/fail` on scanner stall, MT5
+  drop, stale ticks in market hours or RED sync. Free tier
+  verified 2026-12-13 (20 jobs, 100 log entries/job). Dormant
+  until `HEALTHCHECKS_PING_URL` is set in `.env` — if the PC
+  dies, pings stop and Healthchecks alerts the owner.
+- **Startup self-test** (`core/selftest.py`, `GET /api/selftest`,
+  runs in `server.serve()`): Telegram creds, heartbeat URL, MT5
+  demo book, scanner, writable stores, route state (reported,
+  never changed), guard, config sanity.
+- **Observe-only monitors** (`core/monitors.py`): total exposure
+  across ALL positions (stop-distance risk % of balance, per
+  symbol; no-SL positions shown at notional), slippage tracker
+  (expected vs actual fill, weekly summary vs the backtest cost
+  model), live-vs-backtest tracker per strategy version.
+- **Tiered drawdown guard** (`execution/drawdown_guard.py`):
+  ENABLED per the GATES.md preregistration (commits f7c3a62,
+  db5003c — MC p50/p80/p95 = 14.40/17.92/21.34% realised DD).
+  Consulted only before NEW entries; no close/modify capability
+  exists in the module. RED resume: dashboard button or
+  Telegram `/resume`; auto-resume remains OFF.
+- **Reluctance meter** (`core/reluctance.py`): signals seen,
+  opened, blocked per gate with reasons, blocks as % of
+  signals; dashboard panel + daily summary; >5% flagging via
+  `tools/reluctance_check.py`.
+- **Dashboard**: Reliability panel on Monitor (tier, exposure,
+  reluctance, live-vs-backtest, slippage, heartbeat/self-test,
+  versions) and an ORANGE/RED pill in the mode banner.
+- Close attribution: ledger now captures broker deal
+  comment/reason so close alerts can say stop-loss vs
+  take-profit vs expert/manual (additive fields only).
+- Route state untouched by this change (armed lock preserved;
+  the app was down when the work started and was restarted to
+  deploy, which restores the locked state).
+
+Known issue found, deliberately NOT changed here: scanner
+heartbeat locals never update (`last_tick_time`/`last_price`),
+so a heavy pass runs every heartbeat (~3s) instead of the
+intended ≥60s floor. Fixing it changes evaluation cadence,
+i.e. live behaviour — owner decision, recorded in the
+reliability report.
+
+## 2026-12-12 — ema_cross_plumbing_test (pre-existing tag)
+
+Strategy version tag for the owner-instructed demo plumbing
+test run. Trades under this tag are plumbing validation only
+and excluded from all research evidence (TRIAL_LOG). Revert to
+`ema_cross` when the plumbing test ends.

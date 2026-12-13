@@ -1158,6 +1158,381 @@ def _sync_status():
             "positions": positions}
 
 
+def _scanner_safe_status():
+    """
+    Scanner liveness fields without Scanner.status(): status()
+    reads self._ranking, which only exists after the first pass,
+    so it raises in a fresh/serve-only process. These fields are
+    plain attributes and always readable.
+    """
+    scanner = get_scanner()
+    return {
+        "running": bool(getattr(scanner, "running", False)),
+        "last_scan": getattr(scanner, "last_scan", None),
+        "scan_count": getattr(scanner, "scan_count", 0),
+        "last_error": getattr(scanner, "last_error", None),
+        "last_tick": getattr(scanner, "last_tick", None),
+    }
+
+
+def _dir_writable(path):
+    """Probe-write one file in a directory; True if it worked."""
+    import os
+
+    try:
+        probe = os.path.join(path, ".selftest_probe_%d" % os.getpid())
+        with open(probe, "w", encoding="utf-8") as fh:
+            fh.write("ok")
+        os.remove(probe)
+        return True
+    except Exception:
+        return False
+
+
+def _reliability_selftest_checks(service):
+    """Live callables for the startup self-test (report-only)."""
+
+    def _telegram():
+        ok = service.alerter.configured
+        return ok, (
+            "TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID set (env/.env)"
+            if ok else
+            "NOT set: Telegram alerts dormant until .env provides both")
+
+    def _healthchecks():
+        ok = service.pinger.configured
+        return ok, (
+            "HEALTHCHECKS_PING_URL set: dead-man's switch armed"
+            if ok else
+            "NOT set: external heartbeat dormant (see docs)")
+
+    def _mt5():
+        from execution.mt5_autopilot import mask_login
+
+        book = _mt5_readonly_book()
+        if not book.get("ok"):
+            return False, str(book.get("error") or "MT5 book unreadable")
+        account = book.get("account") or {}
+        demo = account.get("trade_mode") == 0
+        masked = mask_login(account.get("login"))
+        return demo, "%s on %s, %s, %d position(s) visible" % (
+            masked, account.get("server"),
+            "DEMO" if demo else "NOT DEMO - route must refuse",
+            len(book.get("positions") or []))
+
+    def _scanner():
+        try:
+            status = _scanner_safe_status()
+        except Exception as error:
+            return False, "scanner status unreadable: %s" % error
+        running = bool(status.get("running"))
+        last_scan = status.get("last_scan")
+        age = ("never" if not last_scan
+               else "%.0fs ago" % (time.time() - float(last_scan)))
+        return running, "running=%s, last pass %s, passes=%s" % (
+            running, age, status.get("scan_count"))
+
+    def _writable():
+        from execution import audit as _audit_module
+
+        targets = {
+            "audit log": str(getattr(_audit_module, "LOG_DIR", "")),
+            "reliability state": str(Path(service._path).parent),
+            "reluctance store": str(Path(service.meter._path).parent),
+            "drawdown guard": str(Path(service.guard._path).parent),
+        }
+        bad = [name for name, path in targets.items()
+               if not path or not _dir_writable(path)]
+        return (not bad), (
+            "all writable" if not bad
+            else "not writable: %s" % ", ".join(bad))
+
+    def _route():
+        try:
+            status = _mt5_route_status() or {}
+        except Exception as error:
+            return False, "route status unreadable: %s" % error
+        return True, "route state=%s (self-test never changes it)" % (
+            status.get("state"))
+
+    def _guard():
+        snap = service.guard.snapshot()
+        return True, "tier=%s dd=%.2f%% enabled=%s thresholds=%s/%s/%s" % (
+            snap.get("tier"), snap.get("dd_pct"), snap.get("enabled"),
+            snap.get("yellow_pct"), snap.get("orange_pct"),
+            snap.get("red_pct"))
+
+    def _sanity():
+        ok = (not getattr(config, "LIVE_TRADING", False)) and bool(
+            getattr(config, "STRATEGY_VERSION_TAG", ""))
+        return ok, "LIVE_TRADING=%s, strategy tag=%s, logic=%s" % (
+            getattr(config, "LIVE_TRADING", False),
+            getattr(config, "STRATEGY_VERSION_TAG", ""),
+            getattr(config, "LIVE_LOGIC_VERSION", ""))
+
+    return {
+        "telegram_credentials": _telegram,
+        "healthchecks_heartbeat": _healthchecks,
+        "mt5_demo_book": _mt5,
+        "scanner": _scanner,
+        "storage_writable": _writable,
+        "route_state_reported": _route,
+        "drawdown_guard": _guard,
+        "config_sanity": _sanity,
+    }
+
+
+def _run_selftest():
+    from core.reliability import get_reliability
+    from core.selftest import run_selftest
+
+    service = get_reliability()
+    report = run_selftest(_reliability_selftest_checks(service))
+    try:
+        service._state["selftest_last"] = report
+        service._save()
+    except Exception:
+        pass
+    return report
+
+
+def _apply_drawdown_resume(source="dashboard"):
+    """Owner resume of a RED drawdown pause (one tap)."""
+    from core.reliability import get_reliability
+
+    service = get_reliability()
+    snapshot = service.guard.resume(source)
+
+    try:
+        from execution import audit
+
+        audit.record("drawdown_resume", extra={
+            "source": source, "tier": snapshot.get("tier"),
+            "dd_pct": snapshot.get("dd_pct"),
+            "red_paused": snapshot.get("red_paused")})
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "guard": snapshot,
+        "reason": (
+            "Entries resumed by owner via %s. The RED pause stays "
+            "disarmed until drawdown falls below the red line and "
+            "crosses it again; tiers keep evaluating." % source),
+    }
+
+
+def _reliability_payload():
+    """Aggregated reliability snapshot for the dashboard (read-only)."""
+    payload = {"checked_at": time.time()}
+
+    try:
+        paper_version = ""
+        try:
+            from paper.broker import STRATEGY_VERSION as _pv
+
+            paper_version = _pv
+        except Exception:
+            paper_version = ""
+        payload["versions"] = {
+            "strategy_version": getattr(
+                config, "STRATEGY_VERSION_TAG", ""),
+            "live_logic_version": getattr(
+                config, "LIVE_LOGIC_VERSION", ""),
+            "paper_strategy_version": paper_version,
+        }
+    except Exception as error:
+        payload["versions"] = {"error": str(error)}
+
+    try:
+        from core.reliability import get_reliability
+
+        service = get_reliability()
+    except Exception as error:
+        payload["error"] = "reliability service unavailable: %s" % error
+        return payload
+
+    try:
+        payload["drawdown_guard"] = service.guard.snapshot()
+    except Exception as error:
+        payload["drawdown_guard"] = {"error": str(error)}
+
+    try:
+        payload["reluctance"] = service.meter.snapshot()
+    except Exception as error:
+        payload["reluctance"] = {"error": str(error)}
+
+    try:
+        payload["live_vs_backtest"] = service.live_stats()
+    except Exception as error:
+        payload["live_vs_backtest"] = {"error": str(error)}
+
+    try:
+        payload["slippage_weekly"] = service.slippage.weekly_summary()
+    except Exception as error:
+        payload["slippage_weekly"] = {"error": str(error)}
+
+    try:
+        from core import monitors as _monitors
+
+        book = _mt5_readonly_book()
+        if book.get("ok"):
+            account = book.get("account") or {}
+            contract_map = dict(_monitors.CONTRACT_SIZES)
+            try:
+                from execution.mt5_account import _binding
+                from execution.mt5_autopilot import (
+                    route_broker_symbol, route_canonicals)
+
+                mt5 = _binding()
+                if mt5 is not None:
+                    for _canonical in route_canonicals():
+                        _info = mt5.symbol_info(
+                            route_broker_symbol(_canonical))
+                        _size = getattr(
+                            _info, "trade_contract_size", None)
+                        if _size:
+                            contract_map[_canonical] = float(_size)
+            except Exception:
+                pass
+            payload["exposure"] = _monitors.exposure_report(
+                book.get("positions") or [],
+                account.get("balance"),
+                contract_of=lambda c: contract_map.get(
+                    str(c).upper()))
+            from execution.mt5_autopilot import mask_login
+
+            payload["exposure"]["account"] = {
+                "login_masked": mask_login(account.get("login")),
+                "server": account.get("server"),
+                "demo": account.get("trade_mode") == 0,
+                "balance": account.get("balance"),
+                "equity": account.get("equity"),
+            }
+        else:
+            payload["exposure"] = {
+                "error": book.get("error") or "MT5 book unavailable"}
+    except Exception as error:
+        payload["exposure"] = {"error": str(error)}
+
+    try:
+        payload["heartbeat"] = {
+            "healthchecks_configured": service.pinger.configured,
+            "last_ping_at": service.pinger.last_ping_at,
+            "pings_sent": service.pinger.pings_sent,
+            "last_error": service.pinger.last_error,
+            "monitor_last_at": service.last_monitor_at,
+            "monitor_healthy": service.last_healthy,
+            "monitor_error": service.last_monitor_error,
+        }
+        payload["telegram"] = {
+            "configured": service.alerter.configured,
+            "sent_count": service.alerter.sent_count,
+            "last_error": service.alerter.last_error,
+        }
+    except Exception as error:
+        payload["heartbeat"] = {"error": str(error)}
+
+    try:
+        payload["sync_state"] = (_sync_status() or {}).get("state")
+    except Exception:
+        payload["sync_state"] = None
+
+    try:
+        payload["scanner"] = _scanner_safe_status()
+    except Exception as error:
+        payload["scanner"] = {"error": str(error)}
+
+    try:
+        payload["selftest_last"] = service._state.get("selftest_last")
+    except Exception:
+        payload["selftest_last"] = None
+
+    return payload
+
+
+def _telegram_resume_text(service):
+    result = _apply_drawdown_resume("telegram")
+    guard = result.get("guard") or {}
+    return service.format_status([
+        ("Drawdown tier", guard.get("tier")),
+        ("Realised DD", "%.2f%%" % float(guard.get("dd_pct") or 0)),
+        ("Entries", "resumed by owner (Telegram /resume)"),
+    ])
+
+
+def _telegram_status_text(service):
+    import datetime as _dt
+
+    route_state = "unknown"
+    try:
+        route_state = (_mt5_route_status() or {}).get("state") or "unknown"
+    except Exception:
+        pass
+
+    sync = {}
+    try:
+        sync = _sync_status() or {}
+    except Exception:
+        sync = {}
+    mt5 = sync.get("mt5") or {}
+    open_total = mt5.get("positions_total")
+
+    day_start = _dt.datetime.now(_dt.timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0).timestamp()
+    today_net = sum(
+        float(r.get("net") or 0) for r in service.live_trades()
+        if float(r.get("at") or 0) >= day_start)
+
+    last_ping = service.pinger.last_ping_at
+    heartbeat = ("never" if not last_ping
+                 else "%.0fs ago" % (time.time() - float(last_ping)))
+    guard = service.guard.snapshot()
+
+    return service.format_status([
+        ("Route mode", route_state),
+        ("Open positions (MT5 book)", open_total if open_total is not None else "?"),
+        ("Today realised (current version)", "%+.2f USD" % today_net),
+        ("Drawdown tier", "%s (%.2f%%)" % (guard.get("tier"),
+                                            float(guard.get("dd_pct") or 0))),
+        ("Last heartbeat ping", heartbeat),
+        ("Scanner last pass", "%.0fs ago" % (
+            time.time() - float(_scanner_safe_status().get(
+                "last_scan") or time.time()))
+            if _scanner_safe_status().get("last_scan") else "never"),
+    ])
+
+
+def _start_telegram_poller(service):
+    """Inbound /status + /resume handler thread (dormant if unconfigured)."""
+    if not service.alerter.configured:
+        print("  Telegram    command poller OFF "
+              "(no TELEGRAM_BOT_TOKEN/CHAT_ID in env/.env)")
+        return None
+
+    from core.alerts import TelegramCommandPoller
+
+    poller = TelegramCommandPoller(
+        service.alerter,
+        on_status=lambda: _telegram_status_text(service),
+        on_resume=lambda: _telegram_resume_text(service))
+
+    def _loop():
+        while True:
+            try:
+                poller.poll_once()
+            except Exception:
+                pass
+            time.sleep(5)
+
+    thread = threading.Thread(
+        target=_loop, daemon=True, name="algo-cortex-telegram-poller")
+    thread.start()
+    print("  Telegram    command poller ON (/status, /resume)")
+    return thread
+
+
 def _routed_analysis(canonical):
     """Scanner analysis for a routed symbol, with 60s on-demand cache."""
     scanner = get_scanner()
@@ -2187,6 +2562,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(_sync_status())
                 return
 
+            if path == "/api/reliability":
+                self._json(_reliability_payload())
+                return
+
+            if path == "/api/selftest":
+                self._json(_run_selftest())
+                return
+
             if path == "/api/analysis-events":
                 self._json(_analysis_events())
                 return
@@ -2427,6 +2810,15 @@ class Handler(BaseHTTPRequestHandler):
                         "Auto-close OFF: no automatic closes. "
                         "Broker stops/targets still apply."),
                 })
+                return
+
+            # ---- Drawdown-guard owner resume (one tap) ----
+            #
+            # Clears a RED tier pause on NEW entries only. Open
+            # positions, broker stops and the exit manager are
+            # never involved. Also available as Telegram /resume.
+            if path == "/api/control/drawdown/resume":
+                self._json(_apply_drawdown_resume("dashboard"))
                 return
 
             if path == "/api/control/stop":
@@ -4527,6 +4919,48 @@ def serve(host=None, port=None):
             print("  BTC extras  polling OFF (disabled or already running)")
     except Exception as error:
         print("  BTC extras  polling OFF (%s)" % error)
+
+    # Reliability layer: startup self-test (report-only), the
+    # external heartbeat monitor (dead-man's switch driver) and
+    # the Telegram /status + /resume poller. All observe-first:
+    # failures here are printed and the server still starts.
+    try:
+        from core.reliability import get_reliability
+
+        _rel = get_reliability()
+        _report = _run_selftest()
+        print("  Self-test   %d passed, %d failed"
+              % (_report.get("passed", 0), _report.get("failed", 0)))
+        for _check in _report.get("checks") or []:
+            print("    [%s] %-24s %s" % (
+                "PASS" if _check["ok"] else "FAIL",
+                _check["name"], _check["detail"]))
+
+        def _scanner_status_fn():
+            try:
+                _st = _scanner_safe_status()
+                return {"running": _st.get("running"),
+                        "last_scan": _st.get("last_scan")}
+            except Exception:
+                return {}
+
+        def _balance_fn():
+            _book = _mt5_readonly_book()
+            if _book.get("ok"):
+                return (_book.get("account") or {}).get("balance")
+            return None
+
+        _rel.start_background(
+            _scanner_status_fn, _sync_status, _balance_fn,
+            live_pf_fn=_rel.live_pf)
+        print("  Reliability heartbeat monitor ON "
+              "(dead-man's switch, %ss cycle%s)"
+              % (getattr(config, "HEARTBEAT_INTERVAL_SECONDS", 60),
+                 "" if _rel.pinger.configured
+                 else "; Healthchecks URL not set - dormant"))
+        _start_telegram_poller(_rel)
+    except Exception as error:
+        print("  Reliability OFF (%s)" % error)
 
     server = ThreadedServer((host, port), Handler)
 

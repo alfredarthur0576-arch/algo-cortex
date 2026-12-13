@@ -100,6 +100,10 @@ export default function App() {
   // compares the broker book with the route ledger when armed.
   const sync = usePoll(api.syncStatus, 5000, []);
 
+  // Drawdown tier pill for the banner (reliability layer). Polled
+  // slowly; the pill only appears at ORANGE/RED.
+  const reliability = usePoll(api.reliability, 15000, []);
+
   // Which side is trading: the bot, or the person reading this.
   //
   // Polled here rather than only on the Control screen because the
@@ -378,6 +382,26 @@ export default function App() {
         <span className="mode-banner-msg">
           {sync.data?.message || 'Checking MT5 sync…'}
         </span>
+        {['orange', 'red'].includes(
+          reliability.data?.drawdown_guard?.tier || ''
+        ) && (
+          <span
+            className="pill"
+            style={{
+              border: '1px solid currentColor',
+              color:
+                reliability.data.drawdown_guard.tier === 'red'
+                  ? '#ff6b6b'
+                  : '#ffb020',
+            }}
+          >
+            DD {reliability.data.drawdown_guard.tier.toUpperCase()}{' '}
+            {reliability.data.drawdown_guard.dd_pct?.toFixed?.(1) ?? ''}%
+            {reliability.data.drawdown_guard.tier === 'red'
+              ? ' — entries paused'
+              : ' — sizes halved'}
+          </span>
+        )}
       </div>
 
       {/* --- News and session strip.

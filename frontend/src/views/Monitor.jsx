@@ -15,6 +15,13 @@ export default function Monitor() {
   // these it showed risk and learning but nothing about whether the
   // data feeding them was alive.
   const health = usePoll(api.health, 10000, []);
+
+  // Reliability layer: drawdown tier, exposure, reluctance meter,
+  // live-vs-backtest, slippage, heartbeat and self-test. All
+  // observe-only except the one-tap RED resume below.
+  const rel = usePoll(api.reliability, 10000, []);
+  const [resuming, setResuming] = React.useState(false);
+  const [testing, setTesting] = React.useState(false);
 // The out-of-process paper session. Its own endpoint, because it runs
 // in a different process with its own broker and cannot appear in the
 // in-process paper account above. Polled on the same cadence as the
@@ -33,6 +40,26 @@ const session = usePoll(api.externalSession, 10000, []);
   const providers = Object.entries(feeds.providers || {});
   const data = health.data?.data || {};
   const timeframes = Object.entries(data.timeframes || {});
+
+  const relGuard = rel.data?.drawdown_guard || {};
+  const relExposure = rel.data?.exposure || {};
+  const relMeter = rel.data?.reluctance || {};
+  const relLive = rel.data?.live_vs_backtest || {};
+  const relSlip = rel.data?.slippage_weekly || {};
+  const relBeat = rel.data?.heartbeat || {};
+  const relTelegram = rel.data?.telegram || {};
+  const relVersions = rel.data?.versions || {};
+  const relFlagged = new Set(
+    (relMeter.flagged_over_threshold || []).map((f) => f.gate)
+  );
+  const agoText = (ts) =>
+    !ts ? 'never' : `${Math.max(0, Math.round(Date.now() / 1000 - ts))}s ago`;
+  const tierTone =
+    relGuard.tier === 'red'
+      ? 'down'
+      : relGuard.tier === 'orange' || relGuard.tier === 'yellow'
+        ? 'warnc'
+        : 'up';
 
   return (
     <div className="stack">
@@ -67,6 +94,301 @@ const session = usePoll(api.externalSession, 10000, []);
           <b>Trading is halted.</b> {gov.data?.state?.halt_reason}
         </div>
       )}
+
+      {/* --- Reliability layer (observe-first; only the RED
+          resume touches anything, and only new entries) --- */}
+      <Panel
+        title="Reliability"
+        subtitle="Alerts, heartbeat, exposure, reluctance meter and the tiered drawdown guard (docs/GATES.md). Monitoring never blocks; only RED pauses new entries."
+        action={
+          <Badge
+            kind={
+              relGuard.tier === 'red'
+                ? 'neg'
+                : relGuard.tier === 'orange'
+                  ? 'warn'
+                  : relGuard.tier === 'yellow'
+                    ? 'warn'
+                    : 'bull'
+            }
+          >
+            DD TIER: {(relGuard.tier || 'green').toUpperCase()}
+          </Badge>
+        }
+      >
+        {rel.error ? (
+          <div className="notice warn">{rel.error}</div>
+        ) : (
+          <>
+            <div className="stats" style={{ marginBottom: 12 }}>
+              <Stat
+                label="Realised drawdown"
+                value={`${num(relGuard.dd_pct, 2)}%`}
+                tone={tierTone}
+                note={`yellow ≥${relGuard.yellow_pct}% · orange ≥${relGuard.orange_pct}% · red >${relGuard.red_pct}%`}
+              />
+              <Stat
+                label="Strategy version"
+                value={relVersions.strategy_version || '—'}
+                note={relVersions.paper_strategy_version
+                  ? `paper logic ${relVersions.paper_strategy_version}`
+                  : ''}
+              />
+              <Stat
+                label="Live logic version"
+                value={relVersions.live_logic_version || '—'}
+                note="see docs/CHANGELOG.md"
+              />
+              <Stat
+                label="Sync light"
+                value={(rel.data?.sync_state || 'unknown').toUpperCase()}
+                tone={rel.data?.sync_state === 'red' ? 'down' : ''}
+              />
+            </div>
+
+            {relGuard.red_paused && (
+              <div className="notice err">
+                <b>RED tier: new entries are paused.</b> Open
+                positions, broker stops and the exit manager keep
+                working. Resume entries when you are ready:
+                {' '}
+                <button
+                  className="btn primary sm"
+                  disabled={resuming}
+                  onClick={async () => {
+                    setResuming(true);
+                    await api.resumeDrawdown();
+                    setResuming(false);
+                    rel.reload();
+                  }}
+                >
+                  {resuming ? 'Resuming…' : 'Resume entries'}
+                </button>
+              </div>
+            )}
+
+            {relGuard.tier === 'orange' && (
+              <div className="notice warn">
+                <b>ORANGE tier:</b> new position sizes are halved
+                (at the 0.01 minimum lot, alternate entries are
+                withheld with the reason recorded).
+              </div>
+            )}
+
+            <h3 style={{ margin: '14px 0 8px' }}>Total exposure (MT5 book, all positions)</h3>
+            {relExposure.error ? (
+              <div className="notice warn">{relExposure.error}</div>
+            ) : (
+              <>
+                <div className="kv-grid">
+                  <div className="kv">
+                    <span className="k">Open risk (stop distance)</span>
+                    <span className="v">
+                      {num(relExposure.total_risk_usd, 2)} USD ·{' '}
+                      {num(relExposure.total_risk_pct, 3)}% of balance
+                    </span>
+                  </div>
+                  <div className="kv">
+                    <span className="k">Gross notional</span>
+                    <span className="v">
+                      {num(relExposure.total_notional_usd, 2)} USD ·{' '}
+                      {num(relExposure.total_notional_pct, 3)}%
+                    </span>
+                  </div>
+                  <div className="kv">
+                    <span className="k">Positions without broker SL</span>
+                    <span className={`v ${relExposure.no_stop_positions ? 'down' : 'up'}`}>
+                      {relExposure.no_stop_positions ?? 0}
+                    </span>
+                  </div>
+                  <div className="kv">
+                    <span className="k">Positions counted</span>
+                    <span className="v">{relExposure.positions ?? 0}</span>
+                  </div>
+                </div>
+                {Object.entries(relExposure.per_symbol || {}).map(([sym, b]) => (
+                  <div className="small faint" key={sym}>
+                    {sym}: {b.positions} position(s) · risk{' '}
+                    {num(b.risk_usd, 2)} USD ({num(b.risk_pct, 3)}%)
+                    {b.no_stop_positions
+                      ? ` · ${b.no_stop_positions} without SL (notional ${num(b.notional_usd, 2)} USD)`
+                      : ''}
+                  </div>
+                ))}
+              </>
+            )}
+
+            <h3 style={{ margin: '14px 0 8px' }}>Reluctance meter (today, UTC)</h3>
+            <div className="kv-grid">
+              <div className="kv">
+                <span className="k">Signals seen</span>
+                <span className="v">{relMeter.signals ?? 0}</span>
+              </div>
+              <div className="kv">
+                <span className="k">Trades opened</span>
+                <span className="v">{relMeter.opened ?? 0}</span>
+              </div>
+              <div className="kv">
+                <span className="k">Blocked</span>
+                <span className="v">
+                  {relMeter.blocked_total ?? 0} (
+                  {num(relMeter.blocked_pct_of_signals, 1)}% of signals)
+                </span>
+              </div>
+              <div className="kv">
+                <span className="k">Flagged &gt;5%</span>
+                <span className={`v ${relFlagged.size ? 'down' : 'up'}`}>
+                  {relFlagged.size
+                    ? [...relFlagged].join(', ')
+                    : 'none'}
+                </span>
+              </div>
+            </div>
+            {Object.entries(relMeter.per_gate || {}).length ? (
+              <div className="col" style={{ marginTop: 8 }}>
+                {Object.entries(relMeter.per_gate).map(([gate, row]) => (
+                  <Gate
+                    key={gate}
+                    name={gate}
+                    pass={!relFlagged.has(gate)}
+                    detail={`${row.count} blocked (${num(row.share_pct, 1)}%) — ${row.last_reason || 'no reason recorded'}`}
+                  />
+                ))}
+              </div>
+            ) : (
+              <Empty>No blocks recorded today yet.</Empty>
+            )}
+
+            <h3 style={{ margin: '14px 0 8px' }}>Live vs backtest ({relLive.strategy_version || 'current version'})</h3>
+            <div className="kv-grid">
+              <div className="kv">
+                <span className="k">Live closed trades</span>
+                <span className="v">{relLive.trades ?? 0}</span>
+              </div>
+              <div className="kv">
+                <span className="k">Live PF / win rate</span>
+                <span className="v">
+                  {relLive.profit_factor ?? '—'} /{' '}
+                  {relLive.win_rate != null
+                    ? `${num(relLive.win_rate * 100, 1)}%`
+                    : '—'}
+                </span>
+              </div>
+              <div className="kv">
+                <span className="k">Live avg R</span>
+                <span className="v">{relLive.avg_r ?? '—'}</span>
+              </div>
+              <div className="kv">
+                <span className="k">Status</span>
+                <span className="v">
+                  <Badge
+                    kind={
+                      relLive.status === 'below_range'
+                        ? 'neg'
+                        : relLive.status === 'within_range'
+                          ? 'bull'
+                          : 'neutral'
+                    }
+                  >
+                    {(relLive.status || 'no_data').replaceAll('_', ' ')}
+                  </Badge>
+                </span>
+              </div>
+            </div>
+            {relLive.backtest_range && (
+              <div className="small faint">
+                Backtest range: PF {relLive.backtest_range.profit_factor?.join('–')} ·
+                win {relLive.backtest_range.win_rate?.join('–')} ·
+                avg R {relLive.backtest_range.avg_r?.join('–')}
+              </div>
+            )}
+
+            <h3 style={{ margin: '14px 0 8px' }}>Slippage (7 days, fills vs modelled entry)</h3>
+            <div className="kv-grid">
+              <div className="kv">
+                <span className="k">Orders tracked</span>
+                <span className="v">{relSlip.orders ?? 0}</span>
+              </div>
+              <div className="kv">
+                <span className="k">Avg adverse slippage</span>
+                <span className="v">
+                  {relSlip.avg_adverse_usd != null
+                    ? `${num(relSlip.avg_adverse_usd, 3)} USD/order`
+                    : '—'}
+                </span>
+              </div>
+              <div className="kv">
+                <span className="k">Worst single fill</span>
+                <span className="v">
+                  {relSlip.worst_adverse_usd != null
+                    ? `${num(relSlip.worst_adverse_usd, 2)} USD`
+                    : '—'}
+                </span>
+              </div>
+            </div>
+
+            <h3 style={{ margin: '14px 0 8px' }}>Heartbeat, alerts and self-test</h3>
+            <div className="kv-grid">
+              <div className="kv">
+                <span className="k">Telegram alerts</span>
+                <span className={`v ${relTelegram.configured ? 'up' : 'down'}`}>
+                  {relTelegram.configured
+                    ? `configured (${relTelegram.sent_count ?? 0} sent)`
+                    : 'NOT configured — set TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID in .env'}
+                </span>
+              </div>
+              <div className="kv">
+                <span className="k">External heartbeat</span>
+                <span className={`v ${relBeat.healthchecks_configured ? 'up' : 'down'}`}>
+                  {relBeat.healthchecks_configured
+                    ? `pinging Healthchecks (last ${agoText(relBeat.last_ping_at)})`
+                    : 'NOT configured — set HEALTHCHECKS_PING_URL in .env'}
+                </span>
+              </div>
+              <div className="kv">
+                <span className="k">Monitor healthy</span>
+                <span className="v">
+                  {relBeat.monitor_healthy == null
+                    ? '—'
+                    : relBeat.monitor_healthy
+                      ? 'yes'
+                      : 'NO — see sync/scanner above'}
+                </span>
+              </div>
+              <div className="kv">
+                <span className="k">Self-test</span>
+                <span className="v">
+                  {rel.data?.selftest_last
+                    ? `${rel.data.selftest_last.passed}/${rel.data.selftest_last.passed + rel.data.selftest_last.failed} passed (${agoText(rel.data.selftest_last.checked_at)})`
+                    : 'not run yet'}
+                  {' '}
+                  <button
+                    className="btn sm"
+                    disabled={testing}
+                    onClick={async () => {
+                      setTesting(true);
+                      await api.selftest();
+                      setTesting(false);
+                      rel.reload();
+                    }}
+                  >
+                    {testing ? 'Running…' : 'Run now'}
+                  </button>
+                </span>
+              </div>
+            </div>
+            {(rel.data?.selftest_last?.checks || []).some((c) => !c.ok) && (
+              <div className="col" style={{ marginTop: 8 }}>
+                {(rel.data.selftest_last.checks || [])
+                  .filter((c) => !c.ok)
+                  .map((c) => (
+                    <Gate key={c.name} name={c.name} pass={false} detail={c.detail} />
+                  ))}
+              </div>
+            )}
+          </>
+        )}
+      </Panel>
 
       {/* --- What the bot has learned from its own trades --- */}
       <Panel

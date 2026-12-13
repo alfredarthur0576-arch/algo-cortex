@@ -1238,6 +1238,17 @@ class Scanner:
                 pass
 
             if signal.get("decision") == "SIGNAL":
+                # Reluctance meter (observe-only): count every
+                # SIGNAL decision seen. Blocks below are metered
+                # per gate; route-level refusals are additionally
+                # Telegram-alerted centrally in the route.
+                try:
+                    from core.reliability import get_reliability
+
+                    get_reliability().meter.record_signal()
+                except Exception:
+                    pass
+
                 if route_armed:
                     # The route gate replaces the paper autopilot and
                     # the paper group-exposure cap. It has its own
@@ -1261,10 +1272,32 @@ class Scanner:
                 # second so its reason is the one displayed when the
                 # autopilot is on but nothing opens because of limits.
                 if not allowed:
+                    # Reluctance meter: pre-check block (metered
+                    # here; these never reach the route, so they
+                    # are not Telegram-alerted per pass).
+                    try:
+                        from core.reliability import get_reliability
+
+                        get_reliability().meter.record_blocked(
+                            "route_gate" if route_armed
+                            else "autopilot_gate",
+                            blocked_reason)
+                    except Exception:
+                        pass
+
                     self._decisions[canonical] |= {
                         "skipped": blocked_reason,
                     }
                 elif not exposed:
+                    # Reluctance meter: exposure-gate block, metered.
+                    try:
+                        from core.reliability import get_reliability
+
+                        get_reliability().meter.record_blocked(
+                            "exposure_gate", exposure_reason)
+                    except Exception:
+                        pass
+
                     # Named, not just a sentence. A refusal the reports
                     # cannot name is a refusal nobody can learn from.
                     record_group_cap_refusal(
@@ -1370,6 +1403,27 @@ class Scanner:
 
             entry["analysis"]["execution"] = outcome
             executed.append(outcome)
+
+            # Reluctance meter for the attempt outcome. Route
+            # refusals (blocked_by set) are already counted and
+            # Telegram-alerted centrally in MT5Route._refusal, and
+            # route opens are counted in on_opened - so only the
+            # remaining outcomes are metered here: pre-route
+            # decisions (WAIT/DISARMED/BLOCKED/AI_VETOED/DRY_RUN...)
+            # and paper opens (no central hook on that path).
+            try:
+                from core.reliability import get_reliability
+
+                _meter = get_reliability().meter
+                if outcome.get("opened"):
+                    if not route_armed:
+                        _meter.record_opened()
+                elif not outcome.get("blocked_by"):
+                    _meter.record_blocked(
+                        str(outcome.get("decision") or "no_open"),
+                        str(outcome.get("reason") or ""))
+            except Exception:
+                pass
 
             self._decisions[canonical] |= {
                 "opened": bool(outcome.get("opened")),
@@ -1549,6 +1603,38 @@ class Scanner:
                                action.get("canonical"),
                                action.get("reason")), flush=True)
 
+                        # Reliability alert for closes the ledger
+                        # never records (manual/sampler magics are
+                        # skipped by ledger.sync): alert every
+                        # close with net + rule reason. Bot-magic
+                        # closes are alerted from reconcile()
+                        # instead, so nothing double-fires.
+                        try:
+                            _pos = next(
+                                (p for p in positions
+                                 if p.get("ticket")
+                                 == action.get("ticket")), {})
+                            _bot_magic = int(getattr(
+                                config, "MT5_MAGIC", 20260001))
+
+                            if int(_pos.get("magic") or 0) != _bot_magic:
+                                from core.reliability import (
+                                    get_reliability)
+
+                                get_reliability().on_closed(
+                                    action.get("canonical")
+                                    or _pos.get("symbol"),
+                                    "BUY" if _pos.get("type") == 0
+                                    else "SELL",
+                                    _pos.get("volume")
+                                    or _pos.get("lots"),
+                                    action.get("net"),
+                                    action.get("reason"),
+                                    ticket=action.get("ticket"),
+                                    version="manual")
+                        except Exception:
+                            pass
+
                 except Exception:
                     # The exit rule must never stop the scanner.
                     pass
@@ -1578,6 +1664,54 @@ class Scanner:
         # a current score.
         try:
             self._reap_ai()
+        except Exception:
+            pass
+
+        # Reliability daily summary (once per UTC day, incl. the
+        # reluctance meter). Observe-only; never blocks the pass.
+        try:
+            from core.reliability import get_reliability
+
+            _rel = get_reliability()
+
+            def _daily_lines(day, _rel=_rel):
+                import datetime as _dt
+
+                _meter = _rel.meter.snapshot(day)
+                _start = _dt.datetime.fromisoformat(
+                    day).replace(
+                    tzinfo=_dt.timezone.utc).timestamp()
+                _net = sum(
+                    float(r.get("net") or 0)
+                    for r in _rel.live_trades()
+                    if float(r.get("at") or 0) >= _start)
+                _guard = _rel.guard.snapshot()
+                lines = [
+                    "Signals seen: %s | opened: %s | blocked: %s "
+                    "(%s%% of signals)"
+                    % (_meter["signals"], _meter["opened"],
+                       _meter["blocked_total"],
+                       _meter["blocked_pct_of_signals"]),
+                    "Today realised net (current version): %+.2f USD"
+                    % _net,
+                    "Drawdown tier: %s (%.2f%% realised DD)"
+                    % (_guard["tier"], _guard["dd_pct"]),
+                ]
+                for _gate, _row in list(
+                        _meter["per_gate"].items())[:6]:
+                    lines.append(
+                        "  blocked by %s: %s (%s%%) - %s"
+                        % (_gate, _row["count"], _row["share_pct"],
+                           _row["last_reason"] or "no reason recorded"))
+                if _meter["flagged_over_threshold"]:
+                    lines.append(
+                        "FLAGGED >%s%% blocked: %s"
+                        % (_meter["flag_threshold_pct"],
+                           ", ".join(f["gate"] for f in
+                                     _meter["flagged_over_threshold"])))
+                return lines
+
+            _rel.maybe_daily_summary(_daily_lines)
         except Exception:
             pass
 
@@ -1681,6 +1815,10 @@ class Scanner:
             "latency": latency_summary(),
             "latency_by_instrument": latency_report(),
             "ai_pending": len(self._ai_threads),
+            # Reliability visibility (observe-only): latest tick
+            # read and heavy-pass misses, for stall detection.
+            "last_tick": getattr(self, "last_tick", None),
+            "missed_intervals": getattr(self, "missed_intervals", 0),
         }
 
 

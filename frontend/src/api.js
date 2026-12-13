@@ -76,6 +76,8 @@ export const api = {
   chartOverlay: (canonical, timeframe) =>
     get(`/api/chart-overlay?instrument=${encodeURIComponent(canonical)}&timeframe=${encodeURIComponent(timeframe)}`),
   syncStatus: () => get('/api/sync-status'),
+  reliability: () => get('/api/reliability'),
+  selftest: () => get('/api/selftest'),
   analysisEvents: () => get('/api/analysis-events'),
   candles: (canonical, timeframe, count = 150) =>
     get(`/api/candles/${canonical}?timeframe=${timeframe}&count=${count}`),
@@ -92,6 +94,9 @@ export const api = {
   dryRun: (enabled) => post('/api/control/dry-run', { enabled }),
   startScanner: (interval) => post('/api/control/start', { interval }),
   stopScanner: () => post('/api/control/stop'),
+  // Owner resume of a RED drawdown pause (entries only; open
+  // positions/stops/exit manager are never touched by the guard).
+  resumeDrawdown: () => post('/api/control/drawdown/resume', {}),
 
   // Autonomous paper trading. The label shown on the switch is read
   // from the server's response rather than assumed from the click, so

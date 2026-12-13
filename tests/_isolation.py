@@ -85,6 +85,7 @@ def isolate():
         pass
 
     _isolate_governor(_TEMP)
+    _isolate_reliability(_TEMP)
 
     return _TEMP
 
@@ -138,6 +139,30 @@ def _isolate_governor(temp_dir):
     except Exception:
         pass
 
+
+
+def _isolate_reliability(temp_dir):
+    """
+    Reset the reliability-layer singletons (Telegram alerter,
+    reluctance meter, slippage tracker, drawdown guard) so their
+    state files land in the temp dir and no peak-balance or counter
+    leaks between tests. State paths resolve from config.DATA_DIR
+    at construction time, which isolate() has just redirected.
+    """
+    try:
+        from execution import drawdown_guard
+
+        drawdown_guard._guard = None
+    except Exception:
+        pass
+
+    try:
+        from core import reliability, reluctance
+
+        reliability._service = None
+        reluctance._meter = None
+    except Exception:
+        pass
 
 
 def _cleanup():

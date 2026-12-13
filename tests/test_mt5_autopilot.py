@@ -463,6 +463,24 @@ def install(**kwargs):
     if lock_path().exists():
         lock_path().unlink()
 
+    # The drawdown guard's persisted peak balance is a process
+    # carrier too (reliability layer): a fake balance from one
+    # drill must not become the peak that pauses the next drill.
+    try:
+        from pathlib import Path as _Path
+
+        from execution import drawdown_guard as _dg
+
+        _Path(_dg._state_path()).unlink(missing_ok=True)
+        _dg._guard = None
+
+        from core import reliability as _rel
+
+        _Path(_rel._state_path()).unlink(missing_ok=True)
+        _rel._service = None
+    except Exception:
+        pass
+
     paper_autopilot.get_autopilot().disable("test isolation")
 
     ledger = new_ledger()

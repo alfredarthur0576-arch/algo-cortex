@@ -114,3 +114,6 @@ Update after every meaningful step: move items between Done / In progress / Next
 
 ### Symbol configuration today (vs brief's `config/symbols.yaml`)
 All in `config.py`: `INSTRUMENTS` (label/group/keywords/pip/digits/contract/pip_value/spread_pips/enabled), `MT5_ROUTE_SYMBOLS`, `MT5_ROUTE_BROKER_SYMBOLS`, session table (`SESSION["crypto"]` = 24/7), route caps. Contract facts for XAUUSD verifiably match terminal `symbol_info()`; BTCUSDz likewise. No YAML config exists anywhere in the project yet.
+
+### Reliability layer (2026-12-13, reliability-1)
+Observe-first layer: Telegram alerts (opened/closed/refusals/RED sync/tiers/daily summary + `/status`/`/resume`; dormant until `.env` TELEGRAM_* set — `.env` absent at deploy), Healthchecks.io dead-man's switch (dormant until URL set), startup self-test (`/api/selftest`), exposure/slippage/live-vs-backtest monitors, reluctance meter (+ `tools/reluctance_check.py`), and the tiered drawdown guard (ONLY new blocking logic; thresholds preregistered in GATES.md f7c3a62/db5003c before enabling; entries only, never touches positions/stops). Caps review proposal (total open risk 2%) in `docs/CAPS_REVIEW.md` — not implemented. Route state untouched (stale Dec-12 armed.lock left as-is; boot never auto-arms). Known unfixed scanner heartbeat-locals bug flagged in `docs/CHANGELOG.md`.

@@ -181,6 +181,10 @@ def normalise_deal(deal):
         "commission": commission,
         "swap": swap,
         "net": round(profit + commission + swap, 2),
+        # Close attribution for reliability reporting (SL/TP vs
+        # expert/manual). Additive keys; older deals lack them.
+        "comment": str(_get(deal, "comment", "") or ""),
+        "reason": _get(deal, "reason", None),
     }
 
 
@@ -689,6 +693,8 @@ class MT5Ledger:
                 "time": deal["time"] or now,
                 "net": deal["net"],
                 "matched": matched,
+                "comment": deal.get("comment", ""),
+                "reason_code": deal.get("reason"),
             }
 
             self.state.setdefault("closures", []).append(closure)

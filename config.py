@@ -972,6 +972,55 @@ ENTRY_STRATEGY_BY_INSTRUMENT = {
 # "ema_cross" when the plumbing test ends.
 STRATEGY_VERSION_TAG = "ema_cross_plumbing_test"
 
+# ---- Reliability layer (observe first, block rarely) ----
+#
+# Version tag for the LIVE LOGIC itself (distinct from the
+# strategy version above). Bump on every live logic change and
+# record date + reason in docs/CHANGELOG.md. Shown in alerts
+# and on the dashboard.
+LIVE_LOGIC_VERSION = "reliability-1"
+
+# Telegram alerts. Token/chat id come from the environment or
+# .env (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID) - never from code,
+# never logged. Alerts stay dormant until both are set.
+TELEGRAM_ALERTS_ENABLED = True
+
+# External dead-man's switch (Healthchecks.io free tier: 20 jobs,
+# 100 log entries/job - https://healthchecks.io/pricing/).
+# Set HEALTHCHECKS_PING_URL in .env to your check's ping URL
+# (https://hc-ping.com/<uuid>); empty = heartbeat dormant.
+HEALTHCHECKS_PING_URL = ""
+HEARTBEAT_INTERVAL_SECONDS = 60
+SCANNER_STALL_ALERT_SECONDS = 300
+STALE_TICK_ALERT_SECONDS = 180
+
+# Tiered drawdown guard - the ONLY new blocking logic.
+# Thresholds PREREGISTERED in docs/GATES.md (2026-12-13, Monte
+# Carlo p50/p80/p95 of pooled ema_cross max drawdown) and
+# committed before this was enabled. Realised DD % of account.
+DD_GUARD_ENABLED = True
+DD_YELLOW_PCT = 14.40
+DD_ORANGE_PCT = 17.92
+DD_RED_PCT = 21.34
+DD_LIVE_BELOW_RANGE_PF = 0.70
+DD_LIVE_BELOW_RANGE_MIN_TRADES = 30
+DD_GUARD_AUTO_RESUME = False
+
+# Reluctance meter: any blocking rule that would have blocked
+# more than this share of historical signals is flagged for
+# owner approval (backtest check, tools/reluctance_check.py).
+RELUCTANCE_FLAG_PCT = 5.0
+
+# Backtest ranges for the live-vs-backtest tracker, per strategy
+# version (base-cost ema_cross walk-forward, TRIAL_LOG): [low, high].
+BACKTEST_RANGES = {
+    "ema_cross": {
+        "profit_factor": [0.838, 0.894],
+        "win_rate": [0.326, 0.334],
+        "avg_r": [-0.297, -0.006],
+    },
+}
+
 # ---- Entry location ----
 #
 # How close to resistance or support counts as trading INTO it, in
