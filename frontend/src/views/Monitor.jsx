@@ -253,10 +253,14 @@ const session = usePoll(api.externalSession, 10000, []);
                 <div className="kv-grid">
                   <div className="kv">
                     <span className="k">Open risk (stop distance)</span>
-                    <span className="v">
-                      {num(relExposure.total_risk_usd, 2)} USD ·{' '}
-                      {num(relExposure.total_risk_pct, 3)}% of balance
-                    </span>
+                    {relExposure.no_stop_positions > 0 ? (
+                      <span className="v down">undefined (no stop)</span>
+                    ) : (
+                      <span className="v">
+                        {num(relExposure.total_risk_usd, 2)} USD ·{' '}
+                        {num(relExposure.total_risk_pct, 3)}% of balance
+                      </span>
+                    )}
                   </div>
                   <div className="kv">
                     <span className="k">Gross notional</span>
@@ -279,7 +283,13 @@ const session = usePoll(api.externalSession, 10000, []);
                 {Object.entries(relExposure.per_symbol || {}).map(([sym, b]) => (
                   <div className="small faint" key={sym}>
                     {sym}: {b.positions} position(s) · risk{' '}
-                    {num(b.risk_usd, 2)} USD ({num(b.risk_pct, 3)}%)
+                    {b.no_stop_positions > 0 ? (
+                      <span className="down">undefined (no stop)</span>
+                    ) : (
+                      <>
+                        {num(b.risk_usd, 2)} USD ({num(b.risk_pct, 3)}%)
+                      </>
+                    )}
                     {b.no_stop_positions
                       ? ` · ${b.no_stop_positions} without SL (notional ${num(b.notional_usd, 2)} USD)`
                       : ''}
