@@ -342,6 +342,24 @@ candidate for the owner's Item-4 freeze decision, with
 eyes open: gold Donchian is the durable part (splice
 PF 1.35/2.48 at middle stress); BTC remains provisional.
 
+## 2026-12-13 — Stress calibration correction (supersedes Item-1 stress for non-gold/BTC)
+
+The Item-1 portfolio results above used `scenarios_for`
+stress: gold oz-levels misapplied to silver/platinum
+(+0.50/oz at contract 5000 = >1.6R/trade on XAG) and
+% -of-median-close for FX/indices (EUR mid = 11.6x its
+realistic round trip; SPX mid = 0.69x). Those middle-stress
+figures for the nine non-gold/BTC markets are **superseded**
+by the multiples-of-realistic-cost calibration in
+docs/GATES.md Amendment 2026-12-13 (2) (per-market RT
+table: measured broker spreads EUR/GBP/JPY/USTEC,
+documented typicals XAG/XPT/ETH/SPX/DJI, $0/lot commission
+assumed non-BTC; low 1.5x / mid 3x / high 6x). Gold and BTC
+stress unchanged. Rerun with frozen C2/C3 + P1/P2 follows
+this entry; the Item-1 numbers are kept alongside for the
+record and marked superseded. This is the last portfolio
+test per owner instruction.
+
 ## Preregistration — Track B analysis layer (2026-12-12, before building)
 
 Exact parameters for Items B-F and the Item H ablation. Frozen

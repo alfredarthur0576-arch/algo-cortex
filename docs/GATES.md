@@ -213,3 +213,50 @@ themselves are unchanged.
   inherit the Donchian family count and are judged at
   portfolio level: pooled net PF vs the family tier, plus
   the CI lower-bound clause at middle stress.
+
+## Amendment 2026-12-13 (2) — stress calibration fix (non-gold/BTC)
+
+Owner instruction (corrective round, last portfolio test),
+preregistered before re-running. The Item-1 middle-stress
+numbers for non-gold/BTC markets are **superseded** by this
+calibration (gold/BTC values unchanged, see clause 6):
+
+Why the old values were wrong: XAG/XPT inherited gold's
++0.25/+0.50/+1.00 per-oz levels — at silver's contract of
+5,000 that is >1.6R of cost per trade, mechanically fatal.
+FX/indices used % of median close, unanchored to any
+traded cost: at the old middle level EURUSD stress was
+11.6x its realistic round trip while SPX500 stress was
+0.69x — simultaneously punitive and lax, by market.
+
+**Definition.** For every market except XAUUSD/BTCUSD,
+stress_price (per unit, added on top of the harness base
+spread/commission) = multiple x RT, where RT = typical
+round-trip cost per unit = typical Exness spread (price
+units) + commission converted to price units. Commission
+is $0/lot for all non-BTC markets on this account
+(measured $0 on XAUUSD; documented assumption otherwise).
+Multiples: **low 1.5x, middle 3x, high 6x**. Datasets carry
+~zero modelled spread, so total modelled cost at each
+level ≈ the multiple x RT (any nonzero bar spreads add
+on top, conservative).
+
+| Market | RT (spread price/unit) | Source | Low 1.5x | Mid 3x | High 6x | Old mid (superseded) |
+|---|---|---|---|---|---|---|
+| XAGUSD | 0.02 | documented typical Exness ~0.018 | 0.03 | 0.06 | 0.12 | 0.50 |
+| XPTUSD | 0.80 | documented typical (assumed) | 1.20 | 2.40 | 4.80 | 0.50 |
+| ETHUSD | 1.00 | documented typical (100 pts) | 1.50 | 3.00 | 6.00 | 25.0 |
+| EURUSD | 0.000095 | measured: broker M15 nonzero-bar median spread 9.5 pts | 0.0001425 | 0.000285 | 0.00057 | 0.0011046 |
+| GBPUSD | 0.00018 | measured: broker M15 nonzero median 18 pts | 0.00027 | 0.00054 | 0.00108 | 0.00130934 |
+| USDJPY | 0.012 | measured: broker M15 nonzero median 12 pts | 0.018 | 0.036 | 0.072 | 0.145714 |
+| SPX500 | 1.29 | documented typical US500z (129 pts) | 1.935 | 3.87 | 7.74 | 0.892 |
+| NDX100 | 0.68 | measured: USTEC M15 nonzero median 68 pts | 1.02 | 2.04 | 4.08 | 1.55203 |
+| DJI30 | 2.00 | documented typical US30z (assumed) | 3.00 | 6.00 | 12.00 | 11.62806 |
+
+Gold (+0.25/+0.50/+1.00 per oz) and BTC (+10/+25/+50 per
+coin, BTC spread floor + measured $9/lot commission) are
+unchanged. The CI lower-bound > 1.0 clause and all other
+gate clauses apply at the corrected middle level. This is
+the LAST portfolio test: if the corrected middle-stress
+verdict still fails, trend-portfolio research stops and
+is reported as closed.
