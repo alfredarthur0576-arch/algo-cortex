@@ -326,6 +326,14 @@ const session = usePoll(api.externalSession, 10000, []);
                 </span>
               </div>
               <div className="kv">
+                <span className="k">Avg modelled spread (assumption)</span>
+                <span className="v">
+                  {relSlip.avg_modelled_spread_usd != null
+                    ? `${num(relSlip.avg_modelled_spread_usd, 3)} USD/order`
+                    : '—'}
+                </span>
+              </div>
+              <div className="kv">
                 <span className="k">Worst single fill</span>
                 <span className="v">
                   {relSlip.worst_adverse_usd != null

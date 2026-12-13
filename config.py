@@ -978,7 +978,7 @@ STRATEGY_VERSION_TAG = "ema_cross_plumbing_test"
 # strategy version above). Bump on every live logic change and
 # record date + reason in docs/CHANGELOG.md. Shown in alerts
 # and on the dashboard.
-LIVE_LOGIC_VERSION = "reliability-2-mode-separation"
+LIVE_LOGIC_VERSION = "reliability-2.1-alert-gaps"
 
 # ---- Strategy mode per symbol (Master Brief Item 2) ----
 #

@@ -1272,16 +1272,18 @@ class Scanner:
                 # second so its reason is the one displayed when the
                 # autopilot is on but nothing opens because of limits.
                 if not allowed:
-                    # Reluctance meter: pre-check block (metered
-                    # here; these never reach the route, so they
-                    # are not Telegram-alerted per pass).
+                    # Reluctance meter + deduped Telegram alert:
+                    # pre-check blocks never reach the route, but
+                    # the brief asks for every rejection to be
+                    # alerted - once per (day, gate, reason), not
+                    # once per scanner pass.
                     try:
                         from core.reliability import get_reliability
 
-                        get_reliability().meter.record_blocked(
+                        get_reliability().observe_block(
                             "route_gate" if route_armed
                             else "autopilot_gate",
-                            blocked_reason)
+                            blocked_reason, symbol=canonical)
                     except Exception:
                         pass
 
@@ -1289,12 +1291,13 @@ class Scanner:
                         "skipped": blocked_reason,
                     }
                 elif not exposed:
-                    # Reluctance meter: exposure-gate block, metered.
+                    # Reluctance meter + deduped alert: exposure block.
                     try:
                         from core.reliability import get_reliability
 
-                        get_reliability().meter.record_blocked(
-                            "exposure_gate", exposure_reason)
+                        get_reliability().observe_block(
+                            "exposure_gate", exposure_reason,
+                            symbol=canonical)
                     except Exception:
                         pass
 
@@ -1430,14 +1433,15 @@ class Scanner:
             try:
                 from core.reliability import get_reliability
 
-                _meter = get_reliability().meter
+                _rel = get_reliability()
                 if outcome.get("opened"):
                     if not route_armed:
-                        _meter.record_opened()
+                        _rel.meter.record_opened()
                 elif not outcome.get("blocked_by"):
-                    _meter.record_blocked(
+                    _rel.observe_block(
                         str(outcome.get("decision") or "no_open"),
-                        str(outcome.get("reason") or ""))
+                        str(outcome.get("reason") or ""),
+                        symbol=canonical)
             except Exception:
                 pass
 

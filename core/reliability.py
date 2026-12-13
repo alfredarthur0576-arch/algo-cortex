@@ -63,6 +63,7 @@ class ReliabilityService:
         self.last_healthy = None
         self.last_monitor_error = None
         self._health_alerts_at = {}   # kind -> epoch (in-memory dedupe)
+        self._block_alert_seen = set()  # (day, gate, reason) telegram dedupe
         self._monitor_thread = None
         self._monitor_stop = threading.Event()
 
@@ -143,6 +144,24 @@ class ReliabilityService:
         except Exception:
             pass
 
+    def observe_block(self, gate, reason, symbol=None):
+        """
+        Scanner-side block: always metered; Telegram-alerted at
+        most once per (day, gate, reason) so per-pass pre-check
+        refusals inform without flooding. Route-level send
+        refusals still alert every time via on_rejection.
+        """
+        try:
+            self.meter.record_blocked(gate, reason)
+            key = (_utc_day(), str(gate), str(reason or "")[:80])
+            if key in self._block_alert_seen:
+                return False
+            self._block_alert_seen.add(key)
+            return bool(self.alerter.alert_rejection(
+                symbol=symbol or gate, reason=reason))
+        except Exception:
+            return False
+
     def on_tier_transition(self, event):
         try:
             self.alerter.alert_tier(
@@ -184,6 +203,10 @@ class ReliabilityService:
         UTC day. build_lines(day) -> list[str]; sending is
         claimed before building so a crash cannot double-send.
         """
+        # Dormant alerter: do not consume the day. Once creds are
+        # configured the summary can still send the same day.
+        if not self.alerter.configured:
+            return False
         key = _utc_day() if day is None else str(day)[:10]
         with self._lock:
             if self._state.get("last_daily_summary_day") == key:

@@ -193,27 +193,40 @@ class SlippageTracker:
         rows = self.rows(since=now - days * 86400)
         if not rows:
             return {"orders": 0, "days": days, "avg_adverse_usd": None,
-                    "worst_adverse_usd": None, "per_symbol": {},
+                    "worst_adverse_usd": None,
+                    "avg_modelled_spread_usd": None,
+                    "per_symbol": {},
                     "assumption_note": (
                         "Backtest cost model: measured spread + "
                         "commission (config.COMMISSION_PER_LOT_USD) "
                         "+ price-terms stress. Fill-vs-expected here "
                         "is pure slippage beyond the modelled entry.")}
         adverse = [float(r["adverse_usd"]) for r in rows]
+        modelled = [float(r["spread_usd"]) for r in rows
+                    if r.get("spread_usd") is not None]
         per_symbol = {}
         for row in rows:
             bucket = per_symbol.setdefault(row["symbol"], {
-                "orders": 0, "adverse_total": 0.0})
+                "orders": 0, "adverse_total": 0.0, "_modelled": []})
             bucket["orders"] += 1
             bucket["adverse_total"] += float(row["adverse_usd"])
+            if row.get("spread_usd") is not None:
+                bucket["_modelled"].append(float(row["spread_usd"]))
         for bucket in per_symbol.values():
             bucket["avg_adverse_usd"] = round(
                 bucket["adverse_total"] / bucket["orders"], 4)
             bucket["adverse_total"] = round(bucket["adverse_total"], 2)
+            modelled_list = bucket.pop("_modelled")
+            bucket["avg_modelled_spread_usd"] = (
+                round(sum(modelled_list) / len(modelled_list), 4)
+                if modelled_list else None)
         return {
             "orders": len(rows), "days": days,
             "avg_adverse_usd": round(sum(adverse) / len(adverse), 4),
             "worst_adverse_usd": round(max(adverse), 2),
+            "avg_modelled_spread_usd": (
+                round(sum(modelled) / len(modelled), 4)
+                if modelled else None),
             "per_symbol": per_symbol,
             "assumption_note": (
                 "Backtest cost model: measured spread + commission "

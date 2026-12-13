@@ -382,6 +382,15 @@ check("weekly summary averages adverse slippage",
       summary["orders"] == 2 and summary["avg_adverse_usd"] == 0.5,
       str(summary))
 
+tracker.record("XAUUSD", "BUY", 4000.0, 4000.2, 100.0, 0.01,
+               spread_usd=0.35)
+summary2 = tracker.weekly_summary()
+check("weekly summary compares against modelled spread assumption",
+      summary2["avg_modelled_spread_usd"] == 0.35
+      and summary2["per_symbol"]["XAUUSD"]
+      ["avg_modelled_spread_usd"] == 0.35,
+      str(summary2))
+
 live = monitors_mod.live_vs_backtest(
     [{"net": 10.0, "r": 1.0}, {"net": -5.0, "r": -0.5},
      {"net": 10.0, "r": 2.0}],
@@ -451,6 +460,38 @@ svc2.maybe_daily_summary(lambda day: builds.append(day) or ["lines"])
 svc2.maybe_daily_summary(lambda day: builds.append(day) or ["lines"])
 check("daily summary built/sent once per day",
       len(builds) == 1, str(builds))
+
+svc2_transport.calls.clear()
+svc2.observe_block("route_gate", "cap reached", symbol="XAUUSD")
+svc2.observe_block("route_gate", "cap reached", symbol="XAUUSD")
+_block_snap = svc2.meter.snapshot()
+check("observe_block meters every block, alerts once per day+gate+reason",
+      _block_snap["per_gate"].get("route_gate", {}).get("count", 0) >= 2
+      and len(svc2_transport.calls) == 1,
+      "%s calls=%s" % (_block_snap["per_gate"],
+                       len(svc2_transport.calls)))
+
+dormant_svc = ReliabilityService(
+    alerter=TelegramAlerter(
+        transport=MockTransport(), token="", chat_id=""),
+    guard=DrawdownGuard(state_path=tpath("dorm_guard.json")),
+    meter=ReluctanceMeter(path=tpath("dorm_meter.json")),
+    slippage=monitors_mod.SlippageTracker(
+        path=tpath("dorm_slip.jsonl")),
+    pinger=HealthchecksPinger(url=""),
+    state_path=tpath("dorm_state.json"))
+builds2 = []
+sent_ok = dormant_svc.maybe_daily_summary(
+    lambda day: builds2.append(day) or ["x"])
+check("daily summary not consumed while telegram unconfigured",
+      sent_ok is False and builds2 == [], str(builds2))
+dormant_svc.alerter = TelegramAlerter(
+    transport=MockTransport(), token="T", chat_id="1")
+sent_ok2 = dormant_svc.maybe_daily_summary(
+    lambda day: builds2.append(day) or ["x"])
+check("daily summary sends same day once configured",
+      sent_ok2 is True and len(builds2) == 1,
+      "%s %s" % (sent_ok2, builds2))
 
 report = run_selftest({
     "ok_check": lambda: (True, "fine"),

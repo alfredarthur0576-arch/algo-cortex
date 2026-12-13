@@ -5,6 +5,18 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-13 — reliability-2.1-alert-gaps
+
+Gap-closure pass on the reliability layer (Master Brief
+Item 3 confirmation): scanner pre-check blocks now also
+Telegram-alert, deduped once per (day, gate, reason) via
+`ReliabilityService.observe_block` (route send refusals
+still alert every time); slippage weekly summary now
+reports avg modelled spread (the recorded per-order
+assumption) alongside realised adverse slippage; the daily
+summary no longer consumes its once-per-day claim while
+Telegram is unconfigured. No trading logic changed.
+
 ## 2026-12-13 — reliability-2-mode-separation
 
 Reason (Master Brief Item 2): the basket/single profit-exit
