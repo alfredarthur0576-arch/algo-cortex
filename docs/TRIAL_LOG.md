@@ -360,6 +360,70 @@ this entry; the Item-1 numbers are kept alongside for the
 record and marked superseded. This is the last portfolio
 test per owner instruction.
 
+## 2026-12-13 — Corrected-stress portfolio rerun (LAST portfolio test): FAIL
+
+Frozen C2/C3 + P1/P2, corrected multiples-of-RT stress
+(GATES Amendment 2026-12-13 (2), commit 37d165f before
+running). Output `reports/portfolio_corrected.json`.
+Item-1 stress numbers for the nine non-gold/BTC markets
+are superseded (see correction entry above).
+
+**Pooled at corrected middle (3x RT):** C2 PF 0.749,
+CI [0.642, 0.863]; C3 PF 0.867, CI [0.718, 1.031], MC p95
+DD 96.5%. Both fail the family PF tier (1.3) and the CI
+lower-bound > 1.0 clause. 11-market portfolios at 1% risk
+lose 79–100% at corrected middle (C3 P2 −79.3% DD 88.5%;
+C2 P2 −98.1%). Per-market corrected-mid PF (C3): XAU
+1.504, BTC 1.497, ETH 1.633, USDJPY 1.439, DJI 1.288 pass;
+XAG 0.897, XPT 0.843, EUR 0.593, GBP 0.424, SPX 0.613,
+NDX 0.661 fail. ETH improved materially under realistic
+stress (0.943→1.633); SPX/NDX worsened because their old
+stress was *below* realistic cost (0.69x RT). FX fails at
+base too (PF 0.62/0.46 at ~zero modelled cost) — the
+failure is not a stress artefact. Effective independent
+markets: **4.5** (eigenvalue participation) / 3.2
+(avg-corr 0.241) of 11 — indices and metals cluster.
+
+**Buy-and-hold, same periods (price index, 1x):** Gold
+2000–2026 B&H +1,266.8% CAGR 10.46% DD 44.4% Calmar 0.236
+vs C3 gold (harness sizing) +21.3% Calmar 0.280 — a
+marginal Calmar edge at ~1/60th of the return, i.e. no
+convincing risk-adjusted win. Broker span 2021–26: B&H
+Calmar 0.333 vs C3 1.001 (43 trades, gold bull — small
+sample). BTC: B&H Calmar 0.355 (full) / 0.599 (strategy
+span) vs C3 BTC 0.150 — C3 clearly worse than holding.
+
+**Gold C3 by year (base, 165 trades, total +58.07R):**
+pre-2011 +20.70R (35.7%), **2011–2015 +5.85R (10.1%,
+18 trades, zero trades in 2013)**, 2016+ +31.51R (54.3%).
+Time in market 18.1%, avg hold 10.0 days. B&H gold
+2011–2015 was −25.5% (DD 44.4%): the 200DMA long-only
+filter sat out most of the collapse. The result is not
+mainly a 2011–15 artefact, but by construction it only
+harvests above-200DMA bull regimes — 54% of net R came
+from 2016+, including the 2024–26 gold bull.
+
+**Gold+BTC C3 "+93%" exact span:** P1 1% at (unchanged)
+middle stress = +93.39%, CAGR 2.66%, DD 13.7%, from
+**2001-08-20 (first XAU entry) to 2026-09-28 (last BTC
+exit)**, 228 trades (XAU 165, 2001–2026; BTC 63,
+2019-04-03→2026-09-28). A 25-year, mostly-gold figure —
+not a recent or BTC-driven result.
+
+**FINAL VERDICT (corrective round): FAIL. Trend-portfolio
+research STOPS here per owner instruction.** The corrected
+calibration fixes the stress artefacts (silver especially)
+and the 11-market portfolio still fails the amended gate
+at middle stress under both counting rules, with ruinous
+middle-stress drawdowns. Nothing in this round rescues
+breadth: Donchian loses after realistic costs on
+EUR/GBP/XAG/XPT/SPX/NDX even at 3x RT. Gold+BTC C3
+remains the least-bad construction (unchanged by this
+correction) but was already not gate-passed (BTC count
+clause, every-year clause). Whether gold-only C3 merits
+a forward test is an Item-4 owner decision, recorded
+separately — it is not a portfolio-research continuation.
+
 ## Preregistration — Track B analysis layer (2026-12-12, before building)
 
 Exact parameters for Items B-F and the Item H ablation. Frozen
