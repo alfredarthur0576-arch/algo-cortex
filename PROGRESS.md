@@ -150,6 +150,13 @@ Next: Item 4 forward-test protocol — needs owner freeze decision (candidate: g
 5. Outage log live: monitor transitions append start/end+duration rows to data/reliability/outages.jsonl by kind (mig_scanner/mt5_sync/internet_or_healthchecks); weekly tool summarises. 4–6 weeks → VPS evidence.
 6. Arm-time summary via upgraded tools/prearm_checklist.py (PASSED exit 0; telegram/healthchecks INFO-dormant). Route NOT armed — awaiting owner arm action (stale Dec-12 lock still on disk).
 
+## Forward test ARMED (2026-12-13 evening UTC — clock started)
+- Owner instructed arm+monitor. Pre-arm checklist PASSED (exit 0). Alert channels: mock-transport tests pass (telegram send captured, heartbeat ping/ping_fail captured); live delivery DORMANT — .env still absent, no real credentials to send with.
+- Stale armed.lock (pid 19840, verified dead) moved aside to temp before START (recoverable); preflight 32/32 ready; route START ok → **ARMED**, sync GREEN (0 bot positions match ledger). No orders yet: XAU last D1 signal expired, BTC below SMA200 (no C3 longs). First fill will hit first-order hold (owner confirms in dashboard).
+- Daily reports: automation `forward-test-daily-report` (aut_271a489c5001KY1E69a4zb1AnA) daily 09:00 UTC, expires 2026-12-21, read-only prompt (weekly tool + endpoints, all §3 items, self-deletes after final first-week report).
+- Manual test trades: plumbing by definition — MANUAL_DEMO_MAGIC 777002, excluded from forward evidence structurally (ledger counts bot magic only; reliability live_trades keyed to bot closures / version="manual" for exit-manager manual closes). No manual test trades placed by agent.
+- App running (PID per restart log), scanner passing, journal logging, guard green. No logic changes were made to arm.
+
 ## Master Brief Item 5 (2026-12-13, DONE — queue complete)
 - Second family preregistered+committed (8a7df5a) before running: band-fade mean reversion (family 7). **FAILS the gate**: all configs PF<1 at base (pooled 0.87), middle CIs entirely <1.0; uncorrelated with C3 (−0.178) but edgeless. Closed, not promoted.
 - Meta-label feasibility (preregistered): train<2021 → test≥2021 filtering HURTS OOS (base PF 1.719→1.358; gold→BTC keeps 0 trades). **Meta-labeling CLOSED**, nothing wired live.
