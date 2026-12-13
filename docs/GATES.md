@@ -260,3 +260,25 @@ gate clauses apply at the corrected middle level. This is
 the LAST portfolio test: if the corrected middle-stress
 verdict still fails, trend-portfolio research stops and
 is reported as closed.
+
+## Forward test (Master Brief Item 4) — preregistered 2026-12-13
+
+Owner froze **gold+BTC C3** (`c3_donchian_goldbtc_fwd1`)
+for a demo forward test after Item 1/portfolios closed.
+The full protocol is `docs/FORWARD_TEST.md` (committed
+before enabling): frozen Donchian-55 long-only + 200DMA
+D1 rules, trend mode, fixed 0.01 lot with shadow 1%-risk
+accounting, ≥6 months and ≥20 pooled trades, weekly
+reviews. Pass/fail lines fixed in advance — **MATCHES**:
+≥20 trades, PF ≥ 1.3, avgR > 0, per-symbol PF > 1.0 where
+≥8 trades, shadow DD ≤ 18.92% (MC p95 band), slippage
+≤ modelled; **FAILS**: PF < 1.0 or avgR ≤ 0 at ≥20 trades,
+shadow DD > band, PF < 0.70 at ≥30 trades, slippage > 2x
+modelled over ≥10 fills, or any protocol breach;
+everything else INCONCLUSIVE (no edge claim). The
+candidate has not passed the gate above (BTC count and
+every-year clauses) — the forward test gathers evidence
+under owner instruction; it is not a promotion. No logic
+changes during the test without version bump + changelog
++ TRIAL_LOG amendment (voids evidence unless explicitly
+grandfathered).
