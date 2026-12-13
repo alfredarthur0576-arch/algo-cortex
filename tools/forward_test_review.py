@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
 
 import config
 from analysis import journal
-from core.reliability import get_reliability
+from core.reliability import get_reliability, read_outages
 from tools.analysis_journal_report import bars_for
 
 TAG = getattr(config, "STRATEGY_VERSION_TAG", "")
@@ -86,13 +86,47 @@ def main():
     slippage = service.slippage.weekly_summary(7)
 
     today = datetime.datetime.now(datetime.timezone.utc).date()
+    week_start_ts = datetime.datetime.combine(
+        today - datetime.timedelta(days=7), datetime.time.min,
+        tzinfo=datetime.timezone.utc).timestamp()
     week = {"signals": 0, "opened": 0, "blocked": 0}
+    gate_week = {}
     for offset in range(7):
         day = (today - datetime.timedelta(days=offset)).isoformat()
         snap = service.meter.snapshot(day)
         week["signals"] += snap["signals"]
         week["opened"] += snap["opened"]
         week["blocked"] += snap["blocked_total"]
+        for gate, row in (snap.get("per_gate") or {}).items():
+            gate_week[gate] = gate_week.get(gate, 0) + int(row["count"])
+
+    outage_rows = [r for r in read_outages()
+                   if float(r.get("ts") or 0) >= week_start_ts]
+    outage_starts = {}
+    outage_durations = {}
+    for row in outage_rows:
+        kind = row.get("kind") or "?"
+        if row.get("event") == "start":
+            outage_starts[kind] = outage_starts.get(kind, 0) + 1
+        elif row.get("event") == "end" and row.get("duration_s"):
+            outage_durations[kind] = round(
+                outage_durations.get(kind, 0.0)
+                + float(row["duration_s"]), 1)
+
+    fill_rows = service.slippage.rows(since=week_start_ts)
+    fill_hours = []
+    for row in fill_rows:
+        if row.get("at"):
+            fill_hours.append(datetime.datetime.fromtimestamp(
+                float(row["at"]), datetime.timezone.utc).hour)
+    fill_deviation = {
+        "fills": len(fill_rows),
+        "median_fill_utc_hour": (
+            statistics.median(fill_hours) if fill_hours else None),
+        "share_outside_00z": (
+            round(sum(1 for h in fill_hours if h != 0)
+                  / len(fill_hours), 3) if fill_hours else None),
+    }
 
     rows = journal.read_rows()
     symbols = sorted({r.get("symbol") for r in rows if r.get("symbol")})
@@ -181,6 +215,25 @@ def main():
         "- rows=%d filled=%s" % (len(rows), filled_counts),
         "- grades: %s" % {g: (s["rows"], s["7d_n"]) for g, s
                           in grades.items()},
+        "",
+        "## Outages (heartbeat monitor log, 7d)",
+        "",
+        "- incidents started by kind: %s" % outage_starts,
+        "- closed duration_s by kind: %s" % outage_durations,
+        "- kinds: mig_scanner / mt5_sync / internet_or_healthchecks "
+        "(VPS-decision evidence after 4-6 weeks of log)",
+        "",
+        "## Missed/blocked signals by gate (7d)",
+        "",
+        "- %s" % dict(sorted(gate_week.items(),
+                             key=lambda kv: -kv[1])[:6]),
+        "",
+        "## Fill-time deviation from the backtest midnight fill",
+        "",
+        "- %s (backtest fills at 00:00 next open; live fills at "
+        "the first gate-passing scan — usually the London open — "
+        "and the price cost of that delay is the slippage above)"
+        % fill_deviation,
         "",
         "## Guard / anomalies",
         "",

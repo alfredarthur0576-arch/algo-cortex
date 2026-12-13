@@ -34,7 +34,7 @@ from core import monitors as monitors_mod
 from core.alerts import TelegramAlerter, TelegramCommandPoller
 from core.heartbeat import HealthchecksPinger
 from core.reluctance import ReluctanceMeter, flag_overblocking
-from core.reliability import ReliabilityService
+from core.reliability import ReliabilityService, read_outages
 from core.selftest import run_selftest
 from execution.drawdown_guard import DrawdownGuard
 
@@ -243,6 +243,42 @@ healthy = svc._monitor_cycle(
 check("scanner down -> unhealthy (dead-man's switch fires)",
       healthy is False and svc_ping_urls[-1].endswith("/fail"),
       str(svc_ping_urls))
+
+# Outage log transitions (pre-arm item 5): incidents open and
+# close with durations, by kind.
+svc_o = make_service("outage")
+_base_rows = len(read_outages())
+svc_o._monitor_cycle(
+    lambda: ok_now,
+    lambda: {"state": "red", "message": "book mismatch"},
+    lambda: 10000.0)
+svc_o._monitor_cycle(
+    lambda: ok_now,
+    lambda: {"state": "green"},
+    lambda: 10000.0)
+_new_rows = read_outages()[_base_rows:]
+check("mt5 outage incident logged start+end with duration",
+      any(r.get("kind") == "mt5_sync" and r.get("event") == "start"
+          for r in _new_rows)
+      and any(r.get("kind") == "mt5_sync" and r.get("event") == "end"
+              and r.get("duration_s") is not None for r in _new_rows),
+      str(_new_rows))
+
+svc_i = make_service("outage2")
+svc_i.pinger = HealthchecksPinger(
+    url="https://hc-ping.com/x",
+    transport=lambda u: (_ for _ in ()).throw(
+        RuntimeError("no route to host")))
+_base_rows = len(read_outages())
+svc_i._monitor_cycle(
+    lambda: ok_now,
+    lambda: {"state": "green"},
+    lambda: 10000.0)
+_new_rows = read_outages()[_base_rows:]
+check("failed ping delivery logs internet incident",
+      any(r.get("kind") == "internet_or_healthchecks"
+          and r.get("event") == "start" for r in _new_rows),
+      str(_new_rows))
 
 print("\n3. TIERED DRAWDOWN RESPONSE")
 

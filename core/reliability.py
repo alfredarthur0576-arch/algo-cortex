@@ -41,6 +41,34 @@ def _state_path():
     return os.path.join(str(root), "reliability", "state.json")
 
 
+def outage_path():
+    """Append-only outage log (VPS decision evidence, Item 5 of
+    the pre-arm checklist): one JSONL row per incident start/end."""
+    configured = getattr(config, "OUTAGE_LOG_FILE", "")
+    if configured:
+        return configured
+    root = getattr(config, "DATA_DIR", None) or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "data")
+    return os.path.join(str(root), "reliability", "outages.jsonl")
+
+
+def read_outages(path=None):
+    rows = []
+    try:
+        with open(path or outage_path(), encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line:
+                    try:
+                        rows.append(json.loads(line))
+                    except ValueError:
+                        continue
+    except OSError:
+        return []
+    return rows
+
+
 def _utc_day(epoch=None):
     moment = datetime.datetime.fromtimestamp(
         time.time() if epoch is None else epoch,
@@ -63,6 +91,7 @@ class ReliabilityService:
         self.last_healthy = None
         self.last_monitor_error = None
         self._health_alerts_at = {}   # kind -> epoch (in-memory dedupe)
+        self._open_incidents = {}     # outage kind -> {"since", "detail"}
         self._block_alert_seen = set()  # (day, gate, reason) telegram dedupe
         self._monitor_thread = None
         self._monitor_stop = threading.Event()
@@ -281,27 +310,59 @@ class ReliabilityService:
                 self.last_monitor_error = str(error)
             self._monitor_stop.wait(interval)
 
+    def _log_outage(self, kind, event, detail, ts, duration_s=None):
+        row = {"ts": ts, "kind": kind, "event": event,
+               "detail": str(detail or "")[:300]}
+        if duration_s is not None:
+            row["duration_s"] = round(float(duration_s), 1)
+        try:
+            path = outage_path()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(row) + "\n")
+        except Exception:
+            pass
+
+    def _update_incidents(self, kinds, now):
+        """Open/close outage incidents from this cycle's kinds.
+        kinds: {kind: detail} currently unhealthy. Appends
+        start/end rows to the outage log (VPS evidence)."""
+        for kind in list(self._open_incidents):
+            if kind not in kinds:
+                since = self._open_incidents.pop(kind)["since"]
+                self._log_outage(kind, "end", kinds.get(kind, ""),
+                                 now, duration_s=now - since)
+        for kind, detail in (kinds or {}).items():
+            if kind not in self._open_incidents:
+                self._open_incidents[kind] = {
+                    "since": now, "detail": str(detail)}
+                self._log_outage(kind, "start", detail, now)
+
     def _monitor_cycle(self, scanner_status_fn, sync_status_fn,
                        balance_fn, live_pf_fn=None):
         now = time.time()
         self.last_monitor_at = now
         problems = []
+        kinds = {}
 
         scanner = {}
         try:
             scanner = scanner_status_fn() or {}
         except Exception as error:
             problems.append("scanner status unreadable: %s" % error)
+            kinds["mig_scanner"] = problems[-1]
         stall_after = float(getattr(
             config, "SCANNER_STALL_ALERT_SECONDS", 300) or 300)
         if scanner:
             last_scan = scanner.get("last_scan")
             if not scanner.get("running"):
                 problems.append("scanner is not running")
+                kinds["mig_scanner"] = "scanner is not running"
             elif last_scan and now - float(last_scan) > stall_after:
                 problems.append(
                     "scanner stalled: last pass %.0fs ago"
                     % (now - float(last_scan)))
+                kinds["mig_scanner"] = problems[-1]
                 self.alert_health_once(
                     "scanner_stall",
                     "Scanner stall: last completed pass %.0fs ago "
@@ -313,9 +374,11 @@ class ReliabilityService:
             sync = sync_status_fn() or {}
         except Exception as error:
             problems.append("sync status unreadable: %s" % error)
+            kinds["mt5_sync"] = problems[-1]
         if sync.get("state") == "red":
             message = sync.get("message") or "RED sync light."
             problems.append("RED sync: %s" % message)
+            kinds["mt5_sync"] = message
             self.check_red_sync("red", message)
         elif sync:
             self.check_red_sync(sync.get("state"), "")
@@ -340,10 +403,13 @@ class ReliabilityService:
         healthy = not problems
         self.last_healthy = healthy
         if self.pinger.configured:
-            if healthy:
-                self.pinger.ping_ok()
-            else:
-                self.pinger.ping_fail()
+            sent = self.pinger.ping_ok() if healthy \
+                else self.pinger.ping_fail()
+            if sent is False:
+                kinds["internet_or_healthchecks"] = (
+                    "heartbeat ping delivery failed: %s"
+                    % self.pinger.last_error)
+        self._update_incidents(kinds, now)
         return healthy
 
 

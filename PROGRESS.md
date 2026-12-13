@@ -142,6 +142,14 @@ Next: Item 4 forward-test protocol — needs owner freeze decision (candidate: g
 - App restarted: frozen tag/modes live, journal logging, route OFF in-process, Dec-12 lock untouched. CLOCK STARTS ONLY when owner arms the demo route (+ first-order hold applies). Paper autopilot must stay OFF during test. .env creds still absent (alerts/heartbeat dormant) — recommended before arming.
 - Next: Item 5 — DO NOT start until owner reviews Items 1-4 and says go.
 
+## Pre-arm closing checklist (2026-12-13, DONE — awaiting owner arm)
+1. ema_cross disabled on routed symbols (both donchian_c3 via config map; new frozen-config immunity tests in test_donchian_c3: trend baskets/single never closed under real config). Both symbols trend mode.
+2. MT5 book: 0 bot, 7 manual, 0 sampler positions, ALL SL=0/TP=0, combined ≈ −$44.60 floating, notional $26,059.67 (3.85% of demo balance). Exit manager: trend mode → skipped entirely, never touches them, never adds stops.
+3. Secrets: .env gitignored (line 26), untracked, absent from all 178 commits; targeted history scan (sk-or, ghp_/github_pat_, AKIA, private keys, telegram tokens, assigned secrets) = 0 hits excl. test fixtures/.env.example. No stop triggered. Remote = private GitHub repo.
+4. `docs/WEEKLY_REVIEW.md` template + forward_test_review.py extended: outages, missed signals by gate, fill-time deviation vs midnight fill.
+5. Outage log live: monitor transitions append start/end+duration rows to data/reliability/outages.jsonl by kind (mig_scanner/mt5_sync/internet_or_healthchecks); weekly tool summarises. 4–6 weeks → VPS evidence.
+6. Arm-time summary via upgraded tools/prearm_checklist.py (PASSED exit 0; telegram/healthchecks INFO-dormant). Route NOT armed — awaiting owner arm action (stale Dec-12 lock still on disk).
+
 ## Master Brief Item 5 (2026-12-13, DONE — queue complete)
 - Second family preregistered+committed (8a7df5a) before running: band-fade mean reversion (family 7). **FAILS the gate**: all configs PF<1 at base (pooled 0.87), middle CIs entirely <1.0; uncorrelated with C3 (−0.178) but edgeless. Closed, not promoted.
 - Meta-label feasibility (preregistered): train<2021 → test≥2021 filtering HURTS OOS (base PF 1.719→1.358; gold→BTC keeps 0 trades). **Meta-labeling CLOSED**, nothing wired live.

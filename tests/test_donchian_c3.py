@@ -164,6 +164,50 @@ check("both routed symbols in trend mode",
 check("backtest range registered for the frozen tag",
       "c3_donchian_goldbtc_fwd1" in config.BACKTEST_RANGES)
 
+print("\nFrozen-config basket immunity (pre-arm checklist item 1):")
+
+from execution.exit_manager import ExitManager, symbol_mode
+
+
+class _Rec:
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, ticket, reason):
+        self.calls.append((ticket, reason))
+        return {"ok": True}
+
+
+def _pos(ticket, canonical, profit):
+    return {"ticket": ticket, "canonical": canonical, "volume": 0.01,
+            "profit": profit, "magic": 0, "sl": 1.0, "tp": 2.0}
+
+
+route_syms = list(getattr(config, "MT5_ROUTE_SYMBOLS", ()) or ())
+check("every routed symbol runs donchian_c3 (ema_cross disabled live)",
+      bool(route_syms)
+      and all(entry_strategy.active(s) == "donchian_c3"
+              for s in route_syms)
+      and all(entry_strategy.active(s) != entry_strategy.EMA_CROSS
+              for s in route_syms),
+      str(route_syms))
+check("every routed symbol is in trend mode",
+      all(symbol_mode(s) == "trend" for s in route_syms),
+      str({s: symbol_mode(s) for s in route_syms}))
+
+mgr = ExitManager()
+rec = _Rec()
+fat_baskets = ([_pos(i, "XAUUSD", 5.0) for i in (1, 2, 3)]
+               + [_pos(i, "BTCUSD", 5.0) for i in (4, 5, 6)])
+mgr.evaluate(fat_baskets, rec)  # real frozen config, no overrides
+check("frozen trend baskets at profit are NEVER basket-closed",
+      rec.calls == [], str(rec.calls))
+
+rec2 = _Rec()
+mgr.evaluate([_pos(9, "XAUUSD", 50.0)], rec2)  # way past hard close
+check("frozen trend single past hard-close is NEVER closed",
+      rec2.calls == [], str(rec2.calls))
+
 print()
 print("=" * 64)
 print("%d passed, %d failed" % (_results["pass"], _results["fail"]))
