@@ -1325,6 +1325,22 @@ class Scanner:
 
             results[canonical] = analysis
 
+            # Analysis journal (observe-only, Master Brief Item 1):
+            # one row per symbol per H1 hour (deduped inside the
+            # journal), with bias/grade/components/tradeable for
+            # later A/B/C grading against realised 1/3/7d moves.
+            try:
+                from analysis.journal import record_from_analysis
+                from analysis.view import build_view as _journal_view
+
+                record_from_analysis(
+                    "scanner_h1", canonical, analysis,
+                    _journal_view(
+                        analysis,
+                        decision=self._decisions.get(canonical)))
+            except Exception:
+                pass
+
             # Record the refusal, with the complete reason list.
             #
             # Every pass writes one of these for every instrument that

@@ -258,6 +258,90 @@ daily), plus XAU/BTC rows from the reruns. 11 markets each.
   is mechanically C3 here. Recorded as a null variant; counted
   as trials.
 
+## 2026-12-13 — Portfolio research results (Master Brief Item 1)
+
+Harness `tools/portfolio_research.py`, output
+`reports/portfolio_research.json` (gitignored; numbers here
+are the record). Frozen C2/C3, 11 markets, P1/P2 as
+preregistered. Common buy-hold window 2021-01-03→2026-12-11.
+
+**Pooled (R-unit PF; dollar sums across harness contracts
+are not comparable and are not used):**
+- C2 base PF 1.217 (CI 1.113–1.326); **middle PF 0.711
+  (CI 0.625–0.806)** — fails PF tier and CI clause.
+- C3 base PF 1.408 (CI 1.260–1.571) — passes family tier
+  1.3 at base; **middle PF 0.849 (CI 0.726–0.982)** — fails
+  both. MC p95 DD at 1% risk: base 29.0%, middle 97.6%.
+- Ex-silver sensitivity (silver middle stress is >1.6R per
+  trade at contract 5000 — stated harness artefact): C3
+  middle PF 1.028 but CI lower bound 0.876 — **still fails
+  the CI clause**; C2 middle PF 0.876 fails outright.
+  Silver is a contributor, not the cause.
+- **Gold+BTC only:** C3 middle PF 1.502 (CI 1.155–1.916) —
+  passes family tier + CI clause pooled; C2 middle PF
+  1.230 (CI 1.011–1.474) — CI passes, PF tier fails.
+  But BTC C3 has 63 trades over ~9.5y daily: fails the
+  ≥200-trades-or-≥15-years clause. Under variant counting
+  (PF ≥1.5 + positive every year) both fail on losing
+  years (plenty, both eras).
+
+**Portfolios at 1% risk (realised curve):** C3 base P1
+CAGR 7.45% / DD 32.6% / Calmar 0.23 / underwater 2,972d;
+P2 CAGR 6.04% / DD 24.6% / Calmar 0.25 (vol-target + 6%
+cap + de-risk cut DD ~8pts for ~1.4pts CAGR). C2 base P1
+DD 52.9%, P2 DD 37.2%. **At middle stress the 11-market
+portfolios are ruinous** (C2 P1 −100%, C3 P1 −92%, P2
+−78%) while gold+BTC-only survives (C3 P1 +93% DD 13.7%;
+C2 P1 +66% DD 19.2%). Equal-weight buy-and-hold 2021–26:
++49.2%, CAGR 4.76%, DD 39.8%, Calmar 0.12 (shorter span;
+context only). Correlations: indices 0.78–0.96 with each
+other, XAU–XAG 0.78, BTC ≤0.13 vs everything.
+
+**Splits:** pooled C3 middle PF pre-2021 0.787 / from-2021
+1.116. Gold splice (Yahoo→broker at 2021-01-01): C3 middle
+pre-2021 PF 1.350 (132t), from-2021 PF 2.483 (43t) — gold
+alone passes middle stress in both eras; breadth is what
+breaks under stress (EUR 0.53 / GBP 0.39 / XAG 0.18 at
+middle for C3).
+
+**Tradable on this Exness terminal (all 11 matched):**
+XAUUSDz (0.01, 100), BTCUSDz (0.01, 1), XAGUSDz (0.01,
+5000), XPTUSDz (0.01, 100), ETHUSDz (0.1, 1), EURUSDz /
+GBPUSDz / USDJPYz (0.01, 100000), US500z (0.14, 1),
+USTECz (0.05, 1), US30z (0.05, 1). Minimum account for 1%
+risk at minimum lot (median stop): XAU $1,901; BTC $1,729;
+XAG $2,257; XPT $2,112; ETH $1,296; EUR $997; GBP $1,191;
+USDJPY ~$955 (JPY-converted; harness prints $148k before
+the /155 FX conversion); SPX $224; NDX $50; DJI $929.
+So $2k/$5k virtual accounts are feasible at 1% risk for
+most markets at min lot (NDX/SPX easily; XAG marginal).
+
+**C7 addendum (pooled XAU+BTC chains, 248):** base PF
+1.619, maxDD 5.77%, Calmar 0.19, MC p95 13.0%; middle PF
+1.556, maxDD 5.96%, MC p95 14.0% — pyramiding survives
+middle stress pooled (gold-driven; BTC chains still hurt
+as logged before).
+
+**Analysis journal:** built (`analysis/journal.py`, scanner
+H1 + chat hooks, deduped hourly), live from 2026-12-13
+(first rows logging). Filled horizons: 0 — 1d grades start
+maturing 2026-12-14, 7d on 2026-12-20. A-vs-B-vs-C verdict:
+**not yet measurable**; no backfilled claim made.
+
+**VERDICT (Item 1): NO — a slow multi-market (11-market)
+trend portfolio is not worth running.** It fails the
+amended gate at middle stress under both counting rules
+(CI lower bound < 1.0 even excluding the silver artefact),
+and its middle-stress portfolios lose 78–100%. The
+gold+BTC-only C3 portfolio is the sole construction
+passing the family-tier PF + CI clauses pooled at middle
+stress, but it fails the trade-count clause (BTC) and
+the variant-tier every-year clause, so it is **not
+gate-passed** either. It is recorded as the least-bad
+candidate for the owner's Item-4 freeze decision, with
+eyes open: gold Donchian is the durable part (splice
+PF 1.35/2.48 at middle stress); BTC remains provisional.
+
 ## Preregistration — Track B analysis layer (2026-12-12, before building)
 
 Exact parameters for Items B-F and the Item H ablation. Frozen

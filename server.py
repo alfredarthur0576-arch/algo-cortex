@@ -776,6 +776,15 @@ def _mig_snapshot(now=None):
             except Exception:
                 continue
 
+            # Analysis journal (chat analyse path, observe-only).
+            try:
+                from analysis import journal as _journal
+
+                _journal.record_from_analysis(
+                    "chat", canonical, analysis, views[canonical])
+            except Exception:
+                pass
+
             kl = analysis.get("key_levels") or {}
             nearest = []
             for side in ("support", "resistance"):
@@ -830,6 +839,15 @@ def _mig_snapshot(now=None):
 
             views[canonical] = _build_view2(
                 analysis, decision=decisions.get(canonical))
+
+            # Analysis journal (chat analyse, on-demand cache path).
+            try:
+                from analysis import journal as _journal
+
+                _journal.record_from_analysis(
+                    "chat", canonical, analysis, views[canonical])
+            except Exception:
+                pass
             kl = analysis.get("key_levels") or {}
             nearest = []
             for side in ("support", "resistance"):
