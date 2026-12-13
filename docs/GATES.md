@@ -191,8 +191,10 @@ themselves are unchanged.
   breakout (C1/C2/C3/C4 signals incl. C7 pyramiding and C8
   re-entry variants), (3) pullback (C5), (4) structure/
   fractal (C6), (5) basket profit-exit overlay (C9),
-  (6) the frozen pre-Track-A checklist (historical).
-  Current family count: **6 → PF tier ≥ 1.3**. Neighbouring
+  (6) the frozen pre-Track-A checklist (historical),
+  (7) band-fade mean reversion (Item 5 candidate,
+  preregistered 2026-12-13 before testing).
+  Current family count: **7 → PF tier ≥ 1.3**. Neighbouring
   parameters within a family do not increment the count but
   must still satisfy the neighbour clause (clause 5).
 - **Both counting rules are always reported.** The variant

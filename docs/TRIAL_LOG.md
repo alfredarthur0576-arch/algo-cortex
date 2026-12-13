@@ -424,6 +424,59 @@ clause, every-year clause). Whether gold-only C3 merits
 a forward test is an Item-4 owner decision, recorded
 separately — it is not a portfolio-research continuation.
 
+## Preregistration — Item 5 second family: band-fade mean reversion (2026-12-13, before running)
+
+Family 7 (counted in GATES). Mechanism intentionally
+opposite to Donchian trend: fade statistical extremes.
+
+- Data/signals (D1, close-based, frozen): bands = SMA20
+  ± 2.0 x population-stdev of last 20 closes (signal bar
+  included). BUY when close < lower band; SELL when close
+  > upper band. No trend filter.
+- Exits (frozen): ATR14 stop 1.5x / target 2.0x from entry
+  (next open), OR mean-cross exit — long exits at next
+  open after a close above SMA20, short mirrored — whichever
+  first (harness order: open-gap stop, mean-cross at open,
+  intrabar stop, intrabar target).
+- Datasets: XAUUSD-yahoo-D1, BTCUSD-binance-D1 (same as C3
+  for comparability). Scenarios: base + middle stress
+  (gold +0.50/oz, BTC +25, harness `_base_and_middle`).
+- Neighbours (preregistered, counted as variants): band
+  mult {1.5, 2.5} at base exits; ATR pairs {(1.25, 1.75),
+  (2.0, 2.5)} at band 2.0; no-mean-exit variant at
+  (2.0, 1.5/2.0).
+- Gate evaluation exactly as amended: per-symbol + pooled
+  PF at base/middle, block-bootstrap CI (5000, block 20,
+  seed 20261213) at middle with lower-bound > 1.0 clause,
+  ≥200 trades OR ≥15y daily per symbol, neighbours broadly
+  profitable, phase splits; verdicts under BOTH counting
+  rules (family tier 7 → PF ≥ 1.3; variant tier → PF ≥ 1.5
+  + positive every year). Correlation with C3 reported
+  (daily realised-return correlation + signal-day agreement).
+  No tuning beyond the grid above; no live wiring whatever
+  the result without a separate owner decision.
+
+## Preregistration — Item 5 meta-label feasibility (2026-12-13, before running)
+
+Conditional study (brief: meta-labeling only if a
+rule-based edge exists; C3 gold+BTC is the rule base,
+research only — nothing here wires into live decisions).
+Walk-forward honesty: train on C3 trades entered before
+2021-01-01, test on trades entered from 2021-01-01
+(pooled XAU+BTC, base-cost Rs frozen from Track A harness).
+
+- Features at signal bar (no future data): atr_pct
+  (ATR14/close), extension_atr = (close − prior55 high)/ATR14,
+  sma200_dist_atr = (close − SMA200)/ATR14, sma50_slope_atr
+  = (SMA50 − SMA50[20 bars ago])/ATR14, RSI14, weekday/4,
+  is_btc flag. Standardised on train; numpy logistic
+  regression, L2 lambda 1.0, full-batch GD lr 0.1 x 500 iters,
+  seed fixed. Keep-filter: predicted P(profitable) ≥ 0.5.
+- Report: OOS filtered vs unfiltered PF/avgR/win/n, and the
+  same split at middle stress. Secondary sensitivity:
+  train gold-only, test BTC-only. If OOS filtering does not
+  improve PF and avgR, meta-labeling is closed.
+
 ## Preregistration — Track B analysis layer (2026-12-12, before building)
 
 Exact parameters for Items B-F and the Item H ablation. Frozen
