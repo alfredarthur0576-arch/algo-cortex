@@ -164,7 +164,12 @@ percentiles, frozen as the operative thresholds:
 button or Telegram `/resume`. Auto-resume is OFF by default
 (`DD_GUARD_AUTO_RESUME = False`) and stays off unless the owner
 changes it in config. Resume returns the guard to evaluating
-tiers normally; it does not reset the peak.
+tiers normally; it does not reset the peak. The RED pause is
+edge-triggered: it engages on an upward crossing of the p95
+line and, once the owner resumes, does not re-engage until
+drawdown has fallen back below the p95 line and crosses it
+again (so a resume is a real override, not an instant re-pause,
+while a fresh deterioration still pauses).
 
 **Scale honesty.** The MC percentages come from the 10k-base /
 0.01-lot backtests. On the current demo account (balance
