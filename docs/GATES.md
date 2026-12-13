@@ -177,3 +177,39 @@ while a fresh deterioration still pauses).
 in practice; the thresholds are correct as percentages and
 become operative wherever lot size is meaningful relative to
 the account. This is recorded, not hidden.
+
+## Amendment 2026-12-13 — penalty by strategy FAMILY + bootstrap CI
+
+Owner instruction (Master Brief Item 1), written and committed
+before the portfolio runs. This supersedes only the counting
+basis in "Trial-count penalty" above; the tier thresholds
+themselves are unchanged.
+
+- **The trial penalty counts independent strategy FAMILIES,
+  not neighbours.** A family is an independent signal
+  mechanism. Families to date: (1) ema_cross, (2) Donchian
+  breakout (C1/C2/C3/C4 signals incl. C7 pyramiding and C8
+  re-entry variants), (3) pullback (C5), (4) structure/
+  fractal (C6), (5) basket profit-exit overlay (C9),
+  (6) the frozen pre-Track-A checklist (historical).
+  Current family count: **6 → PF tier ≥ 1.3**. Neighbouring
+  parameters within a family do not increment the count but
+  must still satisfy the neighbour clause (clause 5).
+- **Both counting rules are always reported.** The variant
+  count (~121 logged variants incl. neighbours) implies the
+  Variant-26+ tier (PF ≥ 1.5 and positive in every yearly
+  fold). Family counting lowers the operative bar; reporting
+  both keeps that loosening transparent and auditable.
+- **Block-bootstrap confidence interval.** Every candidate
+  verdict from now on carries a 95% CI for net PF and avgR
+  from a circular block bootstrap over the trade R sequence:
+  **5,000 resamples, block length 20 trades, seed 20261213**,
+  computed **after the middle stress level**.
+- **New pass clause:** the **lower bound of the 95% CI for
+  net PF must be > 1.0 after the middle stress**, in addition
+  to all existing clauses.
+- Portfolio constructions (equal-risk / volatility-targeted
+  sizings of frozen C2/C3 trades) are not new families; they
+  inherit the Donchian family count and are judged at
+  portfolio level: pooled net PF vs the family tier, plus
+  the CI lower-bound clause at middle stress.
