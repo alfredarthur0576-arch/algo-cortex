@@ -169,6 +169,18 @@ export default function App() {
     }
     if (routeArmedLine) {
       const sendReady = mt5Send.ready ?? routeBlock.send_ready;
+      if (routeBlock.active_entry_source?.practice_enabled) {
+        const xauRow =
+          migStatus?.decisions?.XAUUSD ||
+          routeBlock.last_signals?.XAUUSD ||
+          {};
+        const xauReason =
+          xauRow.skipped || xauRow.reason || '';
+        if (xauRow.decision === 'SIGNAL' || xauReason.includes('Practice Mode: H1 close')) {
+          return `Is MiG trading? Practice Mode (gold) placed its latest order — see Positions. ${xauReason}`.trim();
+        }
+        return `Is MiG trading? Not yet — Practice Mode (gold) is the live entry source. ${xauReason || 'Waiting for the next H1 close.'}`;
+      }
       if (sendReady === false) {
         return `Is MiG trading? Not yet — MT5 demo route is ARMED but cannot send: ${mt5Send.reason_short || routeBlock.send_reason_short || 'see banner above'}.`;
       }

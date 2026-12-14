@@ -574,7 +574,13 @@ def analyse_instrument(canonical, resolution=None, timeframes=None,
         from core import entry_strategy
 
         _active_name = entry_strategy.active(canonical)
-        if _active_name != entry_strategy.CHECKLIST:
+        if _active_name == entry_strategy.PRACTICE:
+            # Practice Mode needs both bias readings (overall vote
+            # + build_view bias), and the view is built below from
+            # the finished result. Deferred to the post-view
+            # attachment so neither reading is guessed here.
+            entry_block = None
+        elif _active_name != entry_strategy.CHECKLIST:
             entry_block = entry_strategy.observe_active(
                 canonical,
                 candles_by_timeframe,
@@ -668,6 +674,39 @@ def analyse_instrument(canonical, resolution=None, timeframes=None,
         result["view"] = build_view(result)
     except Exception:
         result["view"] = None
+
+    # Practice Mode block (owner 2026-12-14): computed here, after
+    # the view exists, from the same closed candles and biases the
+    # dashboard shows. Practice is a separate lane (not an
+    # ENTRY_STRATEGY selection), so attachment keys off
+    # config.PRACTICE_MODE_ENABLED + the practice symbol, not
+    # _active_name. It lives under "practice" only:
+    # "entry_strategy" keeps the signals-pipeline verdict
+    # (disabled C3) untouched. A failure is a recorded no-setup
+    # verdict, never an invented setup.
+    if (getattr(config, "PRACTICE_MODE_ENABLED", False)
+            and canonical == str(getattr(
+                config, "PRACTICE_SYMBOL", "XAUUSD")).upper()):
+        try:
+            from core import entry_strategy as _practice_es
+
+            _practice_block = _practice_es.observe_practice(
+                candles_by_timeframe,
+                quote=bundle.get("quote"),
+                overall_bias=combined.get("bias"),
+                view_bias=((result.get("view") or {}).get("bias")
+                           if isinstance(result.get("view"), dict)
+                           else None),
+                now=int(time.time()),
+            )
+        except Exception as _practice_error:
+            _practice_block = {
+                "ok": False, "name": "practice", "stage": "atr",
+                "reason": (
+                    "Practice Mode could not be evaluated (%s). "
+                    "No trade is proposed." % _practice_error),
+            }
+        result["practice"] = _practice_block
 
     if _return_candles:
         result["_candles_by_timeframe"] = candles_by_timeframe

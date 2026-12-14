@@ -1714,6 +1714,118 @@ class Scanner:
                     # The adopted lane must never stop the scanner.
                     pass
 
+            # ---- Practice Mode lane (gold only) ------------------
+            # Owner instruction 2026-12-14: C3 disabled by config,
+            # Practice Mode is the live auto opener. Adopted-style
+            # management runs first (existing practice positions),
+            # then the lane evaluates a fresh H1-close entry.
+            # route.open()/backend still enforce every hard gate;
+            # PRACTICE_PARAMS_CONFIRMED=False refuses all sends
+            # with that exact reason until the owner confirms.
+            if snapshot and getattr(
+                    config, "PRACTICE_MODE_ENABLED", False):
+                try:
+                    from execution.practice_lane import (
+                        execute as _practice_execute,
+                        practice_open_positions as _practice_open_positions,
+                    )
+                    from execution.practice_manager import (
+                        PracticeManager as _PracticeManager,
+                    )
+
+                    _pmanager = getattr(
+                        self, "_practice_manager_obj", None)
+                    if _pmanager is None:
+                        self._practice_manager_obj = _pmanager = (
+                            _PracticeManager())
+
+                    _ppositions_all = (
+                        snapshot.get("all_positions")
+                        or snapshot.get("positions")
+                        or ((snapshot.get("bot_positions") or [])
+                            + (snapshot.get("unexpected_positions")
+                               or [])))
+                    _opened_records = []
+                    try:
+                        _opened_records = (
+                            route.ledger.state.get("opened") or [])
+                    except Exception:
+                        _opened_records = []
+                    _practice_positions = (
+                        _practice_open_positions(
+                            _ppositions_all, _opened_records))
+
+                    if _pmanager.enabled and _practice_positions:
+                        _pxau = results.get("XAUUSD") or {}
+                        _ph1_block = ((_pxau.get("timeframes")
+                                       or {}).get("H1") or {})
+                        _patr_h1 = (((_ph1_block.get("indicators")
+                                      or {}).get("atr") or {})
+                                    .get("value") or 0)
+                        _pactions = _pmanager.evaluate(
+                            _practice_positions,
+                            modify_fn=lambda t, s, r: (
+                                route.backend.modify_stop(
+                                    t, s, reason=r)),
+                            close_fn=lambda t, r: route.close_any(
+                                t, reason=r),
+                            atr_h1=_patr_h1)
+                        for _paction in _pactions:
+                            try:
+                                from execution import audit as _paudit
+
+                                _paudit.record(
+                                    "practice_action",
+                                    extra=dict(_paction))
+                            except Exception:
+                                pass
+                            print(
+                                "  PRACTICE ticket %s (%s): %s"
+                                % (_paction.get("ticket"),
+                                   _paction.get("action"),
+                                   _paction.get("reason")), flush=True)
+
+                    _pxau_analysis = results.get("XAUUSD") or {}
+                    if _pxau_analysis and not _pxau_analysis.get("error"):
+                        _presult = _practice_execute(
+                            route, _pxau_analysis, _opened_records,
+                            _ppositions_all)
+
+                        _pdecision = self._decisions.get("XAUUSD")
+                        if isinstance(_pdecision, dict):
+                            _pdecision["practice"] = {
+                                "eligible": bool(
+                                    _presult.get("eligible")),
+                                "stage": _presult.get("stage"),
+                                "opened": bool(
+                                    _presult.get("opened")),
+                                "counts": _presult.get("counts"),
+                                "plan": _presult.get("plan"),
+                            }
+                            if _presult.get("opened"):
+                                _pdecision["opened"] = True
+                                _pdecision["reason"] = str(
+                                    _presult.get("reason") or "")[:200]
+                            else:
+                                _pdecision["skipped"] = str(
+                                    _presult.get("reason") or "")[:300]
+                                _pdecision["reason"] = str(
+                                    _presult.get("reason") or "")[:200]
+                        if not _presult.get("opened"):
+                            try:
+                                from core.reliability import (
+                                    get_reliability)
+
+                                get_reliability().observe_block(
+                                    "practice",
+                                    str(_presult.get("reason") or ""),
+                                    symbol="XAUUSD")
+                            except Exception:
+                                pass
+                except Exception:
+                    # The practice lane must never stop the scanner.
+                    pass
+
         # A new candle may have closed during this pass, so the
         # chart cache is dropped rather than served stale for its
         # full lifetime.

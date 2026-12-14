@@ -261,11 +261,13 @@ export default function MiG() {
               </div>
               {snapshot ? (
                 <p className="mig-engine-note">
-                  {route.strategy_tag || ''}
-                  {route.live_logic_version || snapshot.live_logic_version
-                    ? ` · logic ${route.live_logic_version || snapshot.live_logic_version}`
+                  {route.active_entry_source?.label
+                    ? `Active entry source: ${route.active_entry_source.label} · `
                     : ''}
-                  {' '}· demo account only; every order carries a broker stop.
+                  {route.live_logic_version || snapshot.live_logic_version
+                    ? `logic ${route.live_logic_version || snapshot.live_logic_version} · `
+                    : ''}
+                  demo account only; every order carries a broker stop.
                 </p>
               ) : null}
             </section>

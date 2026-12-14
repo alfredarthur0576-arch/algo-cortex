@@ -5,6 +5,47 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-14 — practice-1-gold-h1bias (C3 stopped; Practice Mode replaces it live)
+
+OWNER DECISION: the frozen C3 forward test
+(c3_donchian_goldbtc_fwd1) is STOPPED at 0 trades on
+2026-12-14. donchian_c3 is disabled as the live auto entry
+source by config.DONCHIAN_C3_ENABLED=False. The detector
+code, config selection map and tag are retained untouched
+(reversible); any future re-enable requires a config flip +
+restart + a NEW tag/clock amendment per FORWARD_TEST.md
+change control - the stopped test never resumes mid-clock.
+New LIVE_LOGIC_VERSION = practice-1-gold-h1bias.
+
+Practice Mode (gold only) is now the live auto opener,
+tagged "practice" (excluded from all evidence): at each
+H1 close, if the analysis bias (PRACTICE_BIAS_SOURCE=
+"overall": analysis overall vote; both readings recorded)
+is bullish/bearish, one fixed 0.01-lot XAUUSDz order in
+that direction, broker stop 1.5xATR14(H1), target 2.0x,
+entry window 300s after the H1 close, neutral skips.
+Limits: max 3 open, max 1 new per UTC clock hour, max 10
+per UTC day, fixed lot (no sizing up after losses, no
+averaging into losers). Separate lane
+(execution/practice_lane.py) calling route.open() so the
+signals pipeline, its parity fixtures and the C3 path are
+untouched; the checklist reward:risk >=1.5 strategy gate
+does not run on this lane (owner parameters give 1.33).
+Hard gates still run in full at the route/backend:
+demo proof, mandatory broker stop+target, ledger daily
+loss cap (4%)/halt/kill, DD guard, MAX_STOP_RISK, spread
+ceiling (metals 6.0 pips, backend re-checks at send).
+Adopted-style management (execution/practice_manager.py):
+BE+buffer $2.50 broker stop, 1.5xATR(H1) profit-direction
+trailing, basket target $250 + 30% trailing, 40% floor.
+Trade review captures entries (tag practice) and exits
+via reliability on_closed. PRACTICE_PARAMS_CONFIRMED=
+False holds every send until the owner confirms the
+parameters (pre-first-order hold, item 7). Dashboard:
+"Active entry source: Practice Mode (gold)" in the Why
+panel + banner line; /api/entry-trace carries practice
+gates in lane order and the disabled-C3 gate for BTC.
+
 ## 2026-12-14 — status clarity (deployed under forward-test-6-chat-shortforms)
 
 Display/text only; no entry/exit logic, gate, tag or clock

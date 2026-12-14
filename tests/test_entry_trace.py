@@ -81,6 +81,14 @@ results = {
 
 _saved_mt5_enabled = config.MT5_ENABLED
 config.MT5_ENABLED = True  # as route.start() leaves it in-process
+# This suite proves the legacy strategy-gate trace shape, so it
+# pins the pre-practice configuration in-process (live config
+# since 2026-12-14: C3 disabled, Practice Mode on). The
+# practice trace shape is proven in tests/test_practice_mode.py.
+_saved_practice = getattr(config, "PRACTICE_MODE_ENABLED", False)
+_saved_c3 = getattr(config, "DONCHIAN_C3_ENABLED", True)
+config.PRACTICE_MODE_ENABLED = False
+config.DONCHIAN_C3_ENABLED = True
 with mock.patch.object(app_server, "get_scanner",
                        lambda: fake_scanner(results)), \
         mock.patch("execution.mt5_autopilot.get_route",
@@ -91,6 +99,8 @@ with mock.patch.object(app_server, "get_scanner",
                                 "demo_verified": True}}}):
     payload = app_server._entry_trace_payload()
 config.MT5_ENABLED = _saved_mt5_enabled
+config.PRACTICE_MODE_ENABLED = _saved_practice
+config.DONCHIAN_C3_ENABLED = _saved_c3
 
 check("payload carries both routed symbols",
       set(payload["symbols"]) == {"XAUUSD", "BTCUSD"},

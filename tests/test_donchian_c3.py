@@ -25,6 +25,13 @@ import config
 from core import entry_strategy
 from indicators import atr
 
+# These proofs exercise the C3 detector/dispatch code path, so
+# the owner stop switch (config.DONCHIAN_C3_ENABLED=False in
+# the live config since 2026-12-14) is turned back on here in
+# process only. The disabled-live behaviour itself is proven
+# in tests/test_practice_mode.py.
+config.DONCHIAN_C3_ENABLED = True
+
 _results = {"pass": 0, "fail": 0}
 
 

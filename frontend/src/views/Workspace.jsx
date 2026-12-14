@@ -454,11 +454,27 @@ export default function Workspace({ selected, onSelect, toast, reload }) {
 
           <Panel
             title="Why no trade?"
-            subtitle="Every auto-route gate in order, per symbol — plus manual / chat / lab readiness. Read-only trace."
+            subtitle="Every auto-route gate in order, per symbol — plus manual / chat / lab / practice readiness. Read-only trace."
           >
             {entryTrace.error ? (
               <div className="notice err">{entryTrace.error}</div>
             ) : (
+              <>
+              {entryTrace.data?.active_entry_source?.label ? (
+                <div className="small" style={{ marginBottom: 10 }}>
+                  <b>Active entry source: {entryTrace.data.active_entry_source.label}</b>
+                  {entryTrace.data.active_entry_source.practice_enabled
+                    ? ` (gold only, tag "${entryTrace.data.active_entry_source.practice_tag || 'practice'}", excluded from C3 evidence)${
+                        entryTrace.data.active_entry_source.practice_params_confirmed
+                          ? ''
+                          : ' — waiting for owner confirmation of its parameters before the first automatic order'
+                      }`
+                    : entryTrace.data.active_entry_source.donchian_c3_enabled
+                      ? ''
+                      : ' — Donchian C3 disabled by config (stopped 2026-12-14 at 0 trades)'}
+                </div>
+              ) : null}
+              {
               ['XAUUSD', 'BTCUSD'].map((sym) => {
                 const t = entryTrace.data?.symbols?.[sym];
                 const fb = t?.auto?.first_blocker;
@@ -492,9 +508,16 @@ export default function Workspace({ selected, onSelect, toast, reload }) {
                     </div>
                     <div className="small faint">Chat: {t?.paths?.chat?.reason}</div>
                     <div className="small faint">Lab: {t?.paths?.lab?.reason}</div>
+                    {t?.paths?.practice ? (
+                      <div className="small faint">
+                        Practice: {t.paths.practice.ready ? 'ready' : 'blocked'} — {t.paths.practice.reason}
+                      </div>
+                    ) : null}
                   </div>
                 );
               })
+              }
+              </>
             )}
           </Panel>
 

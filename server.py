@@ -685,7 +685,16 @@ def _mig_snapshot(now=None):
     # Merge theirs underneath so MiG can answer per-symbol questions
     # for whichever book actually traded.
     for canonical, row in (getattr(scanner, "_decisions", {}) or {}).items():
-        if canonical in decisions or not isinstance(row, dict):
+        if not isinstance(row, dict):
+            continue
+
+        # A practice-lane row (written by the scanner this pass)
+        # must win over a stale paper-autopilot row: while the
+        # route is armed the autopilot does not run, so its last
+        # row would otherwise shadow the live practice reason
+        # forever.
+        if canonical in decisions and not isinstance(
+                row.get("practice"), dict):
             continue
 
         decisions[canonical] = {
@@ -693,6 +702,7 @@ def _mig_snapshot(now=None):
                 "decision", "blocking_rule", "gate_class", "reason",
                 "quality_score", "quality_maximum", "regime", "score",
                 "skipped", "direction", "confidence", "reasons",
+                "practice",
             )
         }
 
@@ -944,6 +954,17 @@ def _mig_snapshot(now=None):
         "open_positions": None,
         "bot_positions": None,
         "last_signals": {},
+        "active_entry_source": {
+            "label": "Practice Mode (gold)"
+            if getattr(config, "PRACTICE_MODE_ENABLED", False)
+            else "None (C3 disabled)",
+            "practice_enabled": bool(getattr(
+                config, "PRACTICE_MODE_ENABLED", False)),
+            "practice_params_confirmed": bool(getattr(
+                config, "PRACTICE_PARAMS_CONFIRMED", False)),
+            "donchian_c3_enabled": bool(getattr(
+                config, "DONCHIAN_C3_ENABLED", True)),
+        },
     }
     try:
         from core import entry_strategy as _entry_strategy
@@ -1010,8 +1031,14 @@ def _mig_snapshot(now=None):
         _strategies_snapshot = {}
         for _canon_snapshot in _route_canonicals_snapshot():
             try:
-                _strategies_snapshot[_canon_snapshot] = (
-                    _entry_strategy.active(_canon_snapshot))
+                if (getattr(config, "PRACTICE_MODE_ENABLED", False)
+                        and _canon_snapshot == str(getattr(
+                            config, "PRACTICE_SYMBOL", "XAUUSD")
+                            ).upper()):
+                    _strategies_snapshot[_canon_snapshot] = "practice"
+                else:
+                    _strategies_snapshot[_canon_snapshot] = (
+                        _entry_strategy.active(_canon_snapshot))
             except Exception:
                 continue
         _last_signals_snapshot = {}
@@ -1038,6 +1065,19 @@ def _mig_snapshot(now=None):
             "bot_positions": (
                 len(_bot_list_snapshot) if _risk_snapshot else None),
             "last_signals": _last_signals_snapshot,
+            "active_entry_source": {
+                "label": "Practice Mode (gold)"
+                if getattr(config, "PRACTICE_MODE_ENABLED", False)
+                else "Donchian C3"
+                if getattr(config, "DONCHIAN_C3_ENABLED", True)
+                else "None (C3 disabled)",
+                "practice_enabled": bool(getattr(
+                    config, "PRACTICE_MODE_ENABLED", False)),
+                "practice_params_confirmed": bool(getattr(
+                    config, "PRACTICE_PARAMS_CONFIRMED", False)),
+                "donchian_c3_enabled": bool(getattr(
+                    config, "DONCHIAN_C3_ENABLED", True)),
+            },
         }
     except Exception:
         pass
@@ -1756,7 +1796,173 @@ def _entry_trace_payload():
                  or analysis.get("ema_cross") or {})
         strat_name = entry_strategy.active(canonical)
 
-        if not signal and not strat:
+        # Practice Mode (gold only) replaces the strategy +
+        # checklist decision gates for XAUUSD while enabled: its
+        # own gates below mirror execution/practice_lane.evaluate
+        # stage-for-stage, then the shared route gates follow.
+        _practice_on = bool(
+            getattr(config, "PRACTICE_MODE_ENABLED", False)
+            and canonical == str(getattr(
+                config, "PRACTICE_SYMBOL", "XAUUSD")).upper())
+        _practice_verdict = None
+
+        if _practice_on:
+            try:
+                from execution.practice_lane import evaluate as _practice_eval
+
+                _bot_dicts = (risk.get("bot_positions") or [])
+                _practice_verdict = _practice_eval(
+                    analysis, ledger_state.get("opened") or [],
+                    _bot_dicts)
+            except Exception as _practice_error:
+                _practice_verdict = {
+                    "eligible": False, "stage": "detector",
+                    "reason": "Practice Mode trace unavailable: %s"
+                              % _practice_error,
+                    "counts": {}, "plan": None,
+                    "spread_pips": None, "spread_cap_pips": None,
+                }
+            _pv = _practice_verdict
+            _pblock = analysis.get("practice") or {}
+            _pstage = str(_pv.get("stage") or "")
+            _pcounts = _pv.get("counts") or {}
+            _confirmed = bool(getattr(
+                config, "PRACTICE_PARAMS_CONFIRMED", False))
+            G("Practice Mode enabled", "pass",
+              "Practice Mode (gold H1-close rule) is the live auto "
+              "entry source; tag 'practice', excluded from C3 "
+              "evidence.", "")
+            G("Owner confirmation of parameters",
+              "pass" if _confirmed else "fail",
+              "Owner has confirmed the practice parameters."
+              if _confirmed else str(_pv.get("reason") or ""),
+              "Show the owner the parameters (next report) and "
+              "flip PRACTICE_PARAMS_CONFIRMED=True + restart "
+              "only on their confirmation.")
+            _chosen = str(
+                _pblock.get("bias")
+                or (_pblock.get("overall_bias")
+                    if str(getattr(config, "PRACTICE_BIAS_SOURCE",
+                                   "overall")).lower() != "view"
+                    else _pblock.get("view_bias"))
+                or "").strip().lower()
+            # Gate statuses derive from the detector block itself
+            # (not the lane's first-failing stage), so each line
+            # is honest even while an earlier gate (confirmation)
+            # is the one refusing.
+            _bstage = str(_pblock.get("stage") or "")
+            _pwindow = int(getattr(
+                config, "PRACTICE_ENTRY_WINDOW_SECONDS", 300))
+            if _bstage == "window":
+                G("H1 close entry window", "fail",
+                  str(_pblock.get("reason") or "H1 window passed."),
+                  "Wait for the next H1 close (window: first %ds)."
+                  % _pwindow)
+            else:
+                _close_at = _pblock.get("h1_close_time")
+                _age_txt = ""
+                try:
+                    _age_txt = " (%ds ago)" % int(
+                        time.time() - float(_close_at))
+                except Exception:
+                    pass
+                G("H1 close entry window", "pass",
+                  "Inside the entry window after the H1 close at %s%s "
+                  "(window %ds)."
+                  % (_close_at, _age_txt, _pwindow), "")
+            if _bstage == "bias":
+                G("Analysis bias", "fail",
+                  str(_pblock.get("reason") or "Bias is neutral."),
+                  "Wait for an H1 close whose analysis bias "
+                  "(%s) is bullish or bearish."
+                  % getattr(config, "PRACTICE_BIAS_SOURCE", "overall"))
+            elif _bstage == "window":
+                G("Analysis bias", "not_reached",
+                  "Not evaluated for trading - the H1-close window "
+                  "already passed (bias at that close: overall=%s, "
+                  "view=%s)."
+                  % (_pblock.get("overall_bias"),
+                     _pblock.get("view_bias")), "")
+            else:
+                G("Analysis bias", "pass",
+                  "Bias %s (source: %s; overall=%s, view=%s) -> %s."
+                  % (_chosen or "directional",
+                     getattr(config, "PRACTICE_BIAS_SOURCE",
+                             "overall"),
+                     _pblock.get("overall_bias"),
+                     _pblock.get("view_bias"),
+                     "BUY" if _chosen == "bullish" else "SELL"), "")
+            if _bstage == "atr":
+                G("ATR14 (H1) stop/target basis", "fail",
+                  str(_pblock.get("reason") or "ATR not formed."),
+                  "Wait for H1 history to form ATR14.")
+            elif _bstage in ("window", "bias"):
+                G("ATR14 (H1) stop/target basis", "not_reached",
+                  "Not evaluated - an earlier practice gate refused.",
+                  "")
+            else:
+                G("ATR14 (H1) stop/target basis", "pass",
+                  ("ATR14(H1)=%s on the closed H1 series; stop "
+                   "1.5x, target 2.0x, fixed 0.01 lot."
+                   % _pblock.get("atr"))
+                  if _pblock.get("atr") else
+                  "ATR evaluated on the closed H1 series.", "")
+            _sp_cap = _pv.get("spread_cap_pips")
+            _sp_val = _pv.get("spread_pips")
+            if _sp_val is None:
+                try:
+                    _q = analysis.get("quote") or {}
+                    _pip_sz = float(
+                        (config.INSTRUMENTS.get(canonical) or {})
+                        .get("pip") or 0.1)
+                    _sp_val = (float(_q.get("ask"))
+                               - float(_q.get("bid"))) / _pip_sz
+                    _sp_cap = float(
+                        (getattr(config, "MAX_SPREAD_PIPS", {}) or {})
+                        .get("metals", 6.0))
+                except Exception:
+                    _sp_val = None
+            G("Spread gate (practice pre-check)",
+              "fail" if (_pstage == "spread"
+                         or (_sp_val is not None
+                              and _sp_cap is not None
+                              and _sp_val > _sp_cap))
+              else "pass",
+              str(_pv.get("reason") or "")
+              if _pstage == "spread" else
+              ("Spread cannot be measured from the live quote - "
+               "the gate refuses rather than guessing.")
+              if _sp_val is None else
+              ("Spread %.2f pips %s the %.1f-pip ceiling "
+               "(metals, MAX_SPREAD_PIPS); backend re-checks at "
+               "send."
+               % (_sp_val,
+                  "above" if _sp_val > _sp_cap else "within",
+                  _sp_cap)), "")
+            G("Practice open-position cap",
+              "fail" if _pstage == "open_cap" else "pass",
+              str(_pv.get("reason") or "")
+              if _pstage == "open_cap" else
+              "%s of %s practice position(s) open."
+              % (_pcounts.get("open"),
+                 getattr(config, "PRACTICE_MAX_OPEN", 3)), "")
+            G("Practice clock-hour cap",
+              "fail" if _pstage == "hour_cap" else "pass",
+              str(_pv.get("reason") or "")
+              if _pstage == "hour_cap" else
+              "%s of %s new practice order(s) this UTC hour."
+              % (_pcounts.get("this_hour"),
+                 getattr(config, "PRACTICE_MAX_PER_CLOCK_HOUR", 1)),
+              "")
+            G("Practice daily cap",
+              "fail" if _pstage == "daily_cap" else "pass",
+              str(_pv.get("reason") or "")
+              if _pstage == "daily_cap" else
+              "%s of %s practice trades today (UTC)."
+              % (_pcounts.get("today"),
+                 getattr(config, "PRACTICE_MAX_DAILY_TRADES", 10)),
+              "Wait for the next UTC day.")
+        elif not signal and not strat:
             G("Strategy setup (%s)" % strat_name, "na",
               "Scanner has not produced a decision for this symbol yet.",
               "Wait for the next scanner pass.")
@@ -1764,9 +1970,16 @@ def _entry_trace_payload():
             G("Strategy setup (%s)" % strat_name, "pass",
               strat.get("reason") or "Setup qualifies.", "")
         else:
+            _strat_hint = _strategy_hint(strat.get("reason"))
+            if strat_name == "disabled":
+                _strat_hint = (
+                    "No live auto entry source for this symbol: "
+                    "C3 is disabled by config and Practice Mode "
+                    "is gold-only. Re-enable C3 only by config "
+                    "flip + restart + fresh tag/clock amendment.")
             G("Strategy setup (%s)" % strat_name, "fail",
               strat.get("reason") or "No qualifying setup on the last closed bar.",
-              _strategy_hint(strat.get("reason")))
+              _strat_hint)
 
         blocking = signal.get("blocking_rule")
         decision = signal.get("decision")
@@ -1782,6 +1995,10 @@ def _entry_trace_payload():
             blocking_idx = None
 
         for idx, (gate_name, rule) in enumerate(_TRACE_DECISION_ORDER):
+            if _practice_on:
+                # Practice Mode owns XAUUSD entries on its own
+                # lane; the checklist decision gates do not run.
+                continue
             if rule in _TRACE_SKIPPED_ALT and strat_name != "checklist":
                 G(gate_name, "skip",
                   "Skipped — the alternate strategy owns this rule.",
@@ -1877,6 +2094,8 @@ def _entry_trace_payload():
               "%s consecutive losses (cap %s)." % (streak, streak_cap),
               "Wait for the next UTC day.")
         open_count = risk.get("open_count")
+        if open_count is None:
+            open_count = risk.get("open_positions")
         pos_cap = int(getattr(config, "MT5_ROUTE_MAX_POSITIONS", 40))
         if open_count is None:
             G("Position cap", "na", "Risk snapshot unavailable.", "")
@@ -1949,10 +2168,50 @@ def _entry_trace_payload():
                                "(GOLD_INTRADAY_LAB_ENABLED=False); candidates "
                                "not preregistered/passed GATES."),
                 },
+                "practice": (
+                    {
+                        "ready": bool(
+                            (_practice_verdict or {}).get("eligible")
+                            and first_blocker is None),
+                        "reason": str(
+                            (_practice_verdict or {}).get("reason")
+                            or ""),
+                    }
+                    if _practice_on else {
+                        "ready": False,
+                        "reason": (
+                            "Practice Mode is gold-only "
+                            "(XAUUSD); %s has no practice entry "
+                            "source." % canonical),
+                    }),
             },
         }
 
-    return {"checked_at": time.time(), "symbols": symbols}
+    _practice_enabled_top = bool(getattr(
+        config, "PRACTICE_MODE_ENABLED", False))
+    _c3_enabled_top = bool(getattr(
+        config, "DONCHIAN_C3_ENABLED", True))
+    return {
+        "checked_at": time.time(),
+        "symbols": symbols,
+        "active_entry_source": {
+            "label": ("Practice Mode (gold)" if _practice_enabled_top
+                      else "Donchian C3" if _c3_enabled_top
+                      else "None (C3 disabled)"),
+            "practice_enabled": _practice_enabled_top,
+            "practice_params_confirmed": bool(getattr(
+                config, "PRACTICE_PARAMS_CONFIRMED", False)),
+            "practice_tag": str(getattr(
+                config, "PRACTICE_TAG", "practice")),
+            "practice_symbol": str(getattr(
+                config, "PRACTICE_SYMBOL", "XAUUSD")),
+            "donchian_c3_enabled": _c3_enabled_top,
+            "strategy_tag": getattr(
+                config, "STRATEGY_VERSION_TAG", ""),
+            "live_logic_version": getattr(
+                config, "LIVE_LOGIC_VERSION", ""),
+        },
+    }
 
 
 def _reliability_payload():
@@ -1988,6 +2247,38 @@ def _reliability_payload():
             payload["adopted"] = AdoptedManager().snapshot()
         except Exception as error:
             payload["adopted"] = {"error": str(error)}
+
+        try:
+            from execution.practice_manager import PracticeManager
+
+            payload["practice"] = {
+                "enabled": bool(getattr(
+                    config, "PRACTICE_MODE_ENABLED", False)),
+                "params_confirmed": bool(getattr(
+                    config, "PRACTICE_PARAMS_CONFIRMED", False)),
+                "tag": str(getattr(
+                    config, "PRACTICE_TAG", "practice")),
+                "symbol": str(getattr(
+                    config, "PRACTICE_SYMBOL", "XAUUSD")),
+                "lot": float(getattr(config, "PRACTICE_LOT", 0.01)),
+                "stop_atr_mult": float(getattr(
+                    config, "PRACTICE_STOP_ATR_MULT", 1.5)),
+                "target_atr_mult": float(getattr(
+                    config, "PRACTICE_TARGET_ATR_MULT", 2.0)),
+                "bias_source": str(getattr(
+                    config, "PRACTICE_BIAS_SOURCE", "overall")),
+                "max_open": int(getattr(
+                    config, "PRACTICE_MAX_OPEN", 3)),
+                "max_per_clock_hour": int(getattr(
+                    config, "PRACTICE_MAX_PER_CLOCK_HOUR", 1)),
+                "max_daily_trades": int(getattr(
+                    config, "PRACTICE_MAX_DAILY_TRADES", 10)),
+                "donchian_c3_enabled": bool(getattr(
+                    config, "DONCHIAN_C3_ENABLED", True)),
+                "manager": PracticeManager().snapshot(),
+            }
+        except Exception as error:
+            payload["practice"] = {"error": str(error)}
     except Exception as error:
         payload["versions"] = {"error": str(error)}
 

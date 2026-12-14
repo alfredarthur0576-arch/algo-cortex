@@ -1,5 +1,14 @@
 # Forward Test Protocol — Item 4 (preregistered 2026-12-13)
 
+> **STOPPED 2026-12-14 by owner decision at 0 trades.**
+> `config.DONCHIAN_C3_ENABLED=False` disables donchian_c3 as
+> the live entry source (code/tag retained). Practice Mode
+> (`practice-1-gold-h1bias`, tag "practice") replaced it
+> live. If C3 is ever re-enabled it starts a FRESH clock
+> under a new tag/amendment per Change control below - this
+> stopped test (0 trades) never resumes. See TRIAL_LOG
+> 2026-12-14 entry and CHANGELOG practice-1-gold-h1bias.
+
 Frozen candidate (owner choice 2026-12-13): **gold+BTC C3
 portfolio**, strategy version tag `c3_donchian_goldbtc_fwd1`.
 This protocol was written and committed before the frozen

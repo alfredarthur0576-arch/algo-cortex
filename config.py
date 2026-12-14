@@ -968,6 +968,16 @@ ENTRY_STRATEGY_BY_INSTRUMENT = {
 # preregistered before enabling): both routed instruments run
 # the Track A C3 Donchian D1 rule. The global fallback above
 # stays ema_cross for unlisted instruments.
+#
+# OWNER DECISION 2026-12-14: the C3 forward test is STOPPED at
+# 0 trades and donchian_c3 is DISABLED as the live auto entry
+# source by this switch. The detector code, tag and history are
+# retained untouched (reversible): flipping this back to True
+# (plus a restart, a new STRATEGY_VERSION_TAG/clock amendment
+# in docs/TRIAL_LOG.md per docs/FORWARD_TEST.md change control)
+# re-enables it with a FRESH clock - the stopped test's zero
+# trades never resume mid-test.
+DONCHIAN_C3_ENABLED = False
 
 # Strategy version stamped on every signal/order from this run.
 # Set to "ema_cross_plumbing_test" for the demo plumbing test
@@ -986,7 +996,7 @@ STRATEGY_VERSION_TAG = "c3_donchian_goldbtc_fwd1"
 # strategy version above). Bump on every live logic change and
 # record date + reason in docs/CHANGELOG.md. Shown in alerts
 # and on the dashboard.
-LIVE_LOGIC_VERSION = "forward-test-6-chat-shortforms"
+LIVE_LOGIC_VERSION = "practice-1-gold-h1bias"
 
 # ---- Strategy mode per symbol (Master Brief Item 2) ----
 #
@@ -1047,6 +1057,66 @@ ADOPTED_BUY_INITIAL_STOP_ATR_MULT = 2.0
 ADOPTED_BASKET_TARGET_USD = 250.0
 ADOPTED_TRAILING_GIVEBACK_PCT = 30.0
 ADOPTED_FLOOR_DRAWDOWN_PCT = 40.0
+
+# ---- Practice Mode (gold only, live auto opener) ----
+#
+# Owner instruction 2026-12-14, replacing C3 (disabled above)
+# as the live entry source. PRACTICE ONLY: every order is
+# tagged "practice" and excluded from any evidence claim.
+#
+# Rule: at each H1 close, if the analysis bias is bullish or
+# bearish, open one fixed 0.01-lot XAUUSDz position in that
+# direction, broker stop 1.5xATR14(H1), target 2.0xATR14(H1).
+# Neutral bias skips. Entry window is the first
+# PRACTICE_ENTRY_WINDOW_SECONDS after the H1 close; after that
+# the setup expires (no chasing) until the next H1 close.
+#
+# Limits: max PRACTICE_MAX_OPEN open practice positions,
+# max 1 new practice order per UTC clock hour, daily cap
+# PRACTICE_MAX_DAILY_TRADES (UTC day). Fixed lot always -
+# no sizing up after losses, and no averaging into losers
+# (entries happen only on fresh H1 closes under these caps).
+#
+# PRACTICE_PARAMS_CONFIRMED is the pre-first-order hold
+# (owner item 7): the lane refuses every order, with that
+# exact reason, until the owner confirms the parameters
+# below and this is flipped True (restart required).
+#
+# Bias source: "overall" = analysis["overall"]["bias"]
+# (BULLISH/BEARISH/NEUTRAL, the analyse_instrument vote);
+# "view" = analysis["view"]["bias"] (bullish/bearish/neutral,
+# alignment-threshold display grade). Both readings are
+# recorded on every practice decision; the dashboard shows
+# which one is in force.
+#
+# Management mirrors the adopted lane numbers: broker-side
+# breakeven+buffer stop, 1.5xATR(H1) trailing (profit-direction
+# only, never widened/removed), basket target with 30%
+# trailing giveback, 40% basket floor from peak net.
+# Note the practice reward:risk is 2.0/1.5 = 1.33 by owner
+# specification; the checklist MIN_REWARD_RISK (1.5) gate is a
+# strategy gate of the signals pipeline and does not run on
+# this separate lane. Every hard gate in the owner's list
+# still runs: backend demo proof + spread ceiling, mandatory
+# broker stop/target (route NO_STOP/NO_TAKE_PROFIT), route
+# ledger daily-loss/halt/kill caps, DD guard, MAX_STOP_RISK.
+PRACTICE_MODE_ENABLED = True
+PRACTICE_PARAMS_CONFIRMED = False
+PRACTICE_TAG = "practice"
+PRACTICE_SYMBOL = "XAUUSD"
+PRACTICE_LOT = 0.01
+PRACTICE_STOP_ATR_MULT = 1.5
+PRACTICE_TARGET_ATR_MULT = 2.0
+PRACTICE_BIAS_SOURCE = "overall"
+PRACTICE_ENTRY_WINDOW_SECONDS = 300
+PRACTICE_MAX_OPEN = 3
+PRACTICE_MAX_PER_CLOCK_HOUR = 1
+PRACTICE_MAX_DAILY_TRADES = 10
+PRACTICE_BE_BUFFER_USD = 2.50
+PRACTICE_TRAIL_ATR_MULT = 1.5
+PRACTICE_BASKET_TARGET_USD = 250.0
+PRACTICE_TRAILING_GIVEBACK_PCT = 30.0
+PRACTICE_FLOOR_DRAWDOWN_PCT = 40.0
 
 # Telegram alerts. Token/chat id come from the environment or
 # .env (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID) - never from code,

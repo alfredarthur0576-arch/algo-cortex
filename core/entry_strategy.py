@@ -55,6 +55,8 @@ from indicators import atr, ema
 CHECKLIST = "checklist"
 EMA_CROSS = "ema_cross"
 DONCHIAN_C3 = "donchian_c3"
+PRACTICE = "practice"
+DISABLED = "disabled"
 
 DONCHIAN_LOOKBACK = 55
 DONCHIAN_SMA_PERIOD = 200
@@ -77,7 +79,14 @@ TARGET_ATR = 3.0
 # not chase a bar that has already run.
 ENTRY_WINDOW_SECONDS = 180
 
-_KNOWN = (CHECKLIST, EMA_CROSS, DONCHIAN_C3)
+_KNOWN = (CHECKLIST, EMA_CROSS, DONCHIAN_C3, PRACTICE, DISABLED)
+
+# Practice Mode constants (owner instruction 2026-12-14; config
+# PRACTICE_* wins when present so the lane can be tuned without
+# code edits). Stop 1.5x / target 2.0x ATR14 on CLOSED H1 bars.
+PRACTICE_STOP_ATR = 1.5
+PRACTICE_TARGET_ATR = 2.0
+PRACTICE_ENTRY_WINDOW_SECONDS = 300
 
 
 def active(canonical=None):
@@ -107,7 +116,20 @@ def active(canonical=None):
     raw = str(raw or CHECKLIST)
     raw = raw.strip().lower()
 
-    return raw if raw in _KNOWN else CHECKLIST
+    if raw not in _KNOWN:
+        return CHECKLIST
+
+    # Owner stop switch (2026-12-14): donchian_c3 stays the
+    # configured selection for both routed symbols, but while
+    # DONCHIAN_C3_ENABLED is False the live source is DISABLED
+    # - never a silent fallback to another strategy. The C3
+    # detector code below is untouched and reachable again by
+    # flipping the switch (fresh tag/clock per FORWARD_TEST).
+    if raw == DONCHIAN_C3 and not getattr(
+            config, "DONCHIAN_C3_ENABLED", True):
+        return DISABLED
+
+    return raw
 
 
 def _no(reason, name=EMA_CROSS, **extra):
@@ -509,14 +531,177 @@ def observe_donchian_c3(candles_by_timeframe, quote=None, now=None):
     }
 
 
-def observe_active(canonical, candles_by_timeframe, quote=None, now=None):
+def _disabled_verdict():
+    return _no(
+        "Donchian C3 is disabled by config (DONCHIAN_C3_ENABLED="
+        "False): the owner stopped the C3 forward test at 0 "
+        "trades on 2026-12-14 and replaced the live entry source. "
+        "The C3 code and tag are retained; re-enabling takes a "
+        "config flip + restart + a fresh tag/clock amendment "
+        "(docs/FORWARD_TEST.md), never a silent resume.",
+        name=DISABLED,
+    )
+
+
+def observe_practice(candles_by_timeframe, quote=None,
+                     overall_bias=None, view_bias=None, now=None):
+    """
+    Practice Mode detector (gold H1-close rule, owner 2026-12-14).
+
+    ok=True only inside the entry window after the last CLOSED
+    H1 bar, with a directional analysis bias and a formed
+    ATR14 on the closed H1 series. The bias source is
+    config.PRACTICE_BIAS_SOURCE ("overall" default: the
+    analyse_instrument overall vote; "view": the build_view
+    alignment bias). Both readings are carried on the result
+    either way, so the dashboard and trade review can show
+    exactly what each gauge said. Every refusal carries a
+    `stage` (window|bias|atr) so the entry trace can name the
+    exact gate that refused.
+    """
+    now = int(now if now is not None else time.time())
+    candles_by_timeframe = candles_by_timeframe or {}
+    h1_span = bar_span("H1") or 3600
+    h1 = _closed(candles_by_timeframe.get("H1") or [], h1_span, now)
+
+    stop_mult = float(getattr(
+        config, "PRACTICE_STOP_ATR_MULT", PRACTICE_STOP_ATR))
+    target_mult = float(getattr(
+        config, "PRACTICE_TARGET_ATR_MULT", PRACTICE_TARGET_ATR))
+    window = int(getattr(
+        config, "PRACTICE_ENTRY_WINDOW_SECONDS",
+        PRACTICE_ENTRY_WINDOW_SECONDS))
+    bias_source = str(getattr(
+        config, "PRACTICE_BIAS_SOURCE", "overall") or "overall"
+        ).strip().lower()
+
+    def _no_stage(stage, reason, **extra):
+        result = _no(reason, name=PRACTICE, stage=stage,
+                     bias_source=bias_source,
+                     overall_bias=overall_bias,
+                     view_bias=view_bias)
+        result.update(extra)
+        return result
+
+    if not h1:
+        return _no_stage(
+            "window",
+            "Practice Mode: no closed H1 bar is available yet, so "
+            "there is no H1 close to trade from.")
+
+    bar = h1[-1]
+    try:
+        bar_time = int(bar.get("time"))
+        bar_close = float(bar.get("close"))
+    except (TypeError, ValueError, AttributeError):
+        return _no_stage(
+            "window",
+            "Practice Mode: the last closed H1 bar is unreadable.")
+
+    close_time = bar_time + h1_span
+    age = now - close_time
+
+    if age > window:
+        return _no_stage(
+            "window",
+            "Practice Mode: the H1 close at %d is %ds old, past the "
+            "%ds entry window. No chasing - the next chance is the "
+            "next H1 close." % (close_time, age, window),
+            bar_time=bar_time, h1_close_time=close_time)
+
+    if bias_source == "view":
+        chosen = str(view_bias or "").strip().lower()
+    else:
+        chosen = str(overall_bias or "").strip().lower()
+
+    if chosen not in ("bullish", "bearish"):
+        return _no_stage(
+            "bias",
+            "Practice Mode: analysis bias is %s (overall=%s, "
+            "view=%s; source in force: %s). Neutral bias skips - "
+            "no trade at this H1 close."
+            % (chosen or "unread", overall_bias, view_bias,
+               bias_source),
+            bar_time=bar_time, h1_close_time=close_time)
+
+    atr_series = atr(h1, ATR_PERIOD)
+    atr_value = _series_at(atr_series, len(h1) - 1)
+
+    if atr_value is None or float(atr_value) <= 0:
+        return _no_stage(
+            "atr",
+            "Practice Mode: ATR(%d) is not formed on the closed H1 "
+            "bars, so a stop cannot be placed." % ATR_PERIOD,
+            bar_time=bar_time, h1_close_time=close_time)
+
+    atr_value = float(atr_value)
+    live = quote or {}
+    entry = (live.get("mid") or live.get("bid") or live.get("ask")
+             or bar_close)
+
+    if entry is None:
+        return _no_stage(
+            "atr",
+            "Practice Mode: no live quote is available to price "
+            "the entry.",
+            bar_time=bar_time, h1_close_time=close_time,
+            atr=atr_value)
+
+    entry = float(entry)
+    buy = chosen == "bullish"
+    direction = "BUY" if buy else "SELL"
+    stop_loss = entry - stop_mult * atr_value if buy \
+        else entry + stop_mult * atr_value
+    take_profit = entry + target_mult * atr_value if buy \
+        else entry - target_mult * atr_value
+
+    return {
+        "ok": True,
+        "name": PRACTICE,
+        "stage": "ready",
+        "direction": direction,
+        "entry": entry,
+        "stop_loss": stop_loss,
+        "take_profit": take_profit,
+        "atr": atr_value,
+        "risk_distance": stop_mult * atr_value,
+        "reward_distance": target_mult * atr_value,
+        "reward_risk": target_mult / stop_mult if stop_mult else None,
+        "bar_time": bar_time,
+        "h1_close_time": close_time,
+        "entry_bar_time": close_time,
+        "entry_source": "first_quote_after_h1_close",
+        "bias": chosen,
+        "bias_source": bias_source,
+        "overall_bias": overall_bias,
+        "view_bias": view_bias,
+        "h1_close": bar_close,
+        "reason": (
+            "Practice Mode: H1 close at %d, analysis bias %s "
+            "(source: %s; overall=%s, view=%s). %s at %.5f, stop "
+            "%.5f (%.1fx ATR14 H1=%.5f), target %.5f (%.1fx)."
+            % (close_time, chosen, bias_source, overall_bias,
+               view_bias, direction, entry, stop_loss, stop_mult,
+               atr_value, take_profit, target_mult)
+        ),
+    }
+
+
+def observe_active(canonical, candles_by_timeframe, quote=None, now=None,
+                   overall_bias=None, view_bias=None):
     """Dispatch to the configured strategy's detector."""
     name = active(canonical)
+    if name == DISABLED:
+        return _disabled_verdict()
     if name == DONCHIAN_C3:
         return observe_donchian_c3(
             candles_by_timeframe, quote=quote, now=now)
     if name == EMA_CROSS:
         return observe(candles_by_timeframe, quote=quote, now=now)
+    if name == PRACTICE:
+        return observe_practice(
+            candles_by_timeframe, quote=quote,
+            overall_bias=overall_bias, view_bias=view_bias, now=now)
     return None
 
 
@@ -531,7 +716,18 @@ def verdict(analysis, quote=None, now=None):
     """
     canonical = (analysis or {}).get("canonical")
     name = active(canonical)
-    block_key = DONCHIAN_C3 if name == DONCHIAN_C3 else "ema_cross"
+
+    if name == DISABLED:
+        block = (analysis or {}).get("entry_strategy")
+        if isinstance(block, dict) and block.get("name") == DISABLED:
+            return block
+        return _disabled_verdict()
+
+    block_key = {
+        DONCHIAN_C3: DONCHIAN_C3,
+        PRACTICE: PRACTICE,
+        EMA_CROSS: "ema_cross",
+    }.get(name, "ema_cross")
     block = (analysis or {}).get(block_key)
 
     if isinstance(block, dict):
@@ -545,6 +741,10 @@ def verdict(analysis, quote=None, now=None):
             candles,
             quote=quote or (analysis or {}).get("quote"),
             now=now,
+            overall_bias=((analysis.get("overall") or {}).get("bias")
+                          if isinstance(analysis, dict) else None),
+            view_bias=((analysis.get("view") or {}).get("bias")
+                       if isinstance(analysis, dict) else None),
         )
 
     return _no(

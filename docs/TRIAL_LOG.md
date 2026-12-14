@@ -608,6 +608,40 @@ all retcode 0 "Done" for XAU buy/sell + BTC buy; lab n/a
 (disabled). Zero forward trades at build time; C3 tag,
 detector and clock unchanged.
 
+## 2026-12-14 — C3 forward test STOPPED at 0 trades (owner decision); Practice Mode replaces it live
+
+Owner decision recorded before building: frozen C3
+(c3_donchian_goldbtc_fwd1) forward test stopped at
+0 trades; donchian_c3 disabled by
+config.DONCHIAN_C3_ENABLED=False (code, selection map and
+tag retained; re-enable only with a fresh tag/clock
+amendment - the stopped clock never resumes). Practice
+Mode (logic practice-1-gold-h1bias) is the live auto
+opener, gold only, tag "practice", excluded from all
+evidence: H1-close entry window 300s, analysis bias
+("overall" source; both readings recorded) bullish/bearish
+only, fixed 0.01 lot, stop 1.5xATR14(H1 closed series),
+target 2.0x, caps max 3 open / 1 per UTC clock hour /
+10 per UTC day, no sizing up after losses, no averaging
+into losers. Adopted-style management (BE+buffer $2.50,
+1.5xATR trail, basket $250 + 30% trailing, 40% floor) and
+trade-review capture included. Hard gates unchanged at
+route/backend (demo proof, mandatory stop+target, daily
+loss cap, halt/kill, spread ceiling metals 6.0 pips);
+the checklist reward:risk strategy gate does not run on
+this separate lane (owner RR is 1.33) - disclosed here
+and in the confirmation parameters. First automatic
+order is held by PRACTICE_PARAMS_CONFIRMED=False until
+the owner confirms the parameters in the delivery
+report, then a flip + restart. Zero forward trades at
+build and deploy time; preflight ready, route re-armed,
+sync green. Tests: test_practice_mode 33/33,
+test_donchian_c3 20/20 (switch pinned on in-process
+there), test_entry_trace 8/8, test_mig 186/186.
+(test_dashboard has one pre-existing data-scale failure:
+API history page 40 vs 8107 stored rows; untouched by
+this change.)
+
 ## 2026-12-14 — Status clarity deployed (display/text only; -6 live for the first time)
 
 Owner round: restart safely (book flat), preflight, re-arm,
