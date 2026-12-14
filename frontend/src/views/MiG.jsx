@@ -28,8 +28,10 @@ const INTRO = {
     "I'm MiG. I can tell you what the engine is doing ('status'), " +
     "summarise the session ('report'), and pause or resume entries - " +
     'each of those needs a confirmation. I can also take a manual order ' +
-    "like 'sell 0.01 XAUUSD stop 3720 target 3650' — you confirm it with " +
-    'a token and it passes the same manual gates as the dashboard panel. ' +
+    "like 'sell gold', 'buy btc 0.01' or 'sell 0.01 XAUUSD stop 3720 " +
+    "target 3650' — if no stop is given I propose one from H1 ATR and " +
+    "show the risk; reply 'yes' to confirm when only one proposal is " +
+    'pending, or confirm with the code. Same manual gates as the panel. ' +
     'I cannot close or force a trade, and I cannot change risk, gates or settings.',
 };
 

@@ -118,16 +118,12 @@ TRADE_RE = re.compile(
     r"flatten|stop out|hedge)\b"
 )
 
-# Manual order command (owner-approved 2026-12-14): e.g.
-# "sell 0.01 XAUUSD stop 3720 target 3650". Parsed here, offered
-# with a confirmation token, executed server-side through the
-# same manual gates as the dashboard panel.
-ORDER_RE = re.compile(
-    r"^(buy|sell|long|short)\s+(\d+(?:\.\d+)?)\s+"
-    r"(gold|xau|xauusd|btc|bitcoin|btcusd)"
-    r"(?:\s+stop\s+(\d+(?:\.\d+)?))?"
-    r"(?:\s+target\s+(\d+(?:\.\d+)?))?$"
-)
+# Manual order command (owner-approved 2026-12-14): full form
+# "sell 0.01 XAUUSD stop 3720 target 3650" and short forms
+# "sell gold" / "buy btc 0.01" / "sell xau" (lots default 0.01,
+# missing stop/target proposed from ATR14 H1 at offer time).
+# Parsed here, offered with a confirmation token, executed
+# server-side through the same manual gates as the panel.
 
 _ORDER_SYMBOLS = {
     "gold": "XAUUSD", "xau": "XAUUSD", "xauusd": "XAUUSD",
@@ -135,31 +131,107 @@ _ORDER_SYMBOLS = {
 }
 
 
+def _is_number(token):
+    try:
+        value = float(token)
+    except (TypeError, ValueError):
+        return False
+    return value == value and abs(value) != float("inf")
+
+
 def _parse_order_command(command):
-    match = ORDER_RE.match(command or "")
-    if not match:
+    words = str(command or "").split()
+    if not words or words[0] not in ("buy", "sell", "long", "short"):
+        return None
+    direction = "BUY" if words[0] in ("buy", "long") else "SELL"
+    lots = None
+    canonical = None
+    stop_loss = None
+    take_profit = None
+    i = 1
+    while i < len(words):
+        word = words[i]
+        if word in ("stop", "target"):
+            if i + 1 >= len(words) or not _is_number(words[i + 1]):
+                return None
+            if word == "stop":
+                stop_loss = float(words[i + 1])
+            else:
+                take_profit = float(words[i + 1])
+            i += 2
+            continue
+        if word in _ORDER_SYMBOLS and canonical is None:
+            canonical = _ORDER_SYMBOLS[word]
+            i += 1
+            continue
+        if _is_number(word) and lots is None:
+            lots = float(word)
+            i += 1
+            continue
+        return None
+    if canonical is None:
         return None
     return {
-        "canonical": _ORDER_SYMBOLS[match.group(3)],
-        "direction": "BUY" if match.group(1) in ("buy", "long")
-        else "SELL",
-        "lots": float(match.group(2)),
-        "stop_loss": float(match.group(4)) if match.group(4) else None,
-        "take_profit": float(match.group(5)) if match.group(5) else None,
+        "canonical": canonical,
+        "direction": direction,
+        "lots": 0.01 if lots is None else lots,
+        "stop_loss": stop_loss,
+        "take_profit": take_profit,
     }
 
 
-def _order_offer(params, pending, now):
+def _order_offer(params, pending, now, status=None):
     if pending is None:
         return {
             "say": (
                 "I can't take that order: no confirmation store is "
                 "available, so nothing can be confirmed safely. "
-                "Nothing was sent."),
+                "Nothing was sent. Fix: use the dashboard manual "
+                "panel, which needs no chat confirmation store."),
             "intent": "action", "refused": True, "action": None,
             "requires_confirmation": False, "token": None,
             "execute": None,
         }
+
+    params = dict(params)
+    proposed = []
+    if params.get("stop_loss") is None or params.get("take_profit") is None:
+        entry = _quote(status, params["canonical"])
+        atr_value = ((status or {}).get("atr_h1") or {}).get(
+            params["canonical"])
+        if entry is None or atr_value is None or float(atr_value) <= 0:
+            return {
+                "say": (
+                    "I can't propose a stop for %s: live price/H1 ATR "
+                    "is unavailable right now (exact reason: %s). "
+                    "Fix: give explicit levels, e.g. 'sell 0.01 %s stop "
+                    "<price> target <price>', or try again once H1 "
+                    "data has loaded."
+                    % (params["canonical"],
+                       "no live price" if entry is None
+                       else "no H1 ATR14", params["canonical"])),
+                "intent": "refusal", "refused": True, "action": None,
+                "requires_confirmation": False, "token": None,
+                "execute": None,
+            }
+        entry = float(entry)
+        atr_value = float(atr_value)
+        buy = params["direction"] == "BUY"
+        if params.get("stop_loss") is None:
+            params["stop_loss"] = round(
+                entry - 1.5 * atr_value if buy
+                else entry + 1.5 * atr_value, 3)
+            proposed.append("stop")
+        if params.get("take_profit") is None:
+            params["take_profit"] = round(
+                entry + 3.0 * atr_value if buy
+                else entry - 3.0 * atr_value, 3)
+            proposed.append("target")
+        params["proposed"] = {
+            "entry_ref": entry, "atr_h1": atr_value,
+            "parts": proposed,
+        }
+
     token = pending.issue(
         {"kind": "manual_order", "params": params}, now=now)
     bits = ["%s %s %s lot(s)" % (
@@ -168,14 +240,40 @@ def _order_offer(params, pending, now):
         bits.append("stop %s" % params["stop_loss"])
     if params.get("take_profit") is not None:
         bits.append("target %s" % params["take_profit"])
+
+    proposal_text = ""
+    if proposed:
+        try:
+            import config as _config
+
+            spec = (_config.INSTRUMENTS.get(params["canonical"]) or {})
+            contract = float(spec.get("contract") or 1.0)
+        except Exception:
+            contract = 1.0
+        entry_ref = float(params["proposed"]["entry_ref"])
+        risk_usd = (abs(entry_ref - float(params["stop_loss"]))
+                    * contract * float(params["lots"]))
+        balance = float((status or {}).get("balance")
+                        or (status or {}).get("equity") or 0)
+        risk_pct = (risk_usd / balance * 100.0) if balance > 0 else None
+        proposal_text = (
+            " Proposed %s from ATR14(H1)=%s at entry ref %s: risk "
+            "$%.2f%s."
+            % (" and ".join(proposed),
+               _num(params["proposed"]["atr_h1"]), _num(entry_ref),
+               risk_usd,
+               (" = %.2f%% of balance" % risk_pct)
+               if risk_pct is not None else ""))
+
     return {
         "say": (
-            "You are asking me to place a manual order: %s. It goes "
+            "You are asking me to place a manual order: %s.%s It goes "
             "through the same manual gates as the dashboard panel "
             "(demo proof, broker stop required, daily loss cap) "
             "only after you confirm. To confirm, reply 'confirm %s' "
+            "— or just 'yes' while this is the only pending proposal — "
             "within %d seconds. Anything else changes nothing."
-            % (", ".join(bits), token, pending.ttl)
+            % (", ".join(bits), proposal_text, token, pending.ttl)
         ),
         "intent": "action",
         "refused": False,
@@ -256,6 +354,18 @@ class Pending:
             return None, "That confirmation expired. Nothing changed."
 
         return item["action"], None
+
+    def count(self, now=None):
+        self._prune(time.time() if now is None else now)
+        return len(self._items)
+
+    def latest_token(self, now=None):
+        """Token of the most recently issued live proposal, or None."""
+        self._prune(time.time() if now is None else now)
+        if not self._items:
+            return None
+        return max(self._items,
+                   key=lambda t: self._items[t]["issued_at"])
 
     def clear(self):
         self._items.clear()
@@ -862,20 +972,7 @@ def respond(text, status, pending=None, now=None):
     raw = _normalise(text)
     command = _command(raw)
 
-    # ---- confirmation first: it is the only path that can execute ----
-    match = CONFIRM_RE.match(command)
-
-    if match:
-        if pending is None:
-            return _refused(
-                "There is no confirmation store, so nothing can be "
-                "confirmed. Nothing changed.", "confirm", status)
-
-        action, error = pending.take(match.group(1), now=now)
-
-        if error:
-            return _refused(error, "confirm", status)
-
+    def _confirm_reply(action):
         if isinstance(action, dict) and action.get("kind") == "manual_order":
             params = action.get("params") or {}
 
@@ -904,6 +1001,62 @@ def respond(text, status, pending=None, now=None):
             "token": None,
             "execute": {"action": action},
         }
+
+    # ---- confirmation first: it is the only path that can execute ----
+    match = CONFIRM_RE.match(command)
+
+    if match:
+        if pending is None:
+            return _refused(
+                "There is no confirmation store, so nothing can be "
+                "confirmed. Nothing changed. Fix: ask me again "
+                "(e.g. 'sell gold') to get a fresh proposal.",
+                "confirm", status)
+
+        action, error = pending.take(match.group(1), now=now)
+
+        if error:
+            return _refused(
+                error + " Fix: ask me again (e.g. 'sell gold') to "
+                "get a fresh code.", "confirm", status)
+
+        return _confirm_reply(action)
+
+    # ---- bare yes/confirm: only when exactly one proposal is pending ----
+    if command in ("yes", "confirm"):
+        if pending is None:
+            return _refused(
+                "There is no confirmation store, so nothing can be "
+                "confirmed. Nothing changed. Fix: use the dashboard "
+                "manual panel, or ask me again once chat is connected.",
+                "confirm", status)
+
+        pending_count = pending.count(now=now)
+
+        if pending_count == 0:
+            return _refused(
+                "Nothing is pending to confirm. Fix: give me an order "
+                "like 'sell gold' or 'sell 0.01 XAUUSD stop 3720 "
+                "target 3650' and I'll issue a proposal first.",
+                "confirm", status)
+
+        if pending_count > 1:
+            return _refused(
+                "Several proposals are pending (%d), so a bare 'yes' "
+                "would be ambiguous — nothing was confirmed. Fix: "
+                "reply 'confirm <code>' with the code from the "
+                "proposal you mean." % pending_count,
+                "confirm", status)
+
+        token = pending.latest_token(now=now)
+        action, error = pending.take(token, now=now)
+
+        if error:
+            return _refused(
+                error + " Fix: ask me again (e.g. 'sell gold') to "
+                "get a fresh code.", "confirm", status)
+
+        return _confirm_reply(action)
 
     if command in ("cancel", "abort", "never mind"):
         if pending is not None:
@@ -1029,7 +1182,10 @@ def respond(text, status, pending=None, now=None):
                 "and per-instrument questions like 'why did you take that "
                 "BTC buy' or 'why are you not trading gold'. I can pause "
                 "entries or resume entries, and each needs a confirmation. "
-                "That is everything, on purpose."
+                "For a manual order try 'sell gold', 'buy btc 0.01' or "
+                "'sell 0.01 XAUUSD stop 3720 target 3650' — reply 'yes' "
+                "to confirm when only one proposal is pending, or "
+                "'confirm <code>'. That is everything, on purpose."
             ),
             "intent": "help", "refused": False, "action": None,
             "requires_confirmation": False, "token": None, "execute": None,
@@ -1047,9 +1203,20 @@ def respond(text, status, pending=None, now=None):
     _order = _parse_order_command(command)
 
     if _order:
-        return _order_offer(_order, pending, now)
+        return _order_offer(_order, pending, now, status=status)
 
     # ---- refusals, in the order that gives the most useful reason ----
+    _first_word = command.split()[:1]
+    if _first_word and _first_word[0] in ("buy", "sell", "long", "short"):
+        return _refused(
+            "I read that as an order attempt but could not parse it "
+            "completely (missing or invalid symbol, lots, stop or "
+            "target). " + _trade_refusal(status) + " Format: "
+            "'sell 0.01 XAUUSD stop 3720 target 3650', or the short "
+            "forms 'sell gold' / 'buy btc 0.01' — I'll propose a stop "
+            "and target from H1 ATR when you omit them.",
+            "refusal", status)
+
     if TRADE_RE.search(command):
         return _refused(_trade_refusal(status), "refusal", status)
 

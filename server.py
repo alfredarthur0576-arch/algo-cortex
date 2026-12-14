@@ -914,6 +914,17 @@ def _mig_snapshot(now=None):
         }
         news_headlines = []
 
+    atr_h1 = {}
+    for canonical, analysis in (scanner.results or {}).items():
+        try:
+            _h1 = ((analysis or {}).get("timeframes") or {}).get("H1") or {}
+            _val = (((_h1.get("indicators") or {}).get("atr") or {})
+                    .get("value"))
+            if _val:
+                atr_h1[canonical] = float(_val)
+        except Exception:
+            continue
+
     return {
         "engine_up": True,
         "now": now,
@@ -935,6 +946,7 @@ def _mig_snapshot(now=None):
         "news": news_status,
         "headlines": news_headlines,
         "spread": spread,
+        "atr_h1": atr_h1,
         "tick_logger": tick_status,
         "week": week,
         "views": views,
@@ -4298,7 +4310,9 @@ class Handler(BaseHTTPRequestHandler):
                            result.get("reason") or "see panel"))
                     reply["ok"] = False
                 else:
-                    reply["say"] = "%s %s" % (
+                    reply["say"] = "%s %s Fix: adjust the order "
+                    "(explicit stop/target, valid lots) or use the "
+                    "dashboard manual panel." % (
                         reply.get("say", "").strip(),
                         outcome.get("reason") or result.get("reason")
                         or "Nothing was sent.")

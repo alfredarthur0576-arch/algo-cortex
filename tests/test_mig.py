@@ -407,6 +407,89 @@ def test_actions_manual_order_needs_place_callback():
 
 
 @test
+def test_chat_short_forms_propose_atr_stop_and_target():
+    priced = _status(
+        prices={"XAUUSD": 4001.25, "BTCUSD": 60000.0},
+        atr_h1={"XAUUSD": 20.0, "BTCUSD": 500.0})
+    pending = _fresh_pending()
+    offer = respond("sell gold", priced, pending=pending)
+    check("sell gold: offer with proposed ATR stop/target + risk %",
+          offer["requires_confirmation"] is True
+          and "Proposed" in offer["say"]
+          and "stop 4031.25" in offer["say"]
+          and "target 3941.25" in offer["say"]
+          and "% of balance" in offer["say"], offer["say"])
+    done = respond("confirm " + offer["token"], priced,
+                   pending=pending)
+    params = (done.get("execute") or {}).get("params") or {}
+    check("sell gold params: SELL XAUUSD 0.01 default lots, ATR levels",
+          params.get("direction") == "SELL"
+          and params.get("canonical") == "XAUUSD"
+          and params.get("lots") == 0.01
+          and params.get("stop_loss") == 4031.25
+          and params.get("take_profit") == 3941.25, str(params))
+
+    pending2 = _fresh_pending()
+    offer2 = respond("buy btc 0.01", priced, pending=pending2)
+    done2 = respond("confirm " + offer2["token"], priced,
+                    pending=pending2)
+    params2 = (done2.get("execute") or {}).get("params") or {}
+    check("buy btc 0.01 params: BUY BTCUSD, ATR stop below entry",
+          params2.get("direction") == "BUY"
+          and params2.get("canonical") == "BTCUSD"
+          and params2.get("lots") == 0.01
+          and params2.get("stop_loss") == 59250.0
+          and params2.get("take_profit") == 61500.0, str(params2))
+
+    pending3 = _fresh_pending()
+    offer3 = respond("sell xau", priced, pending=pending3)
+    done3 = respond("confirm " + offer3["token"], priced,
+                    pending=pending3)
+    params3 = (done3.get("execute") or {}).get("params") or {}
+    check("sell xau: SELL XAUUSD default 0.01 lots",
+          params3.get("direction") == "SELL"
+          and params3.get("canonical") == "XAUUSD"
+          and params3.get("lots") == 0.01, str(params3))
+
+
+@test
+def test_chat_yes_confirms_only_single_pending():
+    priced = _status(prices={"XAUUSD": 4001.25},
+                     atr_h1={"XAUUSD": 20.0})
+    pending = _fresh_pending()
+    offer = respond("sell gold", priced, pending=pending)
+    done = respond("yes", priced, pending=pending)
+    check("bare yes confirms the single pending proposal",
+          (done.get("execute") or {}).get("action") == "manual_order",
+          str(done))
+
+    pending2 = _fresh_pending()
+    pause_offer = respond("pause entries", _status(), pending=pending2)
+    order_offer = respond("sell gold", priced, pending=pending2)
+    ambiguous = respond("yes", priced, pending=pending2)
+    check("bare yes with two pending refuses with exact reason + fix",
+          ambiguous["refused"] is True
+          and "Several proposals are pending" in ambiguous["say"]
+          and "confirm <code>" in ambiguous["say"],
+          ambiguous["say"])
+    done2 = respond("confirm " + order_offer["token"], priced,
+                    pending=pending2)
+    check("coded confirm still works among several pending",
+          (done2.get("execute") or {}).get("action") == "manual_order",
+          str(done2))
+
+
+@test
+def test_chat_incomplete_order_refusal_names_reason_and_fix():
+    reply = respond("sell", _status(), pending=_fresh_pending())
+    check("bare 'sell' refuses with parse reason + format fix",
+          reply["refused"] is True
+          and "could not parse" in reply["say"]
+          and "Format:" in reply["say"]
+          and "sell gold" in reply["say"], reply["say"])
+
+
+@test
 def test_backtests_are_refused_from_chat_by_default():
     reply = respond("backtest gold 2024", _status(),
                     pending=_fresh_pending())

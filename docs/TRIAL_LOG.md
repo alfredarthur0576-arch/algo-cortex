@@ -608,6 +608,24 @@ all retcode 0 "Done" for XAU buy/sell + BTC buy; lab n/a
 (disabled). Zero forward trades at build time; C3 tag,
 detector and clock unchanged.
 
+## 2026-12-14 — Chat short-form orders built (06-chat); live proof plumbing-tagged
+
+Parser generalised (token scan: direction, optional lots
+default 0.01, symbol gold/xau/btc synonyms, optional stop/
+target). Missing levels proposed at offer time from live
+quote + ATR14(H1) (stop 1.5x, target 3.0x, risk $ and % of
+snapshot balance shown); ATR/price unavailable -> exact
+refusal + explicit-levels fix. Bare yes/confirm works only
+with exactly one pending proposal (Pending.count/latest);
+several pending requires the code. Incomplete order-like
+phrases refuse with parse reason + format fix (never bare).
+Live proof: "sell gold" -> proposal (stop 3721.556, target
+3641.039, risk $26.84 = 0.25% of snapshot balance) -> "yes"
+-> ticket 668567846 SELL 0.01 @3695.293, broker SL verified,
+closed. Plumbing-tagged, excluded from forward evidence
+(live fwd trades remain 0). Zero forward trades existed at
+build time; C3 unchanged.
+
 ## Preregistration — Track B analysis layer (2026-12-12, before building)
 
 Exact parameters for Items B-F and the Item H ablation. Frozen

@@ -27,6 +27,27 @@ manual-panel SELL and chat SELL demo orders filled with
 broker stops and closed (plumbing-tagged, excluded from
 forward evidence).
 
+## 2026-12-14 — forward-test-5-chat-shortforms
+
+Reason (owner follow-up): chat manual orders now accept
+short forms ("sell gold", "buy btc 0.01", "sell xau";
+lots default 0.01). Missing stop/target are proposed from
+ATR14(H1) (1.5x stop / 3.0x target from the live quote),
+shown with numbers and risk % of snapshot balance, and
+confirmed by one-time code — or bare "yes"/"confirm" when
+exactly one proposal is pending (code required when several
+are pending). Refusals carry the exact reason plus the fix
+(incomplete-order parse failures name the format; manual
+gate refusals append the adjust-or-panel fix). Hard gates
+unchanged (demo proof, mandatory stop via proposal/manual
+gates, daily loss cap); execution still delegates to
+core.manual.place_order_mt5. Snapshot gained atr_h1.
+Frozen C3 tag/detector/clock untouched; zero forward
+trades at build time. Live proof: "sell gold" -> ATR
+proposal (stop 3721.556 / target 3641.039, risk $26.84) ->
+"yes" -> ticket 668567846 placed/verified/closed
+(plumbing-tagged, excluded from forward evidence).
+
 ## 2026-12-14 — forward-test-4-adopted-on
 
 Owner confirmed placements; `ADOPTED_MANAGEMENT_ENABLED`
