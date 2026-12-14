@@ -1839,6 +1839,29 @@ def _entry_trace_payload():
               "Show the owner the parameters (next report) and "
               "flip PRACTICE_PARAMS_CONFIRMED=True + restart "
               "only on their confirmation.")
+            _weekend_blocked = False
+            try:
+                from execution.practice_manager import (
+                    _is_weekend_flatten_time as _wk_fn)
+
+                _weekend_blocked = bool(_wk_fn(time.time()))
+            except Exception:
+                _weekend_blocked = False
+            G("Weekend rule (entries)",
+              "fail" if _weekend_blocked else "pass",
+              str(_pv.get("reason") or "")
+              if _pstage == "weekend" else
+              ("Friday %02d:00 UTC rule is blocking new practice "
+               "entries." % int(getattr(
+                   config, "PRACTICE_WEEKEND_HOUR_UTC", 20)))
+              if _weekend_blocked else
+              "Before Friday %02d:00 UTC - new practice entries "
+              "allowed by the weekend rule."
+              % int(getattr(config, "PRACTICE_WEEKEND_HOUR_UTC", 20)),
+              "Entries resume after the weekend rule clears; "
+              "open practice positions are flattened by the "
+              "manager at/after Friday %02d:00 UTC."
+              % int(getattr(config, "PRACTICE_WEEKEND_HOUR_UTC", 20)))
             _chosen = str(
                 _pblock.get("bias")
                 or (_pblock.get("overall_bias")

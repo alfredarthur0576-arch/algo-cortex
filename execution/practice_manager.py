@@ -1,24 +1,36 @@
 """
-Practice-positions manager (adopted-style, dynamic tickets).
+Practice-positions manager (adopted-style stops + fast-basket
+exits, practice tickets only).
 
-Owner instruction 2026-12-14: practice positions sit under
-adopted-style management - broker-side breakeven+buffer stop,
-1.5xATR(H1) trailing (profit-direction only, never widened,
-never removed; enforced here AND in the backend), basket
-target with 30% peak trailing, and a 40%-from-peak basket
-floor. Net is after costs and swap, exactly as the adopted
-lane measures it (shared basket_net).
+Owner-confirmed 2026-12-14:
+  * Broker-side breakeven+buffer stop ($2.50 past entry) and
+    1.5xATR(H1) trailing stop, profit-direction only, never
+    widened/removed (enforced here AND in the backend) -
+    kept from the adopted lane.
+  * The adopted $250 basket target / 40% floor are REPLACED
+    by the preregistered fast-basket exit rule
+    (execution/exit_manager.py): basket of 3+ closes at net
+    >= $1.00 per 0.01 lot (scaled by total lots), accepting
+    $0.70 per 0.01 once profit falls back from its peak;
+    a single position arms at $2.00 per 0.01, closes on a
+    30% giveback from peak, hard close at $8.00 per 0.01.
+    Never closes at a net loss under this rule. Exactly 2
+    positions: neither rule applies (SL/TP only).
+  * Weekend rule: at/after Friday 20:00 UTC all practice
+    positions are flattened (risk-off close; may realise a
+    loss - this is separate from the basket rule above).
 
-Unlike the adopted lane (a fixed config ticket list), the
-practice ticket set is dynamic: the caller passes the broker
-positions that belong to practice ledger fills. Baskets are
-episodes: once a basket exit closes the episode, the next
-practice position starts a fresh peak/floor state.
+Gold's mode is "fast_basket" FOR THIS LANE ONLY: the caller
+passes only practice-filled positions, and the internal
+ExitManager is called with mode_of=lambda _: PRACTICE_EXIT_MODE.
+The global SYMBOL_STRATEGY_MODE for XAUUSD stays "trend", so
+the scanner's main exit manager still never touches any
+non-practice XAUUSD position. Proven in
+tests/test_practice_mode.py.
 
-Recording only until a stop actually improves or a basket
-exit fires; every action is returned for the caller's audit
-log. Separate state file; frozen C3 and the adopted lane are
-untouched.
+Separate state file (per-ticket stop state); the basket
+peaks live in the internal ExitManager instance owned by
+the scanner for the process lifetime, like the main one.
 """
 
 import json
@@ -28,6 +40,7 @@ import time
 
 import config
 from execution.adopted_manager import AdoptedManager
+from execution.exit_manager import ExitManager
 
 
 def state_path():
@@ -40,6 +53,15 @@ def state_path():
     return os.path.join(str(root), "practice_positions.json")
 
 
+def _is_weekend_flatten_time(now):
+    """True at/after the configured Friday hour (UTC)."""
+    tm = time.gmtime(float(now))
+    return (tm.tm_wday == int(getattr(
+                config, "PRACTICE_WEEKEND_WEEKDAY", 4))
+            and tm.tm_hour >= int(getattr(
+                config, "PRACTICE_WEEKEND_HOUR_UTC", 20)))
+
+
 class PracticeManager:
     def __init__(self, state_path_override=None, enabled=None):
         self._path = state_path_override or state_path()
@@ -48,12 +70,10 @@ class PracticeManager:
             config, "PRACTICE_MODE_ENABLED", False))
             if enabled is None else bool(enabled))
         self._state = self._load()
+        self._exit_manager = ExitManager()
 
     def _defaults(self):
-        return {
-            "peak_net": None, "target_reached": False,
-            "closed": False, "started_at": None, "per_ticket": {},
-        }
+        return {"started_at": None, "per_ticket": {}}
 
     def _load(self):
         state = self._defaults()
@@ -61,7 +81,9 @@ class PracticeManager:
             with open(self._path, encoding="utf-8") as fh:
                 data = json.load(fh)
             if isinstance(data, dict):
-                state.update(data)
+                for key in state:
+                    if key in data:
+                        state[key] = data[key]
         except Exception:
             pass
         return state
@@ -83,72 +105,72 @@ class PracticeManager:
     def evaluate(self, positions, modify_fn, close_fn, atr_h1,
                  now=None):
         """
-        AdoptedManager.evaluate semantics, dynamic ticket set.
-        `positions` must already be filtered to practice fills.
+        Weekend flatten first, then fast-basket exits (practice
+        tickets only, lane mode), then BE/trail stop management
+        for whatever remains open. `positions` must already be
+        filtered to practice fills by the caller.
         """
         if not self.enabled:
             return []
         now = time.time() if now is None else float(now)
         with self._lock:
-            if self._state.get("closed"):
-                if positions:
-                    return []
-                # Episode finished and the book is flat: the next
-                # practice position starts a fresh basket state.
-                self._state = self._defaults()
-                self._save()
-                return []
-
             if not positions:
                 return []
 
             if self._state.get("started_at") is None:
                 self._state["started_at"] = now
 
-            net = self.basket_net(positions)
-            peak = self._state.get("peak_net")
-            peak = net if peak is None else max(float(peak), net)
-            self._state["peak_net"] = peak
-
-            target = float(getattr(
-                config, "PRACTICE_BASKET_TARGET_USD", 250.0))
-            if net >= target:
-                self._state["target_reached"] = True
-            floor_level = peak * (1.0 - float(getattr(
-                config, "PRACTICE_FLOOR_DRAWDOWN_PCT", 40.0)) / 100.0)
-            trailing_level = peak * (1.0 - float(getattr(
-                config, "PRACTICE_TRAILING_GIVEBACK_PCT", 30.0))
-                / 100.0) if self._state.get("target_reached") else None
-
             actions = []
 
-            def _close_all(trigger):
+            # ---- Weekend flatten (Friday >= 20:00 UTC) ----------
+            if _is_weekend_flatten_time(now):
                 for position in positions:
                     ticket = int(position["ticket"])
                     reason = (
-                        "PRACTICE BASKET EXIT (%s): net $%.2f, peak "
-                        "$%.2f, floor $%.2f, target $%.2f"
-                        % (trigger, net, peak, floor_level, target))
+                        "PRACTICE WEEKEND FLATTEN (Friday %02d:00 UTC "
+                        "rule): closing all practice positions before "
+                        "the weekend close (net $%.2f)"
+                        % (int(getattr(
+                            config, "PRACTICE_WEEKEND_HOUR_UTC", 20)),
+                           float(position.get("profit") or 0)))
                     result = AdoptedManager._call(
                         close_fn, ticket, reason)
                     actions.append({
-                        "ticket": ticket, "action": "basket_close",
-                        "reason": reason, "net": net,
-                        "peak_net": peak,
-                        "floor_level": round(floor_level, 2),
+                        "ticket": ticket, "action": "weekend_close",
+                        "reason": reason,
+                        "net": float(position.get("profit") or 0),
                         "ok": result,
                     })
-                self._state["closed"] = True
-
-            if peak > 0 and net <= floor_level:
-                _close_all("40% basket floor")
-                self._save()
-                return actions
-            if trailing_level is not None and net <= trailing_level:
-                _close_all("30% trailing after target")
                 self._save()
                 return actions
 
+            # ---- Fast-basket exits (practice lane mode only) -----
+            closed_ok = set()
+            try:
+                exit_actions = self._exit_manager.evaluate(
+                    positions,
+                    close_fn=close_fn,
+                    mode_of=lambda _canon: str(getattr(
+                        config, "PRACTICE_EXIT_MODE", "fast_basket")),
+                )
+            except Exception:
+                exit_actions = []
+            for action in exit_actions or []:
+                item = dict(action)
+                item["action"] = (
+                    "basket_close"
+                    if str(item.get("rule") or "").startswith("basket")
+                    else "single_close")
+                # Lane provenance on every audit row.
+                item["source"] = "practice"
+                actions.append(item)
+                if item.get("ok"):
+                    closed_ok.add(int(item["ticket"]))
+
+            remaining = [p for p in positions
+                         if int(p.get("ticket") or 0) not in closed_ok]
+
+            # ---- BE+buffer and trailing stops (adopted-style) ----
             buffer = float(getattr(
                 config, "PRACTICE_BE_BUFFER_USD", 2.50))
             trail_mult = float(getattr(
@@ -156,7 +178,7 @@ class PracticeManager:
             atr_v = float(atr_h1 or 0)
             per_ticket = self._state.setdefault("per_ticket", {})
 
-            for position in positions:
+            for position in remaining:
                 ticket = int(position["ticket"])
                 info = per_ticket.setdefault(str(ticket), {
                     "best_price": None, "be_done": False,
@@ -198,16 +220,10 @@ class PracticeManager:
                             "action": why.split()[0],
                             "old_stop": current_sl,
                             "new_stop": candidate, "reason": why,
-                            "net": net, "peak_net": peak,
-                            "floor_level": round(floor_level, 2),
+                            "source": "practice",
                             "ok": True})
                     return result
 
-                # 1) Breakeven+buffer once price is on the profit
-                #    side of that stop. Practice fills always carry
-                #    a broker stop already, so there is no
-                #    underwater-protective-stop branch (that was
-                #    for stop-less adopted manual tickets).
                 if not info["be_done"]:
                     be_stop = entry + buffer if is_buy \
                         else entry - buffer
@@ -218,8 +234,6 @@ class PracticeManager:
                                      "breakeven+buffer stop"):
                             info["be_done"] = True
 
-                # 2) Trailing 1.5xATR(H1) from the best price seen,
-                #    only once breakeven is banked (adopted rule).
                 effective_sl = info.get("stop_placed") or current_sl
                 if effective_sl and atr_v > 0 and info["be_done"]:
                     candidate = (best - trail_mult * atr_v) if is_buy \
@@ -231,26 +245,23 @@ class PracticeManager:
             return actions
 
     def snapshot(self):
-        peak = self._state.get("peak_net")
-        floor_pct = float(getattr(
-            config, "PRACTICE_FLOOR_DRAWDOWN_PCT", 40.0))
         return {
             "enabled": self.enabled,
-            "closed": bool(self._state.get("closed")),
-            "peak_net": peak,
-            "floor_level": (round(float(peak)
-                                  * (1.0 - floor_pct / 100.0), 2)
-                            if peak is not None else None),
-            "trailing_level": (
-                round(float(peak) * (1.0 - float(getattr(
-                    config, "PRACTICE_TRAILING_GIVEBACK_PCT", 30.0))
-                    / 100.0), 2)
-                if peak is not None and self._state.get("target_reached")
-                else None),
-            "target_usd": float(getattr(
-                config, "PRACTICE_BASKET_TARGET_USD", 250.0)),
-            "target_reached": bool(
-                self._state.get("target_reached")),
+            "mode": str(getattr(
+                config, "PRACTICE_EXIT_MODE", "fast_basket")),
+            "global_xau_mode": str(getattr(
+                config, "SYMBOL_STRATEGY_MODE", {}).get("XAUUSD", "")),
+            "weekend_rule": {
+                "weekday": int(getattr(
+                    config, "PRACTICE_WEEKEND_WEEKDAY", 4)),
+                "hour_utc": int(getattr(
+                    config, "PRACTICE_WEEKEND_HOUR_UTC", 20)),
+            },
+            "basket_peak": {
+                str(k): {"tickets": sorted(v[0]), "peak": v[1]}
+                for k, v in self._exit_manager._basket_peak.items()
+            },
+            "single_peak": dict(self._exit_manager._single_peak),
             "per_ticket": self._state.get("per_ticket") or {},
             "started_at": self._state.get("started_at"),
         }

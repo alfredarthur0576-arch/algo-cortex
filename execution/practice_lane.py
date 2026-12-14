@@ -138,7 +138,27 @@ def evaluate(analysis, opened, broker_positions, now=None):
             "PRACTICE_PARAMS_CONFIRMED is set True and the "
             "system restarts.")
 
-    # 3. Detector block from the fresh analysis (H1 window /
+    # 3. Weekend rule: no new practice entries at/after Friday
+    #    20:00 UTC (owner-confirmed 2026-12-14). The manager
+    #    flattens all practice positions in the same window.
+    try:
+        from execution.practice_manager import (
+            _is_weekend_flatten_time as _weekend_blocked)
+
+        if _weekend_blocked(now):
+            return refuse(
+                "weekend",
+                "Practice Mode: weekend rule - no new practice "
+                "entries at or after Friday %02d:00 UTC (now %s). "
+                "Entries resume at the next H1 close after the "
+                "weekend rule clears."
+                % (int(getattr(config, "PRACTICE_WEEKEND_HOUR_UTC",
+                               20)),
+                   time.strftime("%A %H:%M UTC", time.gmtime(now))))
+    except Exception:
+        pass
+
+    # 4. Detector block from the fresh analysis (H1 window /
     #    bias / ATR stages carry their own exact reasons).
     block = analysis.get("practice") or {}
     if not block.get("ok"):
@@ -148,7 +168,7 @@ def evaluate(analysis, opened, broker_positions, now=None):
                 or "Practice Mode: no detector verdict on the "
                    "latest analysis."))
 
-    # 4. Spread gate (pre-check; backend re-checks at send).
+    # 5. Spread gate (pre-check; backend re-checks at send).
     group = str((config.INSTRUMENTS.get(canonical) or {}).get("group")
                 or "metals")
     cap = float((getattr(config, "MAX_SPREAD_PIPS", {}) or {})
@@ -177,7 +197,7 @@ def evaluate(analysis, opened, broker_positions, now=None):
                     "to tighten inside the H1-close window."
                     % (pips, cap, group))}
 
-    # 5. Practice caps: open count, clock-hour, daily.
+    # 6. Practice caps: open count, clock-hour, daily.
     max_open = int(getattr(config, "PRACTICE_MAX_OPEN", 3))
     if counts["open"] >= max_open:
         return {**base, "stage": "open_cap",

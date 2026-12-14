@@ -174,6 +174,10 @@ export default function App() {
           migStatus?.decisions?.XAUUSD ||
           routeBlock.last_signals?.XAUUSD ||
           {};
+        const practiceOpen = routeBlock.open_positions;
+        if (typeof practiceOpen === 'number' && practiceOpen > 0) {
+          return `Is MiG trading? Yes — ${practiceOpen} practice position(s) open under Practice Mode management (broker stops held in MT5; see Positions).`;
+        }
         const xauReason =
           xauRow.skipped || xauRow.reason || '';
         if (xauRow.decision === 'SIGNAL' || xauReason.includes('Practice Mode: H1 close')) {

@@ -63,9 +63,11 @@ check("switch back on re-enables donchian_c3 (reversible)",
       entry_strategy.active("XAUUSD") == "donchian_c3")
 config.DONCHIAN_C3_ENABLED = _saved_c3
 
-check("practice enabled, params NOT confirmed (pre-first hold)",
+check("practice enabled, params confirmed by owner (2026-12-14)",
       config.PRACTICE_MODE_ENABLED is True
-      and config.PRACTICE_PARAMS_CONFIRMED is False)
+      and config.PRACTICE_PARAMS_CONFIRMED is True
+      and config.PRACTICE_BIAS_SOURCE == "overall"
+      and config.PRACTICE_EXIT_MODE == "fast_basket")
 check("practice tag is 'practice', not the C3 tag",
       config.PRACTICE_TAG == "practice"
       and config.STRATEGY_VERSION_TAG == "c3_donchian_goldbtc_fwd1")
@@ -156,11 +158,27 @@ ANALYSIS = {
     "quote": {"bid": 4049.0, "ask": 4049.02, "mid": 4049.01},
 }
 
+_saved_conf0 = config.PRACTICE_PARAMS_CONFIRMED
+config.PRACTICE_PARAMS_CONFIRMED = False
 held = practice_lane.evaluate(ANALYSIS, [], [], now=NOW)
+config.PRACTICE_PARAMS_CONFIRMED = _saved_conf0
 check("unconfirmed params refuse every send (exact reason)",
       held.get("eligible") is False
       and held.get("stage") == "confirmation"
       and "owner confirmation" in held.get("reason", ""), str(held))
+
+import calendar as _calendar
+_FRIDAY_2030 = _calendar.timegm((2026, 12, 18, 20, 30, 0, 0, 0, 0))
+_FRIDAY_1959 = _calendar.timegm((2026, 12, 18, 19, 59, 0, 0, 0, 0))
+check("fixture check: 2026-12-18 is a Friday",
+      time.gmtime(_FRIDAY_2030).tm_wday == 4)
+wk = practice_lane.evaluate(ANALYSIS, [], [], now=_FRIDAY_2030)
+check("Friday >=20:00 UTC refuses new entries (weekend stage)",
+      wk.get("eligible") is False and wk.get("stage") == "weekend"
+      and "20:00" in wk.get("reason", ""), str(wk)[:300])
+wk_ok = practice_lane.evaluate(ANALYSIS, [], [], now=_FRIDAY_1959)
+check("Friday 19:59 UTC is not weekend-blocked",
+      wk_ok.get("stage") != "weekend", str(wk_ok)[:200])
 
 _saved_conf = config.PRACTICE_PARAMS_CONFIRMED
 config.PRACTICE_PARAMS_CONFIRMED = True
@@ -254,8 +272,8 @@ def _close(ticket, reason=""):
 
 
 buy_pos = {"ticket": 9001, "type": 0, "direction": "BUY",
-           "price_open": 4000.0, "price_current": 4010.0,
-           "sl": 3980.0, "volume": 0.01, "profit": 20.0}
+           "price_open": 4000.0, "price_current": 4005.0,
+           "sl": 3980.0, "volume": 0.01, "profit": 5.0}
 actions = _mgr.evaluate([buy_pos], _modify, _close, atr_h1=20.0,
                         now=NOW)
 check("breakeven+buffer stop placed at broker (entry + 2.50)",
@@ -271,26 +289,116 @@ actions2 = _mgr.evaluate([buy_pos], _modify, _close, atr_h1=20.0,
 check("no widening / no useless modify on the next pass",
       _mods == [], str(_mods))
 
-_mpath2 = os.path.join(_isolation.temp_root(), "practice_mgr2.json")
-_mgr2 = practice_manager.PracticeManager(
-    state_path_override=_mpath2, enabled=True)
-p1 = {"ticket": 9002, "type": 0, "direction": "BUY",
-      "price_open": 4000.0, "price_current": 4100.0, "sl": 3500.0,
-      "volume": 0.01, "profit": 100.0}
-_mgr2.evaluate([p1], _modify, _close, atr_h1=20.0, now=NOW)
+def _fresh_mgr(tag):
+    return practice_manager.PracticeManager(
+        state_path_override=os.path.join(
+            _isolation.temp_root(), "practice_%s.json" % tag),
+        enabled=True)
+
+
+def _buy(ticket, profit, sl=3980.0):
+    return {"ticket": ticket, "type": 0, "direction": "BUY",
+            "price_open": 4000.0, "price_current": 4000.0 + profit,
+            "sl": sl, "volume": 0.01, "profit": profit,
+            "symbol": "XAUUSDz", "canonical": "XAUUSD"}
+
+
+# Single-position rule: arm $2.00, 30% giveback close, hard $8.00.
+_mgr_s = _fresh_mgr("single")
 _closes.clear()
-p2 = dict(p1)
-p2["price_current"] = 4050.0
-p2["profit"] = 50.0
-_mgr2.evaluate([p2], _modify, _close, atr_h1=20.0, now=NOW + 60)
-check("40% basket floor closes the practice basket",
-      len(_closes) == 1 and _closes[0][0] == 9002, str(_closes))
-check("episode marked closed after floor exit",
-      _mgr2.snapshot().get("closed") is True)
-_mgr2.evaluate([], _modify, _close, atr_h1=20.0, now=NOW + 120)
-check("flat book resets the episode for the next trade",
-      _mgr2.snapshot().get("closed") is False
-      and _mgr2.snapshot().get("peak_net") is None)
+_mgr_s.evaluate([_buy(9101, 2.50)], _modify, _close, atr_h1=20.0,
+                now=NOW)
+check("single at +$2.50 arms but does not close at its peak",
+      _closes == [], str(_closes))
+_mgr_s.evaluate([_buy(9101, 1.70)], _modify, _close, atr_h1=20.0,
+                now=NOW + 60)
+check("single closes on 30% giveback from peak (2.50 -> 1.70)",
+      len(_closes) == 1 and _closes[0][0] == 9101, str(_closes))
+
+_mgr_h = _fresh_mgr("hard")
+_closes.clear()
+_mgr_h.evaluate([_buy(9102, 8.50)], _modify, _close, atr_h1=20.0,
+                now=NOW)
+check("single hard-closes at net >= $8.00 per 0.01 lot",
+      len(_closes) == 1 and "hard" in _closes[0][1], str(_closes))
+
+_mgr_l = _fresh_mgr("loss")
+_closes.clear()
+_mgr_l.evaluate([_buy(9103, -5.0)], _modify, _close, atr_h1=20.0,
+                now=NOW)
+check("fast-basket rule never closes at a net loss",
+      _closes == [], str(_closes))
+
+# Basket rule: 3+ positions, $1.00 per 0.01 target / $0.70 accept.
+_mgr_b = _fresh_mgr("basket")
+_closes.clear()
+_mgr_b.evaluate([_buy(9201, 0.84), _buy(9202, 0.83),
+                 _buy(9203, 0.83)], _modify, _close, atr_h1=20.0,
+                now=NOW)
+check("basket at peak $2.50 (below $3.00 target) does not close",
+      _closes == [], str(_closes))
+_mgr_b.evaluate([_buy(9201, 0.74), _buy(9202, 0.73),
+                 _buy(9203, 0.73)], _modify, _close, atr_h1=20.0,
+                now=NOW + 60)
+check("basket trailing-accept closes all 3 at $2.20 (>= $2.10)",
+      sorted(t for t, _ in _closes) == [9201, 9202, 9203],
+      str(_closes))
+
+_mgr_b2 = _fresh_mgr("basket2")
+_closes.clear()
+_mgr_b2.evaluate([_buy(9301, 1.10), _buy(9302, 1.10),
+                  _buy(9303, 1.10)], _modify, _close, atr_h1=20.0,
+                 now=NOW)
+check("basket closes at net >= $1.00 per 0.01 lot ($3.30 total)",
+      sorted(t for t, _ in _closes) == [9301, 9302, 9303],
+      str(_closes))
+
+_mgr_2 = _fresh_mgr("two")
+_closes.clear()
+_mgr_2.evaluate([_buy(9401, 10.0), _buy(9402, 10.0)],
+                _modify, _close, atr_h1=20.0, now=NOW)
+check("exactly 2 positions: neither basket nor single rule closes",
+      _closes == [], str(_closes))
+
+# Weekend flatten: Friday >= 20:00 UTC closes even at a loss;
+# Friday 19:59 does not.
+_mgr_w = _fresh_mgr("weekend")
+_closes.clear()
+_mgr_w.evaluate([_buy(9501, -30.0)], _modify, _close, atr_h1=20.0,
+                now=_FRIDAY_1959)
+check("Friday 19:59 UTC: no weekend flatten",
+      _closes == [], str(_closes))
+_mgr_w.evaluate([_buy(9501, -30.0)], _modify, _close, atr_h1=20.0,
+                now=_FRIDAY_2030)
+check("Friday 20:30 UTC: weekend flatten closes practice (even at a loss)",
+      len(_closes) == 1 and "WEEKEND FLATTEN" in _closes[0][1],
+      str(_closes))
+
+# Non-practice isolation: the global XAUUSD mode stays "trend"
+# and the main ExitManager (default mode) never touches these
+# positions, while the practice manager (lane mode) does.
+from execution.exit_manager import ExitManager as _ExitManager
+from execution.exit_manager import symbol_mode as _symbol_mode
+
+check("global XAUUSD mode stays trend; lane mode is fast_basket",
+      _symbol_mode("XAUUSD") == "trend"
+      and config.PRACTICE_EXIT_MODE == "fast_basket"
+      and config.SYMBOL_STRATEGY_MODE.get("XAUUSD") == "trend")
+_manual_book = [_buy(9601, 1.10), _buy(9602, 1.10), _buy(9603, 1.10)]
+_closes.clear()
+_main_actions = _ExitManager().evaluate(
+    _manual_book, close_fn=lambda t, r: _close(t, r))
+check("main exit manager (global trend mode) never touches XAUUSD",
+      _main_actions == [] and _closes == [],
+      str((_main_actions, _closes)))
+
+_mixed_opened = [{"ticket": 9701, "strategy_version": "practice",
+                  "opened_at": NOW}]
+_mixed_book = [_buy(9701, 1.10), _buy(9702, 1.10), _buy(9703, 1.10)]
+_filtered = practice_lane.practice_open_positions(
+    _mixed_book, _mixed_opened)
+check("practice ticket filter excludes non-practice positions",
+      [p["ticket"] for p in _filtered] == [9701], str(_filtered))
 
 
 # ---------------------------------------------------------------
@@ -353,18 +461,22 @@ _src = _payload.get("active_entry_source") or {}
 check("trace labels Practice Mode (gold) the active source",
       _src.get("label") == "Practice Mode (gold)"
       and _src.get("donchian_c3_enabled") is False, str(_src))
+_xau_gates = _payload["symbols"]["XAUUSD"]["auto"]["gates"]
 _xau_fb = (_payload["symbols"]["XAUUSD"]["auto"]
            .get("first_blocker") or {})
-check("XAU first blocker is the owner-confirmation gate (exact)",
-      _xau_fb.get("name") == "Owner confirmation of parameters"
-      and "owner confirmation" in str(_xau_fb.get("reason")),
-      str(_xau_fb))
-_gate_names = [g["name"] for g in
-               _payload["symbols"]["XAUUSD"]["auto"]["gates"]]
-check("practice gates precede the route gates",
-      _gate_names[:2] == ["Practice Mode enabled",
-                          "Owner confirmation of parameters"],
-      str(_gate_names[:3]))
+check("XAU confirmation gate passes (owner confirmed) and is not "
+      "the blocker",
+      _xau_gates[1]["name"] == "Owner confirmation of parameters"
+      and _xau_gates[1]["status"] == "pass"
+      and _xau_fb.get("name") != "Owner confirmation of parameters",
+      str((_xau_gates[1], _xau_fb)))
+_gate_names = [g["name"] for g in _xau_gates]
+check("practice gates (incl. weekend) precede the route gates",
+      _gate_names[:4] == ["Practice Mode enabled",
+                          "Owner confirmation of parameters",
+                          "Weekend rule (entries)",
+                          "H1 close entry window"],
+      str(_gate_names[:4]))
 _btc_fb = (_payload["symbols"]["BTCUSD"]["auto"]
            .get("first_blocker") or {})
 check("BTC first blocker is the disabled C3 source",

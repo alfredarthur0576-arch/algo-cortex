@@ -996,7 +996,7 @@ STRATEGY_VERSION_TAG = "c3_donchian_goldbtc_fwd1"
 # strategy version above). Bump on every live logic change and
 # record date + reason in docs/CHANGELOG.md. Shown in alerts
 # and on the dashboard.
-LIVE_LOGIC_VERSION = "practice-1-gold-h1bias"
+LIVE_LOGIC_VERSION = "practice-2-fastbasket-weekend"
 
 # ---- Strategy mode per symbol (Master Brief Item 2) ----
 #
@@ -1077,10 +1077,11 @@ ADOPTED_FLOOR_DRAWDOWN_PCT = 40.0
 # no sizing up after losses, and no averaging into losers
 # (entries happen only on fresh H1 closes under these caps).
 #
-# PRACTICE_PARAMS_CONFIRMED is the pre-first-order hold
-# (owner item 7): the lane refuses every order, with that
-# exact reason, until the owner confirms the parameters
-# below and this is flipped True (restart required).
+# PRACTICE_PARAMS_CONFIRMED was the pre-first-order hold
+# (owner item 7): the lane refused every order, with that
+# exact reason, until the owner confirmed the parameters
+# on 2026-12-14 (bias overall, fast-basket lane exits,
+# Friday weekend rule) and it was flipped True.
 #
 # Bias source: "overall" = analysis["overall"]["bias"]
 # (BULLISH/BEARISH/NEUTRAL, the analyse_instrument vote);
@@ -1089,10 +1090,24 @@ ADOPTED_FLOOR_DRAWDOWN_PCT = 40.0
 # recorded on every practice decision; the dashboard shows
 # which one is in force.
 #
-# Management mirrors the adopted lane numbers: broker-side
-# breakeven+buffer stop, 1.5xATR(H1) trailing (profit-direction
-# only, never widened/removed), basket target with 30%
-# trailing giveback, 40% basket floor from peak net.
+# Management (owner-confirmed 2026-12-14): broker-side
+# breakeven+buffer stop and 1.5xATR(H1) trailing (profit-
+# direction only, never widened/removed) stay from the
+# adopted lane. The adopted $250 basket target / 40% floor
+# are REPLACED by the preregistered fast-basket exit rule
+# (BASKET_*/SINGLE_* constants below, per 0.01 lot scaled by
+# total lots; never closes at a net loss), applied by this
+# lane only: PRACTICE_EXIT_MODE is the gold mode for the
+# practice lane, enforced by filtering to practice tickets
+# and overriding the mode per call. The global
+# SYMBOL_STRATEGY_MODE for XAUUSD stays "trend", so the main
+# exit manager still never touches any non-practice XAUUSD
+# position (proven in tests/test_practice_mode.py).
+# Weekend rule: no new practice entries at/after
+# PRACTICE_WEEKEND_HOUR_UTC (20:00) on Friday (weekday 4,
+# Monday=0); all practice positions are flattened at/after
+# that time on Fridays (a risk-off close, may realise a
+# loss - separate from the never-at-a-loss basket rule).
 # Note the practice reward:risk is 2.0/1.5 = 1.33 by owner
 # specification; the checklist MIN_REWARD_RISK (1.5) gate is a
 # strategy gate of the signals pipeline and does not run on
@@ -1101,7 +1116,10 @@ ADOPTED_FLOOR_DRAWDOWN_PCT = 40.0
 # broker stop/target (route NO_STOP/NO_TAKE_PROFIT), route
 # ledger daily-loss/halt/kill caps, DD guard, MAX_STOP_RISK.
 PRACTICE_MODE_ENABLED = True
-PRACTICE_PARAMS_CONFIRMED = False
+# Owner confirmed 2026-12-14 with three changes: bias source
+# overall (default below), fast-basket exits scoped to this
+# lane (PRACTICE_EXIT_MODE), and the Friday weekend rule.
+PRACTICE_PARAMS_CONFIRMED = True
 PRACTICE_TAG = "practice"
 PRACTICE_SYMBOL = "XAUUSD"
 PRACTICE_LOT = 0.01
@@ -1114,9 +1132,15 @@ PRACTICE_MAX_PER_CLOCK_HOUR = 1
 PRACTICE_MAX_DAILY_TRADES = 10
 PRACTICE_BE_BUFFER_USD = 2.50
 PRACTICE_TRAIL_ATR_MULT = 1.5
-PRACTICE_BASKET_TARGET_USD = 250.0
-PRACTICE_TRAILING_GIVEBACK_PCT = 30.0
-PRACTICE_FLOOR_DRAWDOWN_PCT = 40.0
+# Fast-basket exit rule scoped to this lane (owner-confirmed
+# 2026-12-14): the preregistered BASKET_*/SINGLE_* rule in
+# execution/exit_manager.py, per 0.01 lot scaled by lots.
+PRACTICE_EXIT_MODE = "fast_basket"
+# Weekend rule (owner-confirmed 2026-12-14): weekday 4 =
+# Friday (Monday=0, UTC). No new entries at/after 20:00 UTC
+# Friday; flatten all practice positions at/after then.
+PRACTICE_WEEKEND_WEEKDAY = 4
+PRACTICE_WEEKEND_HOUR_UTC = 20
 
 # Telegram alerts. Token/chat id come from the environment or
 # .env (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID) - never from code,

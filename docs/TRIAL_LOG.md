@@ -608,6 +608,34 @@ all retcode 0 "Done" for XAU buy/sell + BTC buy; lab n/a
 (disabled). Zero forward trades at build time; C3 tag,
 detector and clock unchanged.
 
+## 2026-12-14 — Practice Mode owner-confirmed (practice-2): fast-basket lane exits + Friday weekend rule; first order filled
+
+Owner confirmed with: bias source overall; adopted-style
+$250/40% basket REPLACED by preregistered fast-basket rule
+scoped to practice tickets (global XAUUSD mode stays
+trend; isolation test-proven); BE+buffer + 1.5xATR trail
+kept; no entries at/after Friday 20:00 UTC and full
+practice flatten then. PRACTICE_PARAMS_CONFIRMED=True,
+logic practice-2-fastbasket-weekend, deployed (restart,
+preflight, re-arm, sync green). First practice order
+11:00:01Z: SELL 0.01 XAUUSDz ticket 668847754 @3680.736,
+detector entry 3680.244 (H1 close 3681.018, overall
+BEARISH vs view neutral, ATR14H1 17.382, spread 20pts/
+0.2pips), broker SL 3706.563 / TP 3645.725 verified by
+independent MT5 read-back (retcode 10009), trade-review
+row captured (tag practice, session london). Fill became
+ledger first order: held for dashboard CONFIRM FIRST
+ORDER (no second entry until owner confirms). Daily
+summary at fill: opened 1, closed 0, win rate n/a,
+avg R n/a (unrealised ~0R at fill), costs spread $0.02
+expected, commission XAU measured $0. Reluctance meter
+counts practice refusals per scanner pass (846 by first
+check, signals denominator excludes the separate lane).
+Daily automation practice-daily-report
+(aut_274364d770012LeWlH1GxLi1xC) replaces the C3 one.
+Tests: practice 46/46 incl. fast-basket scenarios,
+weekend flatten, non-practice isolation.
+
 ## 2026-12-14 — C3 forward test STOPPED at 0 trades (owner decision); Practice Mode replaces it live
 
 Owner decision recorded before building: frozen C3

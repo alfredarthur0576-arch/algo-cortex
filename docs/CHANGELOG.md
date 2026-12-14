@@ -5,6 +5,32 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-14 — practice-2-fastbasket-weekend (owner confirmed Practice Mode)
+
+Owner confirmed Practice Mode with three changes,
+deployed as practice-2-fastbasket-weekend:
+(1) bias source overall (unchanged default, now locked
+by confirmation); (2) adopted $250/40% basket rules
+REPLACED by the preregistered fast-basket exit rule
+scoped to practice tickets only (ExitManager called by
+PracticeManager with lane mode fast_basket; global XAUUSD
+mode stays trend so non-practice behaviour is untouched -
+test-proven): basket 3+ closes at net >= $1.00/0.01 lot,
+accepting $0.70/0.01 on fallback from peak; single arms
+$2.00/0.01, 30% giveback close, hard $8.00/0.01; exactly
+2 hold to SL/TP; never at a net loss. Broker BE+buffer
+and 1.5xATR trailing stops kept. (3) Weekend rule: no
+new practice entries at/after Friday 20:00 UTC; manager
+flattens all practice positions at/after then.
+PRACTICE_PARAMS_CONFIRMED=True. First practice order:
+ticket 668847754 SELL 0.01 @3680.736 (11:00:01Z H1 close,
+overall BEARISH, ATR14H1 17.382), broker SL 3706.563 /
+TP 3645.725 verified by MT5 read-back; fill became the
+ledger first order (held for dashboard CONFIRM FIRST
+ORDER - no second entry until confirmed). Daily report
+automation replaced: practice-daily-report
+(aut_274364d770012LeWlH1GxLi1xC).
+
 ## 2026-12-14 — practice-1-gold-h1bias (C3 stopped; Practice Mode replaces it live)
 
 OWNER DECISION: the frozen C3 forward test
