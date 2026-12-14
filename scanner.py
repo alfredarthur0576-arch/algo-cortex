@@ -1811,17 +1811,48 @@ class Scanner:
                                     _presult.get("reason") or "")[:300]
                                 _pdecision["reason"] = str(
                                     _presult.get("reason") or "")[:200]
-                        if not _presult.get("opened"):
-                            try:
+                        # Reluctance counting per H1 decision (not
+                        # per pass): the counter finalises one
+                        # outcome per H1 bar - fill, or the last
+                        # refusal stage when the window expires.
+                        try:
+                            from execution.practice_lane import (
+                                DecisionCounter as _DecisionCounter)
+
+                            _counter = getattr(
+                                self, "_practice_counter", None)
+                            if _counter is None:
+                                self._practice_counter = _counter = (
+                                    _DecisionCounter())
+                            _pblock_now = (
+                                _pxau_analysis.get("practice") or {})
+                            _pstage_now = str(
+                                _presult.get("stage") or
+                                _pblock_now.get("stage") or "")
+                            if _presult.get("eligible") and not (
+                                    _presult.get("opened")):
+                                _pstage_now = "route_gate"
+                            _events = _counter.observe(
+                                _pblock_now.get("bar_time"),
+                                _pstage_now,
+                                str(_presult.get("reason") or ""),
+                                opened=bool(_presult.get("opened")))
+                            if _events:
                                 from core.reliability import (
                                     get_reliability)
 
-                                get_reliability().observe_block(
-                                    "practice",
-                                    str(_presult.get("reason") or ""),
-                                    symbol="XAUUSD")
-                            except Exception:
-                                pass
+                                _rel_meter = get_reliability()
+                                for _event in _events:
+                                    if _event[0] == "signal":
+                                        _rel_meter.meter.record_signal()
+                                    elif _event[0] == "opened":
+                                        _rel_meter.meter.record_opened()
+                                    elif _event[0] == "blocked":
+                                        _rel_meter.observe_block(
+                                            _event[1], _event[2],
+                                            symbol="XAUUSD")
+                        except Exception:
+                            pass
                 except Exception:
                     # The practice lane must never stop the scanner.
                     pass

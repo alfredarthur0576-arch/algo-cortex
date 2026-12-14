@@ -231,6 +231,92 @@ def evaluate(analysis, opened, broker_positions, now=None):
             "reason": str(block.get("reason") or "Practice setup ready.")}
 
 
+METER_GATES = {
+    "bias": "PRACTICE_NEUTRAL_BIAS",
+    "atr": "PRACTICE_ATR",
+    "spread": "PRACTICE_SPREAD",
+    "weekend": "PRACTICE_WEEKEND",
+    "open_cap": "PRACTICE_POSITION_CAP",
+    "hour_cap": "PRACTICE_HOUR_CAP",
+    "daily_cap": "PRACTICE_DAILY_CAP",
+    "route_gate": "PRACTICE_ROUTE_GATE",
+    "confirmation": "PRACTICE_CONFIRMATION",
+    "disabled": "PRACTICE_DISABLED",
+    "detector": "PRACTICE_DETECTOR",
+    "window": "PRACTICE_WINDOW",
+}
+
+
+def meter_gate_for_stage(stage):
+    return METER_GATES.get(str(stage or ""), "PRACTICE_DETECTOR")
+
+
+class DecisionCounter:
+    """
+    Reluctance counting per H1 decision opportunity (owner
+    follow-up 2026-12-14), NOT per 3-second scanner pass.
+
+    One opportunity = one H1 close (bar_time). observe() is
+    called every pass; it emits meter events exactly once per
+    bar: ("signal",) plus ("opened",) on a fill, or
+    ("signal",) + ("blocked", gate, reason) when harmful
+    stage is finalised. Finalisation happens at a fill, at
+    window expiry, or when the next bar supersedes. Refusals
+    inside the window only update the pending stage/reason,
+    so the recorded reason is the last refusal before expiry
+    (or the fill outcome). Pure: the scanner applies events
+    to the reliability meter.
+    """
+
+    def __init__(self):
+        self._pending = None    # {bar_time, stage, reason}
+        self._finalised = set()
+
+    def _finalise_blocked(self, events):
+        pending = self._pending
+        self._pending = None
+        if pending is None or pending["bar_time"] in self._finalised:
+            return
+        self._finalised.add(pending["bar_time"])
+        events.append(("signal",))
+        events.append(("blocked",
+                       meter_gate_for_stage(pending["stage"]),
+                       pending["reason"]))
+
+    def observe(self, bar_time, stage, reason, opened=False):
+        events = []
+        if bar_time is None:
+            return events
+        bar_time = int(bar_time)
+
+        if opened:
+            if self._pending and self._pending["bar_time"] != bar_time:
+                self._finalise_blocked(events)
+            self._pending = None
+            if bar_time not in self._finalised:
+                self._finalised.add(bar_time)
+                events.append(("signal",))
+                events.append(("opened",))
+            return events
+
+        if str(stage or "") == "window":
+            self._finalise_blocked(events)
+            return events
+
+        if bar_time in self._finalised:
+            return events
+
+        if self._pending and self._pending["bar_time"] != bar_time:
+            self._finalise_blocked(events)
+
+        self._pending = {
+            "bar_time": bar_time,
+            "stage": str(stage or "detector"),
+            "reason": str(reason or ""),
+        }
+        return events
+
+
 def build_signal(analysis, plan_block):
     """route.open() signal dict for an eligible practice plan."""
     block = plan_block or {}

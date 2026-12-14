@@ -402,6 +402,49 @@ check("practice ticket filter excludes non-practice positions",
 
 
 # ---------------------------------------------------------------
+# DecisionCounter: one reluctance outcome per H1 bar
+# ---------------------------------------------------------------
+
+counter = practice_lane.DecisionCounter()
+ev = []
+ev += counter.observe(111, "bias", "neutral", opened=False)
+ev += counter.observe(111, "bias", "neutral again", opened=False)
+ev += counter.observe(111, "spread", "wide", opened=False)
+check("repeated passes within one bar emit nothing yet", ev == [], str(ev))
+ev += counter.observe(111, "window", "expired", opened=False)
+check("window expiry finalises ONE blocked outcome (last stage)",
+      ev == [("signal",), ("blocked", "PRACTICE_SPREAD", "wide")],
+      str(ev))
+ev2 = counter.observe(111, "bias", "neutral again", opened=False)
+check("same bar never counted twice", ev2 == [], str(ev2))
+
+counter2 = practice_lane.DecisionCounter()
+ev3 = counter2.observe(222, "ready", "", opened=True)
+check("fill finalises signal+opened once",
+      ev3 == [("signal",), ("opened",)], str(ev3))
+ev4 = counter2.observe(222, "hour_cap", "cap", opened=False)
+check("post-fill passes on the same bar emit nothing", ev4 == [], str(ev4))
+
+counter3 = practice_lane.DecisionCounter()
+counter3.observe(333, "spread", "wide", opened=False)
+ev5 = counter3.observe(333, "ready", "", opened=True)
+check("fill after an in-window refusal counts opened, not blocked",
+      ev5 == [("signal",), ("opened",)], str(ev5))
+
+counter4 = practice_lane.DecisionCounter()
+counter4.observe(444, "bias", "neutral", opened=False)
+ev6 = counter4.observe(555, "hour_cap", "cap", opened=False)
+check("next bar supersedes: previous bar finalises blocked",
+      ev6 == [("signal",),
+              ("blocked", "PRACTICE_NEUTRAL_BIAS", "neutral")], str(ev6))
+check("stage->gate mapping covers the breakdown",
+      practice_lane.meter_gate_for_stage("open_cap")
+      == "PRACTICE_POSITION_CAP"
+      and practice_lane.meter_gate_for_stage("weekend")
+      == "PRACTICE_WEEKEND")
+
+
+# ---------------------------------------------------------------
 # Entry-trace payload (practice gates + active source label)
 # ---------------------------------------------------------------
 

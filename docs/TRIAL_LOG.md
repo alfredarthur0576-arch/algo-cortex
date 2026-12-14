@@ -608,6 +608,32 @@ all retcode 0 "Done" for XAU buy/sell + BTC buy; lab n/a
 (disabled). Zero forward trades at build time; C3 tag,
 detector and clock unchanged.
 
+## 2026-12-14 — Practice follow-ups: per-H1 reluctance counting, checkpoint tool, daily report v2
+
+Owner follow-ups (no strategy changes): reluctance meter
+now counts once per H1 decision opportunity via
+DecisionCounter (finalise at fill/window-expiry/next bar;
+last in-window refusal stage wins), with per-gate
+breakdown (neutral bias, hour/daily caps, spread,
+weekend, position cap, ATR/route) as % of opportunities -
+Monitor already renders per_gate. Checkpoint tool
+tools/practice_checkpoint.py preregisters the 30-closed
+report incl. plain 1.5x/2.0x same-entries simulation
+(pessimistic same-bar rule, M15 bars, 45d horizon) with a
+plain helping/hurting verdict; live at deploy:
+PRELIMINARY 0/30, no verdict yet. Daily automation
+v2 (aut_274489400001YTG7KC7CCjyf54) adds open-position
+live P/L, next H1 decision time, last decision reason
+incl. skips, checkpoint line and reluctance breakdown.
+Deploy incident (honest record): restart to deploy the
+counting hit the route flat-start preflight refusal -
+ticket 668847754 open + first-order hold pending - so
+START refused and the route is OFF until flat +
+owner-confirmed. No gate was weakened to force it. The
+position is protected by broker SL 3706.563 / TP 3645.725
+throughout. Tests: practice 54/54 (incl. counter
+sequences), checkpoint 19/19.
+
 ## 2026-12-14 — Practice Mode owner-confirmed (practice-2): fast-basket lane exits + Friday weekend rule; first order filled
 
 Owner confirmed with: bias source overall; adopted-style

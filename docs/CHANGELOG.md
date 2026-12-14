@@ -5,6 +5,37 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-14 — practice follow-ups: per-H1 reluctance counting + checkpoint tool
+
+No strategy changes. (1) Practice reluctance counting is
+now once per H1 decision opportunity (DecisionCounter in
+execution/practice_lane.py: finalises at fill or window
+expiry, last refusal stage recorded), replacing per-3s-pass
+observe_block calls. Gates: PRACTICE_NEUTRAL_BIAS /
+PRACTICE_HOUR_CAP / PRACTICE_DAILY_CAP / PRACTICE_SPREAD /
+PRACTICE_WEEKEND / PRACTICE_POSITION_CAP (+ ATR/route/
+confirmation/detector), shown with % of opportunities in
+Monitor and the daily report. NOTE: 2026-12-14's earlier
+bucket was counted per-pass before this deploy. (2) New
+tools/practice_checkpoint.py: 30-closed-trades checkpoint
+(win rate, avg win/loss $, PF, avg R, exit shares by
+broker SL/TP, single giveback, hard $8, basket $1/
+trailing, BE/trail, weekend; net after costs; MAE/MFE
+distribution; break-even win rate) plus same-entries plain
+1.5x/2.0x simulation verdict (helping/hurting). Live run at
+deploy: PRELIMINARY 0/30 closed. (3) Daily automation
+practice-daily-report (aut_274489400001YTG7KC7CCjyf54)
+now includes open practice P/L, next H1 decision time,
+last decision reason incl. skips, checkpoint summary and
+reluctance breakdown; read-only. DEPLOY INCIDENT: the
+restart to deploy this counting was REFUSED by the route
+flat-start preflight (practice ticket 668847754 open +
+first-order hold pending) - safety gate working as
+designed, no gate weakened. Route is OFF until the
+position exits via broker SL/TP, the owner confirms the
+first order in the dashboard, and START is pressed flat.
+The position remains protected by its broker SL/TP.
+
 ## 2026-12-14 — practice-2-fastbasket-weekend (owner confirmed Practice Mode)
 
 Owner confirmed Practice Mode with three changes,

@@ -301,7 +301,7 @@ const session = usePoll(api.externalSession, 10000, []);
             <h3 style={{ margin: '14px 0 8px' }}>Reluctance meter (today, UTC)</h3>
             <div className="kv-grid">
               <div className="kv">
-                <span className="k">Signals seen</span>
+                <span className="k">Signals / H1 opportunities seen</span>
                 <span className="v">{relMeter.signals ?? 0}</span>
               </div>
               <div className="kv">
