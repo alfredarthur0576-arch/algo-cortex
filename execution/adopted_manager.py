@@ -300,6 +300,12 @@ class AdoptedManager:
             "floor_level": (round(float(peak)
                                   * (1.0 - floor_pct / 100.0), 2)
                             if peak is not None else None),
+            "trailing_level": (
+                round(float(peak) * (1.0 - float(getattr(
+                    config, "ADOPTED_TRAILING_GIVEBACK_PCT", 30.0))
+                    / 100.0), 2)
+                if peak is not None and self._state.get("target_reached")
+                else None),
             "target_usd": float(getattr(
                 config, "ADOPTED_BASKET_TARGET_USD", 250.0)),
             "target_reached": bool(

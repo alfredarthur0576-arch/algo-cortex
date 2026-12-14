@@ -2029,26 +2029,47 @@ class MT5Backend:
             return _refused(blocked.reason)
 
         current_tp = float(getattr(position, "tp", 0) or 0)
-        try:
-            sent = mt5.position_modify(
-                int(ticket), new_stop, current_tp)
-        except Exception:
-            sent = False
 
+        # This MetaTrader5 build has no position_modify(); SL/TP
+        # changes go through order_send with TRADE_ACTION_SLTP
+        # (proven live 2026-12-14: AttributeError on the former).
+        try:
+            sent = mt5.order_send({
+                "action": int(getattr(mt5, "TRADE_ACTION_SLTP", 2)),
+                "position": int(ticket),
+                "symbol": symbol,
+                "sl": float(new_stop),
+                "tp": float(current_tp),
+                "magic": int(getattr(position, "magic", 0) or 0),
+            })
+        except Exception:
+            sent = None
+
+        # Read-back verification with polling: the terminal can
+        # lag the modify by a beat; the broker-held value is
+        # authoritative either way.
         verified = False
-        try:
-            for found in (mt5.positions_get() or []):
-                if int(found.ticket) == int(ticket):
-                    verified = abs(float(found.sl or 0) - new_stop) <= point
-                    break
-        except Exception:
-            verified = False
+        _deadline = time.time() + 3.0
+        while time.time() < _deadline and not verified:
+            try:
+                for found in (mt5.positions_get() or []):
+                    if int(found.ticket) == int(ticket):
+                        verified = abs(
+                            float(found.sl or 0) - new_stop) <= point
+                        break
+            except Exception:
+                verified = False
+            if not verified:
+                time.sleep(0.2)
 
+        # Read-back is authoritative: position_modify's return
+        # convention varies by terminal build, the broker-held
+        # stop value does not.
         result = OrderResult(
-            ok=bool(sent) and verified,
+            ok=bool(verified),
             backend=self.name, ticket=int(ticket),
             reason=("Stop modified and verified at broker."
-                    if bool(sent) and verified else
+                    if verified else
                     "position_modify did not verify at the broker."),
             account=account.label(),
         )

@@ -89,8 +89,8 @@ def fresh(enabled=True, tag="a"):
 
 
 print("1. DEFAULTS + FROZEN C3 UNTOUCHED")
-check("manager defaults OFF in config",
-      config.ADOPTED_MANAGEMENT_ENABLED is False)
+check("manager enabled by owner confirmation (2026-12-14)",
+      config.ADOPTED_MANAGEMENT_ENABLED is True)
 check("frozen C3 config untouched by the lane",
       config.STRATEGY_VERSION_TAG == "c3_donchian_goldbtc_fwd1"
       and config.ENTRY_STRATEGY_BY_INSTRUMENT.get("XAUUSD")

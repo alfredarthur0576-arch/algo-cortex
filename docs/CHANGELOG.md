@@ -5,6 +5,17 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-14 — forward-test-4-adopted-on
+
+Owner confirmed placements; `ADOPTED_MANAGEMENT_ENABLED`
+flipped True. Manager deployed via restart (dead-PID lock
+move-aside, preflight, re-arm): first pass places
+breakeven+buffer broker stops on the six open SELLs
+(BUY ticket already client-closed by owner pre-enable).
+Frozen C3 tag/detector/clock unchanged; adopted lane state
+separate. Backend `modify_stop` also gained read-back-
+authoritative success (verified sl at broker).
+
 ## 2026-12-14 — forward-test-4-adopted-off
 
 Reason (owner amendment): adopted-positions manager built

@@ -986,7 +986,7 @@ STRATEGY_VERSION_TAG = "c3_donchian_goldbtc_fwd1"
 # strategy version above). Bump on every live logic change and
 # record date + reason in docs/CHANGELOG.md. Shown in alerts
 # and on the dashboard.
-LIVE_LOGIC_VERSION = "forward-test-4-adopted-off"
+LIVE_LOGIC_VERSION = "forward-test-4-adopted-on"
 
 # ---- Strategy mode per symbol (Master Brief Item 2) ----
 #
@@ -1036,7 +1036,7 @@ GOLD_INTRADAY_LAB_LOT = 0.01
 # 40%-from-peak basket floor. Net profit is after costs and
 # swap (MT5 position profit is swap-inclusive; measured
 # commission per config is subtracted on top).
-ADOPTED_MANAGEMENT_ENABLED = False
+ADOPTED_MANAGEMENT_ENABLED = True
 ADOPTED_TICKETS = (
     664687778, 664688552, 664689153, 664691089,
     664691254, 664691469, 664693867,

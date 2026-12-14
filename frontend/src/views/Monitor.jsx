@@ -437,7 +437,7 @@ const session = usePoll(api.externalSession, 10000, []);
                 <span className="k">Adopted basket (manual XAU)</span>
                 <span className="v">
                   {rel.data?.adopted?.enabled
-                    ? `ON · peak ${num(rel.data.adopted.peak_net, 2)} · floor ${num(rel.data.adopted.floor_level, 2)}`
+                    ? `ON · peak ${num(rel.data.adopted.peak_net, 2)} · floor ${num(rel.data.adopted.floor_level, 2)} · target ${num(rel.data.adopted.target_usd, 0)} · trail ${rel.data.adopted.trailing_level != null ? num(rel.data.adopted.trailing_level, 2) : 'armed at target'}`
                     : `OFF · ${(rel.data?.adopted?.tickets || []).length} tickets watched (never touched while off)`}
                 </span>
               </div>
