@@ -27,7 +27,7 @@ manual-panel SELL and chat SELL demo orders filled with
 broker stops and closed (plumbing-tagged, excluded from
 forward evidence).
 
-## 2026-12-14 — forward-test-5-chat-shortforms
+## 2026-12-14 — forward-test-6-chat-shortforms
 
 Reason (owner follow-up): chat manual orders now accept
 short forms ("sell gold", "buy btc 0.01", "sell xau";
