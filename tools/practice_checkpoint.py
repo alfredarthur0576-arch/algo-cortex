@@ -252,6 +252,18 @@ def compare(rows, bars):
     }
 
 
+def _is_checkpoint_row(row):
+    """Checkpoint population: closed practice rows, minus owner closes."""
+    if not isinstance(row, dict):
+        return False
+    if row.get("tag") != "practice" or row.get("status") != "closed":
+        return False
+    if row.get("checkpoint_excluded"):
+        return False
+    reason = str(((row.get("exit") or {}).get("reason") or "")).lower()
+    return "owner_close" not in reason
+
+
 def load_rows():
     root = getattr(config, "DATA_DIR", None) or os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -264,8 +276,7 @@ def load_rows():
     except Exception:
         reviews = []
     rows = [r for r in reviews
-            if isinstance(r, dict) and r.get("tag") == "practice"
-            and r.get("status") == "closed"]
+            if isinstance(r, dict) and _is_checkpoint_row(r)]
     ledger = {}
     try:
         with open(os.path.join(str(root), "mt5_route", "ledger.json"),

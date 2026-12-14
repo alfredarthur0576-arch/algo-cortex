@@ -5,6 +5,32 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-14 — owner_close of first practice trade; restart rules recorded
+
+Owner decision: practice ticket 668847754 closed by owner
+instruction (market close, practice trade), tagged
+"owner_close" in trade review (excluded from the 30-trade
+checkpoint; review row retained, exit captured net -$6.44
+R -0.249). Closed via the guarded backend (route
+close-any refused while disarmed - MT5 routing off);
+demo proof enforced at send, retcode 10009. Owner's
+dashboard CONFIRM FIRST ORDER press had not reached the
+ledger (no audit event; route OFF), completed via the
+same API with the exact phrase per owner's instruction in
+this round. Route then STARTed: preflight ready, ARMED,
+sync green, 0 positions.
+OPERATIONAL RULES recorded: (1) RESTARTS MUST NOT HAPPEN
+WITH OPEN PRACTICE POSITIONS (flat-start gate disarms the
+route until flat - observed live today). (2) Batch
+changes; no mid-day restarts - deploy only in flat
+moments outside H1 entry windows so no H1 decisions are
+lost.
+Restart-safe resume design proposed in
+docs/RESTART_SAFETY.md - NOT built, awaiting owner
+approval (guarded resume: ledger-matched practice
+positions only, broker SL/TP verified, hold confirmed,
+peaks seeded at resume; flat-start unchanged otherwise).
+
 ## 2026-12-14 — practice follow-ups: per-H1 reluctance counting + checkpoint tool
 
 No strategy changes. (1) Practice reluctance counting is

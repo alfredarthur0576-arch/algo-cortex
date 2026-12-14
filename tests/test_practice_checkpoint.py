@@ -18,7 +18,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from tools.practice_checkpoint import (
-    build_report, classify_exit, simulate_plain, stats_for)
+    _is_checkpoint_row, build_report, classify_exit, simulate_plain,
+    stats_for)
 
 _results = {"pass": 0, "fail": 0}
 
@@ -144,6 +145,20 @@ report2 = build_report([win_row], bars_tp)
 check("verdict: identical plain outcome is NEUTRAL",
       report2["comparison_plain_1p5_2p0"]["verdict"]
       == "NEUTRAL (identical net)", str(report2["comparison_plain_1p5_2p0"]))
+
+
+# --- owner_close exclusion ----------------------------------------------
+_oc = row(31, "SELL", 4000, 4020, 3960, 4010,
+          "owner_close: owner decision market close", -6.44)
+check("owner_close reason excluded from checkpoint population",
+      _is_checkpoint_row(_oc) is False)
+_oc2 = row(32, "SELL", 4000, 4020, 3960, 4010, "broker stop loss", -6.44)
+_oc2["tag"] = "owner_close"
+check("owner_close tag excluded from checkpoint population",
+      _is_checkpoint_row(_oc2) is False)
+_ok_row = row(33, "SELL", 4000, 4020, 3960, 4010, "broker stop loss", -6.44)
+check("ordinary closed practice row stays in the population",
+      _is_checkpoint_row(_ok_row) is True)
 
 
 print()
