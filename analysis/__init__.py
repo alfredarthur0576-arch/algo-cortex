@@ -698,6 +698,13 @@ def analyse_instrument(canonical, resolution=None, timeframes=None,
                            if isinstance(result.get("view"), dict)
                            else None),
                 now=int(time.time()),
+                htf_trends={
+                    _tf: (_entry_tf.get("trend")
+                          if isinstance(_entry_tf, dict) else None)
+                    for _tf, _entry_tf in (
+                        (result.get("structure_multi") or {}).items())
+                },
+                regime200=result.get("regime200"),
             )
         except Exception as _practice_error:
             _practice_block = {

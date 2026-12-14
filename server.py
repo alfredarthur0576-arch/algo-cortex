@@ -1908,6 +1908,16 @@ def _entry_trace_payload():
                      _pblock.get("view_bias")), "")
             else:
                 G("Analysis bias", "pass",
+                  ("Bias %s via NEUTRAL FALLBACK (source: %s; "
+                   "overall=%s, view=%s; D1/H4 structure + 200-day "
+                   "regime agree) -> %s. Logged as fallback entry."
+                   % (_chosen or "directional",
+                      getattr(config, "PRACTICE_BIAS_SOURCE",
+                              "overall"),
+                      _pblock.get("overall_bias"),
+                      _pblock.get("view_bias"),
+                      "BUY" if _chosen == "bullish" else "SELL"))
+                  if _pblock.get("fallback") else
                   "Bias %s (source: %s; overall=%s, view=%s) -> %s."
                   % (_chosen or "directional",
                      getattr(config, "PRACTICE_BIAS_SOURCE",
@@ -2214,9 +2224,18 @@ def _entry_trace_payload():
         config, "PRACTICE_MODE_ENABLED", False))
     _c3_enabled_top = bool(getattr(
         config, "DONCHIAN_C3_ENABLED", True))
+    _deadline_check = None
+    try:
+        _deadline_check = (
+            (((scanner._decisions.get("XAUUSD") or {}).get("practice")
+              or {}).get("deadline")))
+    except Exception:
+        _deadline_check = None
+
     return {
         "checked_at": time.time(),
         "symbols": symbols,
+        "practice_deadline_check": _deadline_check,
         "active_entry_source": {
             "label": ("Practice Mode (gold)" if _practice_enabled_top
                       else "Donchian C3" if _c3_enabled_top

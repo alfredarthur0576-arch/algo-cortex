@@ -544,7 +544,8 @@ def _disabled_verdict():
 
 
 def observe_practice(candles_by_timeframe, quote=None,
-                     overall_bias=None, view_bias=None, now=None):
+                     overall_bias=None, view_bias=None, now=None,
+                     htf_trends=None, regime200=None):
     """
     Practice Mode detector (gold H1-close rule, owner 2026-12-14).
 
@@ -614,15 +615,59 @@ def observe_practice(candles_by_timeframe, quote=None,
     else:
         chosen = str(overall_bias or "").strip().lower()
 
+    fallback = False
+    fallback_info = None
+
     if chosen not in ("bullish", "bearish"):
-        return _no_stage(
-            "bias",
-            "Practice Mode: analysis bias is %s (overall=%s, "
-            "view=%s; source in force: %s). Neutral bias skips - "
-            "no trade at this H1 close."
-            % (chosen or "unread", overall_bias, view_bias,
-               bias_source),
-            bar_time=bar_time, h1_close_time=close_time)
+        # Neutral fallback (owner 2026-12-14): overall-neutral
+        # only, direction from D1+H4 structure AND the 200-day
+        # regime agreeing. Anything else skips with the exact
+        # readings + fix.
+        overall_text = str(overall_bias or "").strip().lower()
+        fb_on = bool(getattr(
+            config, "PRACTICE_NEUTRAL_FALLBACK", True))
+        trends = htf_trends or {}
+        d1_trend = str(trends.get("D1") or "UNREAD").upper()
+        h4_trend = str(trends.get("H4") or "UNREAD").upper()
+        regime_above = None
+        if isinstance(regime200, dict):
+            regime_above = regime200.get("above")
+        fallback_info = {
+            "d1_trend": d1_trend, "h4_trend": h4_trend,
+            "regime200_above": regime_above,
+            "regime200": regime200,
+        }
+
+        if fb_on and overall_text == "neutral":
+            if d1_trend == "UPTREND" and h4_trend == "UPTREND" \
+                    and regime_above is True:
+                chosen = "bullish"
+                fallback = True
+            elif d1_trend == "DOWNTREND" and h4_trend == "DOWNTREND" \
+                    and regime_above is False:
+                chosen = "bearish"
+                fallback = True
+
+        if chosen not in ("bullish", "bearish"):
+            return _no_stage(
+                "bias",
+                "Practice Mode: analysis bias is %s (overall=%s, "
+                "view=%s; source in force: %s); neutral fallback "
+                "(%s) unavailable - D1 structure %s, H4 structure "
+                "%s, 200-day regime %s. Neutral bias skips - no "
+                "trade at this H1 close. Fix: wait for a bullish/"
+                "bearish overall bias, or aligned fallback "
+                "(D1+H4 both UPTREND above SMA200 for BUY, both "
+                "DOWNTREND below for SELL)."
+                % (chosen or "unread", overall_bias, view_bias,
+                   bias_source,
+                   "ON" if fb_on else "OFF",
+                   d1_trend, h4_trend,
+                   "unavailable" if regime_above is None
+                   else "above" if regime_above else "below"),
+                bar_time=bar_time, h1_close_time=close_time,
+                htf_trends=trends, regime200=regime200,
+                fallback_info=fallback_info)
 
     atr_series = atr(h1, ATR_PERIOD)
     atr_value = _series_at(atr_series, len(h1) - 1)
@@ -631,7 +676,9 @@ def observe_practice(candles_by_timeframe, quote=None,
         return _no_stage(
             "atr",
             "Practice Mode: ATR(%d) is not formed on the closed H1 "
-            "bars, so a stop cannot be placed." % ATR_PERIOD,
+            "bars, so a stop cannot be placed. Fix: wait for H1 "
+            "history to form ATR14 (terminal connected, enough "
+            "bars loaded)." % ATR_PERIOD,
             bar_time=bar_time, h1_close_time=close_time)
 
     atr_value = float(atr_value)
@@ -675,8 +722,26 @@ def observe_practice(candles_by_timeframe, quote=None,
         "bias_source": bias_source,
         "overall_bias": overall_bias,
         "view_bias": view_bias,
+        "fallback": fallback,
+        "entry_kind": "fallback" if fallback else "standard",
+        "fallback_info": fallback_info,
+        "htf_trends": (fallback_info or {}).get("d1_trend")
+        and {
+            "D1": fallback_info["d1_trend"],
+            "H4": fallback_info["h4_trend"],
+        },
+        "regime200": regime200,
         "h1_close": bar_close,
         "reason": (
+            (
+                "Practice Mode FALLBACK entry: overall bias neutral; "
+                "D1 %s + H4 %s structure and 200-day regime %s agree. "
+                % ((fallback_info or {}).get("d1_trend"),
+                   (fallback_info or {}).get("h4_trend"),
+                   "above" if (fallback_info or {}).get(
+                       "regime200_above") else "below")
+            ) if fallback else ""
+        ) + (
             "Practice Mode: H1 close at %d, analysis bias %s "
             "(source: %s; overall=%s, view=%s). %s at %.5f, stop "
             "%.5f (%.1fx ATR14 H1=%.5f), target %.5f (%.1fx)."
@@ -688,7 +753,8 @@ def observe_practice(candles_by_timeframe, quote=None,
 
 
 def observe_active(canonical, candles_by_timeframe, quote=None, now=None,
-                   overall_bias=None, view_bias=None):
+                   overall_bias=None, view_bias=None,
+                   htf_trends=None, regime200=None):
     """Dispatch to the configured strategy's detector."""
     name = active(canonical)
     if name == DISABLED:
@@ -701,7 +767,8 @@ def observe_active(canonical, candles_by_timeframe, quote=None, now=None,
     if name == PRACTICE:
         return observe_practice(
             candles_by_timeframe, quote=quote,
-            overall_bias=overall_bias, view_bias=view_bias, now=now)
+            overall_bias=overall_bias, view_bias=view_bias, now=now,
+            htf_trends=htf_trends, regime200=regime200)
     return None
 
 
@@ -744,6 +811,14 @@ def verdict(analysis, quote=None, now=None):
             overall_bias=((analysis.get("overall") or {}).get("bias")
                           if isinstance(analysis, dict) else None),
             view_bias=((analysis.get("view") or {}).get("bias")
+                       if isinstance(analysis, dict) else None),
+            htf_trends={
+                _tf: (entry.get("trend") if isinstance(entry, dict)
+                      else None)
+                for _tf, entry in (
+                    (analysis.get("structure_multi") or {}).items())
+            } if isinstance(analysis, dict) else None,
+            regime200=(analysis.get("regime200")
                        if isinstance(analysis, dict) else None),
         )
 

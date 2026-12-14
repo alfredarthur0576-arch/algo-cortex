@@ -77,6 +77,12 @@ check("trailed stop exit classified BE/trail",
       classify_exit(row(6, "BUY", 4000, 3980, 4040, 4003,
                         "broker stop loss", 3.0))
       == "BE/trail stop")
+check("audit reason wins over bare expert-close deal text",
+      classify_exit({**row(8, "SELL", 4000, 4020, 3960, 3990,
+                           "expert close (MiG)", 1.55),
+                     "_audit_reason": "SINGLE EXIT (single trailing "
+                                       "giveback): net $1.45"})
+      == "single giveback")
 check("broker TP classified",
       classify_exit(row(7, "SELL", 4000, 4020, 3960, 3960,
                         "broker take profit", 40.0))

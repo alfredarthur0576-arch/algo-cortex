@@ -46,7 +46,13 @@ def _commission_per_lot(canonical="XAUUSD"):
 
 def classify_exit(row):
     """Exit-reason bucket for one closed practice review row."""
-    reason = str(((row.get("exit") or {}).get("reason") or ""))
+    # Manager closes land in deal history as a bare "expert
+    # close" (the close reason is not carried in the deal
+    # comment), so the audit trail's practice_action reason
+    # for this ticket - loaded by load_rows() - wins when
+    # present.
+    reason = str(row.get("_audit_reason")
+                 or ((row.get("exit") or {}).get("reason") or ""))
     text = reason.lower()
     if "weekend flatten" in text:
         return "weekend flatten"
@@ -286,11 +292,44 @@ def load_rows():
             ledger[int(rec.get("ticket"))] = rec
     except Exception:
         pass
+    audit_reasons = {}
+    try:
+        import glob as _glob
+
+        _repo_root = os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))
+        _audit_files = []
+        for _base in (os.path.join(str(root), "orders"),
+                      os.path.join(_repo_root, "storage", "orders")):
+            _audit_files.extend(sorted(_glob.glob(os.path.join(
+                _base, "orders_*.jsonl"))))
+        for path in _audit_files:
+            with open(path, encoding="utf-8") as fh:
+                for line in fh:
+                    try:
+                        event = json.loads(line)
+                    except Exception:
+                        continue
+                    if event.get("event") not in (
+                            "practice_action", "route_close_any"):
+                        continue
+                    ticket = (event.get("ticket")
+                              or (event.get("extra") or {}).get("ticket"))
+                    reason = (event.get("reason")
+                              or (event.get("extra") or {}).get("reason"))
+                    if ticket is not None and reason:
+                        audit_reasons[int(ticket)] = str(reason)
+    except Exception:
+        audit_reasons = {}
+
     for row in rows:
         rec = ledger.get(int(row.get("ticket") or 0)) or {}
         pts = rec.get("spread_points")
         if pts is not None:
             row["_spread_points"] = pts
+        audit_reason = audit_reasons.get(int(row.get("ticket") or 0))
+        if audit_reason:
+            row["_audit_reason"] = audit_reason
     return rows
 
 

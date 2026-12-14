@@ -1851,6 +1851,57 @@ class Scanner:
                                         _rel_meter.observe_block(
                                             _event[1], _event[2],
                                             symbol="XAUUSD")
+
+                            # Deadline check (owner 2026-12-14):
+                            # after armed + first-order confirmed,
+                            # by the second H1 close either a
+                            # practice position opened or the
+                            # exact blocking reason+fix was shown
+                            # (trace/decision row) and alerted
+                            # (observe_block above). Counted here
+                            # from counter finalisations only.
+                            _dl_active = bool(
+                                getattr(config,
+                                        "PRACTICE_PARAMS_CONFIRMED",
+                                        False)
+                                and (route.ledger.state or {}).get(
+                                    "first_order_confirmed"))
+                            _dl = getattr(
+                                self, "_practice_deadline", None)
+                            if _dl is None:
+                                self._practice_deadline = _dl = {
+                                    "closes": 0, "opened": False,
+                                    "alerted": False,
+                                    "last_reason": "",
+                                }
+                            if _dl_active:
+                                for _event in _events or []:
+                                    if _event[0] == "signal":
+                                        _dl["closes"] += 1
+                                    elif _event[0] == "opened":
+                                        _dl["opened"] = True
+                                    elif _event[0] == "blocked":
+                                        _dl["alerted"] = True
+                                        _dl["last_reason"] = _event[2]
+                            _dl_status = (
+                                "met (position opened)"
+                                if _dl["opened"] else
+                                "met (blocked reason alerted)"
+                                if _dl["alerted"] else
+                                "pending (%d/2 H1 closes)"
+                                % _dl["closes"])
+                            _pdecision_practice = (
+                                _pdecision.get("practice")
+                                if isinstance(_pdecision, dict)
+                                else None)
+                            if isinstance(_pdecision_practice, dict):
+                                _pdecision_practice["deadline"] = {
+                                    "closes": _dl["closes"],
+                                    "opened": _dl["opened"],
+                                    "alerted": _dl["alerted"],
+                                    "status": _dl_status,
+                                    "last_reason": _dl["last_reason"],
+                                }
                         except Exception:
                             pass
                 except Exception:

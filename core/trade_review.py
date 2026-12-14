@@ -104,6 +104,14 @@ def context_from(signal, analysis=None):
             multi[tf] = entry_tf.get("trend")
     patterns = signal.get("patterns") or []
     return {
+        "entry_kind": signal.get("entry_kind")
+        or ("fallback" if signal.get("fallback") else "standard"),
+        "fallback": (
+            {
+                "htf_trends": signal.get("htf_trends"),
+                "regime200": signal.get("regime200"),
+                "fallback_info": signal.get("fallback_info"),
+            } if signal.get("fallback") else None),
         "mtf_trend": multi,
         "nearest_level": nearest,
         "pattern": patterns[0] if patterns else None,
@@ -175,8 +183,14 @@ def _excursions(row, bars):
     exit_time = float((row.get("exit") or {}).get("time") or 0)
     if entry <= 0 or not bars:
         return None, None, None, None
+    # Overlap window, not just bar-open-inside: a trade that opens
+    # and closes inside one M15 bar (e.g. a BE stop hit seconds
+    # after entry) otherwise gets no excursion at all. Bars here
+    # are M15-primary (see _bars_for); the containing bar's full
+    # range is the honest bound for a sub-bar round trip.
     in_window = [b for b in bars
-                 if entry_time <= float(b["time"]) <= exit_time]
+                 if float(b["time"]) + 900 >= entry_time
+                 and float(b["time"]) <= exit_time]
     if not in_window:
         return None, None, None, None
     buy = str(row.get("direction") or "").upper() == "BUY"

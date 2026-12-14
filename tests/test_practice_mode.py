@@ -148,6 +148,76 @@ check("view bias source refuses when view is neutral",
 config.PRACTICE_BIAS_SOURCE = _saved_source
 
 
+# Neutral fallback (owner deadline instruction 2026-12-14)
+_saved_fb = getattr(config, "PRACTICE_NEUTRAL_FALLBACK", True)
+config.PRACTICE_NEUTRAL_FALLBACK = True
+fb_up = entry_strategy.observe_practice(
+    {"H1": BARS}, quote=QUOTE, overall_bias="NEUTRAL",
+    view_bias="neutral", now=NOW,
+    htf_trends={"D1": "UPTREND", "H4": "UPTREND"},
+    regime200={"above": True, "sma200": 3900.0})
+check("neutral + D1/H4 uptrend + above SMA200 -> BUY fallback",
+      fb_up.get("ok") is True and fb_up.get("direction") == "BUY"
+      and fb_up.get("fallback") is True
+      and fb_up.get("entry_kind") == "fallback"
+      and "FALLBACK" in str(fb_up.get("reason")), str(fb_up)[:220])
+
+fb_dn = entry_strategy.observe_practice(
+    {"H1": BARS}, quote=QUOTE, overall_bias="NEUTRAL",
+    view_bias="bearish", now=NOW,
+    htf_trends={"D1": "DOWNTREND", "H4": "DOWNTREND"},
+    regime200={"above": False, "sma200": 4100.0})
+check("neutral + D1/H4 downtrend + below SMA200 -> SELL fallback",
+      fb_dn.get("ok") is True and fb_dn.get("direction") == "SELL"
+      and fb_dn.get("fallback") is True, str(fb_dn)[:220])
+
+fb_conflict = entry_strategy.observe_practice(
+    {"H1": BARS}, quote=QUOTE, overall_bias="NEUTRAL",
+    view_bias="neutral", now=NOW,
+    htf_trends={"D1": "UPTREND", "H4": "DOWNTREND"},
+    regime200={"above": True})
+check("conflicting HTF readings refuse with readings + fix",
+      fb_conflict.get("ok") is False
+      and fb_conflict.get("stage") == "bias"
+      and "UPTREND" in str(fb_conflict.get("reason"))
+      and "Fix:" in str(fb_conflict.get("reason")),
+      str(fb_conflict)[:240])
+
+fb_regime = entry_strategy.observe_practice(
+    {"H1": BARS}, quote=QUOTE, overall_bias="NEUTRAL",
+    view_bias="neutral", now=NOW,
+    htf_trends={"D1": "UPTREND", "H4": "UPTREND"},
+    regime200={"above": False})
+check("structure up but regime below SMA200 refuses (no fallback)",
+      fb_regime.get("ok") is False
+      and fb_regime.get("stage") == "bias", str(fb_regime)[:200])
+
+config.PRACTICE_NEUTRAL_FALLBACK = False
+fb_off = entry_strategy.observe_practice(
+    {"H1": BARS}, quote=QUOTE, overall_bias="NEUTRAL",
+    view_bias="neutral", now=NOW,
+    htf_trends={"D1": "UPTREND", "H4": "UPTREND"},
+    regime200={"above": True})
+check("fallback OFF restores plain neutral skip",
+      fb_off.get("ok") is False and fb_off.get("stage") == "bias",
+      str(fb_off)[:200])
+config.PRACTICE_NEUTRAL_FALLBACK = _saved_fb
+
+fb_signal = practice_lane.build_signal({"key_levels": {}}, fb_up)
+check("fallback signal carries entry_kind + readings for review",
+      fb_signal.get("fallback") is True
+      and fb_signal.get("entry_kind") == "fallback"
+      and (fb_signal.get("fallback_info") or {}).get("d1_trend")
+      == "UPTREND", str(fb_signal.get("fallback_info")))
+from core import trade_review as _treview
+
+_ctx = _treview.context_from(fb_signal)
+check("trade-review context logs fallback entry separately",
+      _ctx.get("entry_kind") == "fallback"
+      and (_ctx.get("fallback") or {}).get("htf_trends") is not None,
+      str(_ctx.get("fallback")))
+
+
 # ---------------------------------------------------------------
 # Lane evaluate
 # ---------------------------------------------------------------

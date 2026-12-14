@@ -5,6 +5,34 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-14 — practice-3-neutral-fallback (deadline check + neutral fallback)
+
+Deployed flat before the 13:00 H1 close (no decision lost).
+(1) Deadline guarantee: after ARMED + first-order
+confirmed, each H1 decision either opens or finalises a
+blocked outcome with exact reason+fix shown on the trace/
+decision row AND alerted via reliability observe_block
+(Telegram delivery dormant without .env credentials -
+alert attempted/recorded, dashboard shows the reason).
+Scanner deadline tracker (closes/opened/alerted) exposed
+at /api/entry-trace practice_deadline_check. Observed:
+12:00 close opened 669055648 (deadline limb (a) met at
+close #1; exited BE stop +$2.50); 13:00 close opened
+669316629 standard SELL, exited single trailing giveback
++$1.55. Tracker counted from this deploy: 1 close,
+opened=True, status "met (position opened)". (2)
+PRACTICE_NEUTRAL_FALLBACK=True (owner default ON): overall
+neutral -> D1+H4 structure AND 200-day regime agreement
+decides direction (logged entry_kind=fallback in trade
+review with readings; disagreement skips with readings +
+fix). (3) Trade-review excursion window now includes the
+containing bar (sub-bar trades get MAE/MFE). Checkpoint
+classifier now reads audit practice_action reasons
+(manager closes carry no deal comment). Live checkpoint:
+PRELIMINARY 2/30 closed, both wins (+$2.50 BE/trail,
++$1.55 single giveback); plain-simulation verdict on
+resolved entries only (1 resolved: HELPING, preliminary).
+
 ## 2026-12-14 — owner_close of first practice trade; restart rules recorded
 
 Owner decision: practice ticket 668847754 closed by owner

@@ -186,7 +186,9 @@ def evaluate(analysis, opened, broker_positions, now=None):
                     "measured from the live quote (bid/ask "
                     "unreadable), so the spread gate refuses - "
                     "an unmeasurable spread is never guessed "
-                    "into a pass.")}
+                    "into a pass. Fix: wait for a readable "
+                    "live quote inside the H1-close window "
+                    "(terminal connected, market open).")}
 
     if pips > cap:
         return {**base, "stage": "spread",
@@ -336,6 +338,12 @@ def build_signal(analysis, plan_block):
                  else "BEARISH"),
         "overall_bias": block.get("overall_bias"),
         "view_bias": block.get("view_bias"),
+        "fallback": bool(block.get("fallback")),
+        "entry_kind": block.get("entry_kind")
+        or ("fallback" if block.get("fallback") else "standard"),
+        "fallback_info": block.get("fallback_info"),
+        "htf_trends": block.get("htf_trends"),
+        "regime200": block.get("regime200"),
         "support": (levels.get("support") or {}).get("price"),
         "resistance": (levels.get("resistance") or {}).get("price"),
         "patterns": [],

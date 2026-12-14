@@ -996,7 +996,7 @@ STRATEGY_VERSION_TAG = "c3_donchian_goldbtc_fwd1"
 # strategy version above). Bump on every live logic change and
 # record date + reason in docs/CHANGELOG.md. Shown in alerts
 # and on the dashboard.
-LIVE_LOGIC_VERSION = "practice-2-fastbasket-weekend"
+LIVE_LOGIC_VERSION = "practice-3-neutral-fallback"
 
 # ---- Strategy mode per symbol (Master Brief Item 2) ----
 #
@@ -1126,6 +1126,14 @@ PRACTICE_LOT = 0.01
 PRACTICE_STOP_ATR_MULT = 1.5
 PRACTICE_TARGET_ATR_MULT = 2.0
 PRACTICE_BIAS_SOURCE = "overall"
+# Owner deadline-check instruction 2026-12-14: when the
+# overall bias is neutral, fall back to the higher-timeframe
+# structure + 200-day regime direction (both D1 and H4
+# UPTREND with price above SMA200 -> BUY; both DOWNTREND
+# with price below -> SELL; any disagreement -> skip).
+# Fallback entries are logged as "fallback" in trade review
+# so they can be judged separately from bias entries.
+PRACTICE_NEUTRAL_FALLBACK = True
 PRACTICE_ENTRY_WINDOW_SECONDS = 300
 PRACTICE_MAX_OPEN = 3
 PRACTICE_MAX_PER_CLOCK_HOUR = 1
