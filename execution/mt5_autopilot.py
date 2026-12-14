@@ -1402,7 +1402,13 @@ class MT5Route:
                     reason_text,
                     ticket=closure.get("position_id"),
                     r=r_value,
-                    version=opened.get("strategy_version"),
+                    # Adopted openings (manual-path fills adopted
+                    # from deal history carry no recorded version):
+                    # never default them to the frozen tag - that
+                    # would pollute forward-test evidence with
+                    # plumbing/manual trades (proven live 2026-12-14).
+                    version=(opened.get("strategy_version")
+                             or "untagged_bot"),
                     at=closure.get("time"),
                     exit_price=closure.get("price"),
                 )

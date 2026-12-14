@@ -481,6 +481,14 @@ check("live trades survive a reload (restart-safe)",
       reloaded.live_pf("ema_cross") == (2.5, 2),
       str(reloaded.live_pf("ema_cross")))
 
+svc2.on_closed("XAUUSD", "BUY", 0.01, -1.2, "expert close (MiG)",
+               ticket=668353711, version="untagged_bot")
+check("adopted/manual plumbing closes stay out of tagged evidence",
+      svc2.live_pf("ema_cross") == (2.5, 2)
+      and len(svc2.live_trades("untagged_bot")) == 1,
+      "%s untagged=%s" % (svc2.live_pf("ema_cross"),
+                         len(svc2.live_trades("untagged_bot"))))
+
 svc2_transport.calls.clear()
 svc2.check_red_sync("red", "mismatch A")
 svc2.check_red_sync("red", "mismatch A again")

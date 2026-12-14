@@ -5,6 +5,27 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-14 — forward-test-3-sendfix
+
+Reason (send-path diagnosis, owner-ordered proof): the MT5
+backend refused every BTCUSDz order ("broker reports no
+spread") because the trial feed permanently publishes
+bid == ask, while all other cost models already price BTC
+with the conservative configured floor. `_pre_send_report`
+now applies `BTCUSD_ASSUMED_SPREAD_FLOOR` for BTCUSD only
+(ceiling check still applies; non-BTC zero spreads still
+refuse). Dashboard: new server `mt5_send` status (auto/
+manual readiness + plain-English reason) shown in the mode
+banner and header pill — the old `can_reach_broker` badge
+always read disabled on demo by design (live-account
+semantics) and is unchanged in payloads. Evidence tagging
+hardened: adopted ledger openings without a recorded
+version now tag `untagged_bot`, never the frozen tag, so
+manual/plumbing fills cannot pollute forward-test counts
+(two plumbing proof rows purged from reliability state;
+zero forward trades existed at fix time). Safety-monitor/
+display change only — no entry/exit logic, no C3 change.
+
 ## 2026-12-13 — forward-test-1-c3-news-shadow
 
 Reason (Master Brief Item 5): LLM news-context layer added

@@ -1051,7 +1051,13 @@ def _sync_status():
     if not book.get("ok"):
         return {**base, "state": "red",
                 "message": f"MT5 sync failed: {book.get('error')}",
-                "mt5": None}
+                "mt5": None,
+                "mt5_send": {
+                    "auto_ready": False, "manual_ready": False,
+                    "ready": False, "reason_short": "terminal unreadable",
+                    "reason": ("MT5 terminal/book unreadable: %s"
+                               % book.get('error')),
+                }}
 
     account = book["account"]
     positions = book.get("positions") or []
@@ -1154,6 +1160,74 @@ def _sync_status():
                         % (account.get("balance"), ledger_balance))
         except Exception as error:
             problems.append(f"route ledger compare failed: {error}")
+
+    # ---- MT5 send capability (unmistakable dashboard state) ---
+    # auto_ready: route armed + MT5 enabled + demo verified +
+    # not dry-run + not halted. manual_ready: execution backend
+    # currently selected is MT5 and demo-verified. can_reach_broker
+    # (live-account sense) is unchanged in safety payloads.
+    _sel_current = None
+    _manual_ready = False
+    try:
+        from execution import selector as _selector
+
+        _sel_status = _selector.status()
+        _sel_current = _sel_status.get("current")
+        _mt5_backend = ((_sel_status.get("backends") or {})
+                        .get("mt5") or {})
+        _manual_ready = bool(
+            _sel_current == "mt5" and _mt5_backend.get("demo_verified"))
+    except Exception:
+        pass
+
+    _halted = False
+    try:
+        from execution.mt5_autopilot import get_route as _get_route
+
+        _halted = bool(_get_route().ledger.state.get("halted"))
+    except Exception:
+        pass
+
+    _demo_ok = account.get("trade_mode") == 0
+    _dry_run = bool(getattr(config, "DRY_RUN", False))
+    _auto_ready = bool(armed and getattr(config, "MT5_ENABLED", False)
+                       and _demo_ok and not _dry_run and not _halted)
+    _manual_ready = bool(_manual_ready and _demo_ok and not _dry_run)
+
+    if _auto_ready:
+        _reason_short = "route armed, demo verified"
+        _reason = ("Auto route armed and demo verified — MiG can "
+                   "send orders to MT5 (demo).")
+    elif _manual_ready:
+        _reason_short = "manual MT5 backend selected"
+        _reason = ("Manual MT5 backend selected and demo verified "
+                   "— MiG can send orders from manual commands.")
+    elif _halted:
+        _reason_short = "route halted"
+        _reason = "Route is halted — clear the halt before MiG can send orders."
+    elif _dry_run:
+        _reason_short = "dry run on"
+        _reason = "Dry run is ON — orders are built and logged, never sent."
+    elif not getattr(config, "MT5_ENABLED", False):
+        _reason_short = "MT5 disabled in config"
+        _reason = "MT5_ENABLED is False in the running process — MiG cannot send orders."
+    elif not _demo_ok:
+        _reason_short = "account is not demo"
+        _reason = "Connected account is NOT demo — MiG refuses to send."
+    else:
+        _reason_short = "route OFF + manual backend is paper"
+        _reason = ("Auto route is OFF and the manual execution "
+                   "backend is paper — MiG cannot send orders. "
+                   "Arm the route (auto) or select MT5 Demo in Trade (manual).")
+
+    base["mt5_send"] = {
+        "auto_ready": _auto_ready,
+        "manual_ready": _manual_ready,
+        "ready": bool(_auto_ready or _manual_ready),
+        "manual_backend": _sel_current,
+        "reason_short": _reason_short,
+        "reason": _reason,
+    }
 
     if problems:
         return {**base, "state": "red",

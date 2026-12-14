@@ -149,6 +149,8 @@ export default function App() {
   }, []);
 
   const safety = health.data?.safety || {};
+  const mt5Send = sync.data?.mt5_send || {};
+  const mt5Ready = Boolean(mt5Send.ready);
   const acct = account.data || {};
   const floating = acct.floating_profit ?? 0;
 
@@ -330,28 +332,13 @@ export default function App() {
           </span>
 
           <span
-            className={`pill ${
-              // ARMED is only true when a broker order is genuinely
-              // possible. The in-process switch being on is not that,
-              // and a badge claiming it is made the page look like
-              // it could place a real order while it cannot.
-              safety.can_reach_broker
-                ? 'ok'
-                : 'warn'
-            }`}
+            className={`pill ${mt5Ready ? 'ok' : 'warn'}`}
             title={
-              safety.can_reach_broker
-                ? 'Orders can reach the broker.'
-                : `MT5 routing disabled. Orders cannot reach a broker.${
-                    safety.armed ? ' The in-process switch is on.' : ''
-                  }`
+              mt5Send.reason ||
+              'MT5 send status unavailable (sync pending).'
             }
           >
-            {!safety.can_reach_broker
-              ? 'SAFE - MT5 DISABLED'
-              : safety.armed
-              ? 'ARMED'
-              : 'DISARMED'}
+            {mt5Ready ? 'MT5 READY (DEMO)' : 'MT5 BLOCKED'}
           </span>
 
           {safety.dry_run && <span className="pill info">DRY RUN</span>}
@@ -382,6 +369,20 @@ export default function App() {
         <span className="mode-banner-msg">
           {sync.data?.message || 'Checking MT5 sync…'}
         </span>
+        {sync.data?.mt5_send && (
+          <span
+            className="pill"
+            title={sync.data.mt5_send.reason || ''}
+            style={{
+              border: '1px solid currentColor',
+              color: sync.data.mt5_send.ready ? '#3ddc84' : '#ff6b6b',
+            }}
+          >
+            {sync.data.mt5_send.ready
+              ? 'MT5 SEND READY (DEMO)'
+              : `MT5 SEND BLOCKED — ${sync.data.mt5_send.reason_short || 'see sync message'}`}
+          </span>
+        )}
         {['orange', 'red'].includes(
           reliability.data?.drawdown_guard?.tier || ''
         ) && (

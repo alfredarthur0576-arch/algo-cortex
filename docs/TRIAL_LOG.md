@@ -544,6 +544,29 @@ before any test. Trade-review module built additive
 aggregate; proposals-only stop suggestions) — not yet
 deployed into the running process.
 
+## 2026-12-14 — Send-path fix + plumbing proofs (zero forward trades at fix time)
+
+Diagnosis (live, order_check via manual path): XAUUSD manual
+order filled (ticket 668353711, SL/TP attached); BTCUSD
+refused SPREAD_UNKNOWN — BTCUSDz permanently reports
+spread 0 and `_pre_send_report` refused unknown-cost orders
+for every symbol, while backtests/manual cost gates already
+price BTC at the 5.0 floor. Fix: backend applies the floor
+for BTCUSD only (forward-test-3-sendfix). Dashboard gained
+explicit `mt5_send` readiness (auto/manual + plain reason);
+the old header badge keyed on live-account
+`can_reach_broker` and therefore always read disabled on
+demo. Tagging: manual fills carry bot magic at the broker
+with comment `manual-demo`; adopted openings now tag
+`untagged_bot` (never the frozen tag) — two plumbing proof
+rows (668353711 XAU −$1.20 net, 668376623 BTC $0.00) purged
+from reliability live-trade state. **Zero forward-test
+trades existed at the time of the fix** (opened_today 0,
+live trades 0 before proofs); all proof trades are
+`plumbing_test`/`manual_plumbing` tagged and excluded from
+forward evidence. C3 detector, sizing, caps and clock
+continuity unaffected (no qualifying C3 signal had fired).
+
 ## Preregistration — Track B analysis layer (2026-12-12, before building)
 
 Exact parameters for Items B-F and the Item H ablation. Frozen

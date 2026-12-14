@@ -95,8 +95,12 @@ def _book(positions, trade_mode=0, balance=10000.0):
             "equity": balance, "margin_free": 9000.0,
         },
         "positions": positions,
+        # Fresh ticks on both symbols: a stale XAU tick is a real
+        # RED on weekdays (market open), which made this fixture
+        # calendar-dependent. Fresh ages keep the state assertions
+        # deterministic on any weekday.
         "ticks": {"BTCUSD": {"age_seconds": 1.0},
-                  "XAUUSD": {"age_seconds": 99999.0}},
+                  "XAUUSD": {"age_seconds": 1.0}},
     }
 
 

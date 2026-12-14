@@ -620,9 +620,29 @@ def _pre_send_report(mt5, account, request, info, spec, symbol):
     # cannot be measured is a refusal when REQUIRE_TRUSTWORTHY_SPREAD
     # is on, because an unknown cost is not a zero cost.
     raw_spread = getattr(info, "spread", None)
+    spread_source = "broker"
 
     if raw_spread is None or int(raw_spread) <= 0:
-        if getattr(config, "REQUIRE_TRUSTWORTHY_SPREAD", True):
+        # BTCUSDz on this trial server permanently publishes
+        # bid == ask. Refusing forever made BTC untradeable on
+        # both the manual and route paths while every other
+        # cost model (backtests, manual cost gate) already
+        # prices BTC with the conservative configured floor
+        # (BTCUSD_ASSUMED_SPREAD_FLOOR, price units). Apply that
+        # same floor here: the ceiling check below still runs,
+        # and every non-BTC symbol still refuses unknown spreads.
+        _floor = 0.0
+        if "BTCUSD" in str(symbol).upper():
+            _floor = float(
+                getattr(config, "BTCUSD_ASSUMED_SPREAD_FLOOR", 0.0)
+                or 0.0)
+
+        if _floor > 0:
+            spread_points = int(round(_floor / point))
+            spread_pips = spread_points * point / pip
+            spread_source = "assumed_floor_btc"
+
+        elif getattr(config, "REQUIRE_TRUSTWORTHY_SPREAD", True):
             raise ExecutionError(
                 f"The broker reports no spread for {symbol}, so the cost "
                 "of the round trip is unknown. Refusing rather than "
@@ -630,13 +650,15 @@ def _pre_send_report(mt5, account, request, info, spec, symbol):
                 code="SPREAD_UNKNOWN",
             )
 
-        spread_points = None
-        spread_pips = None
+        else:
+            spread_points = None
+            spread_pips = None
 
     else:
         spread_points = int(raw_spread)
         spread_pips = spread_points * point / pip
 
+    if spread_pips is not None:
         cap = config.MAX_SPREAD_PIPS.get(group)
 
         if cap is not None and spread_pips > float(cap):
@@ -750,6 +772,7 @@ def _pre_send_report(mt5, account, request, info, spec, symbol):
         "trade_stops_level": stops_points,
         "trade_freeze_level": freeze_points,
         "spread_points": spread_points,
+        "spread_source": spread_source,
         "spread_pips": (
             round(spread_pips, 2) if spread_pips is not None else None
         ),
