@@ -9,13 +9,17 @@ import MiGHead from '../components/MiGHead.jsx';
  * Two things on this screen: what the engine says it is doing (read-only,
  * polled) and a chat that can only answer from that same snapshot.
  *
- * The chat has exactly two actions, pause entries and resume entries, and
- * neither happens on the message that asks for it. The server issues a
- * one-shot token; this screen sends it back only when you press the
- * confirm button (or type `confirm <token>` yourself). Every other
- * request - an order, a risk change, MT5, a backtest - comes back as a
- * refusal with a reason, and the UI prints the refusal rather than
- * pretending the request was understood.
+ * The chat has three actions: pause entries, resume entries, and placing
+ * a manual order by short form ('sell gold', 'buy btc 0.01', or explicit
+ * stop/target). None happens on the message that asks for it. The server
+ * issues a one-shot token with an expiry; this screen sends it back only
+ * when you press the confirm button (or type `confirm <token>`, or a bare
+ * 'yes' when only one proposal is pending). The confirm button counts
+ * down to its expiry and greys out when the time runs out. Every other
+ * request - closing a trade by chat, a risk change, an MT5 routing
+ * change, a backtest - comes back as a refusal naming the exact reason
+ * and the fix, and the UI prints it rather than pretending the request
+ * was understood.
  *
  * No AI is involved. The replies are produced by `mig/chat.py` from the
  * status snapshot, which is why this view works with the network on but
@@ -25,18 +29,48 @@ import MiGHead from '../components/MiGHead.jsx';
 const INTRO = {
   role: 'mig',
   text:
-    "I'm MiG. I can tell you what the engine is doing ('status'), " +
-    "summarise the session ('report'), and pause or resume entries - " +
-    'each of those needs a confirmation. I can also take a manual order ' +
-    "like 'sell gold', 'buy btc 0.01' or 'sell 0.01 XAUUSD stop 3720 " +
-    "target 3650' — if no stop is given I propose one from H1 ATR and " +
-    "show the risk; reply 'yes' to confirm when only one proposal is " +
-    'pending, or confirm with the code. Same manual gates as the panel. ' +
-    'I cannot close or force a trade, and I cannot change risk, gates or settings.',
+    "I'm MiG. Here's what I can do: tell you what the engines are doing " +
+    "('status'); summarise the session ('report'); pause or resume " +
+    "entries; and place a manual order by short form — 'sell gold', " +
+    "'buy btc 0.01', or 'sell 0.01 XAUUSD stop 3720 target 3650'. Every " +
+    "action needs a confirm step: I issue a one-time code (valid 2 " +
+    'minutes), and you reply \'yes\' when only one proposal is pending, ' +
+    "or 'confirm <code>'. If no stop is given I propose one from H1 ATR " +
+    'and show the risk first. Manual orders pass the same gates as the ' +
+    'dashboard panel. From this chat I cannot close a position or ' +
+    'change risk, gates or settings — refusals always say why, and how ' +
+    'to fix it.',
 };
 
 function Bubble({ message, onConfirm, busy }) {
   const isMiG = message.role === 'mig';
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [clicked, setClicked] = useState(false);
+
+  const pendingProposal = Boolean(
+    message.requires_confirmation && message.token && !clicked
+  );
+  const expiresAtMs = message.expires_at ? message.expires_at * 1000 : null;
+  const remainingMs = expiresAtMs ? expiresAtMs - nowMs : null;
+  const expired = pendingProposal && remainingMs !== null && remainingMs <= 0;
+
+  useEffect(() => {
+    if (!pendingProposal || !expiresAtMs) return undefined;
+    const timer = setInterval(() => setNowMs(Date.now()), 500);
+    return () => clearInterval(timer);
+  }, [pendingProposal, expiresAtMs]);
+
+  const confirmLabel =
+    message.action === 'manual_order'
+      ? 'Confirm manual order'
+      : message.action === 'resume_entries'
+        ? 'Confirm resume entries'
+        : message.action === 'pause_entries'
+          ? 'Confirm pause entries'
+          : 'Confirm';
+
+  const secondsLeft =
+    remainingMs !== null ? Math.max(0, Math.ceil(remainingMs / 1000)) : null;
 
   return (
     <div className={`mig-msg ${isMiG ? 'mig' : 'operator'}`}>
@@ -44,14 +78,24 @@ function Bubble({ message, onConfirm, busy }) {
         {message.text}
       </div>
 
-      {message.requires_confirmation && message.token ? (
+      {pendingProposal ? (
         <button
           type="button"
-          className="btn danger mig-confirm"
-          disabled={busy}
-          onClick={() => onConfirm(message.token)}
+          className={`btn danger mig-confirm${expired ? ' expired' : ''}`}
+          disabled={busy || expired}
+          title={
+            expired
+              ? 'This proposal has expired. Ask MiG again for a fresh one.'
+              : 'One-time confirmation. Expires when the countdown ends.'
+          }
+          onClick={() => {
+            setClicked(true);
+            onConfirm(message.token);
+          }}
         >
-          Confirm {message.action === 'resume_entries' ? 'resume' : 'pause'} entries
+          {expired
+            ? 'Expired — ask MiG again'
+            : `${confirmLabel}${secondsLeft !== null ? ` (${secondsLeft}s left)` : ''}`}
         </button>
       ) : null}
 
@@ -79,6 +123,31 @@ export default function MiG() {
   const heartbeat = live.data?.heartbeat || null;
   const snapshot =
     live.data?.status && !live.data.error ? live.data.status : null;
+
+  // Two engines, labelled separately. The paper autopilot being off is
+  // the NORMAL state while the MT5 demo route is armed (the route owns
+  // trading then), so the strip must never collapse both into one word
+  // like "paused". Paper fields come from the snapshot's paper broker /
+  // autopilot; route fields from its mt5_route block (route ledger +
+  // selector demo proof). `can_reach_broker` is deliberately not shown:
+  // it means "may reach a LIVE account" and is always false on demo.
+  const route = snapshot?.mt5_route || {};
+  const paper = snapshot?.paper_engine || null;
+  const lastSignals = route.last_signals || snapshot?.decisions || {};
+  const lastSignalText = (() => {
+    const parts = Object.entries(lastSignals)
+      .filter(([, row]) => row && (row.decision || row.blocking_rule))
+      .map(([sym, row]) =>
+        `${sym.replace('USD', '')} ${row.decision || '?'}${row.blocking_rule ? ` (${row.blocking_rule})` : ''}`);
+    return parts.length ? parts.join(' · ') : '—';
+  })();
+  const lastSignalTitle = Object.entries(lastSignals)
+    .map(([sym, row]) => `${sym}: ${row?.reason || row?.decision || 'no decision yet'}`)
+    .join('\n');
+  const strategyText = (() => {
+    const names = [...new Set(Object.values(route.strategies || {}).filter(Boolean))];
+    return names.length ? names.join(' / ') : '—';
+  })();
 
   useEffect(() => {
     if (endRef.current?.scrollIntoView) {
@@ -116,6 +185,8 @@ export default function MiG() {
           refused: Boolean(reply?.refused),
           requires_confirmation: Boolean(reply?.requires_confirmation),
           token: reply?.token || null,
+          expires_at: reply?.expires_at || null,
+          expires_in_seconds: reply?.expires_in_seconds || null,
           action: reply?.action || null,
           blocking_rule: reply?.blocking_rule || null,
         },
@@ -142,49 +213,102 @@ export default function MiG() {
         <div className="mig-panel-head">
           <MiGHead heartbeat={heartbeat} />
 
-          <div className="mig-stats">
-            <div>
-              <span className="label">Entries</span>
-              <strong
-                className={
-                  snapshot?.entries_enabled === false ? 'down' : 'up'
-                }
-              >
-                {snapshot
-                  ? snapshot.entries_enabled
-                    ? 'ON'
-                    : 'OFF'
-                  : '—'}
-              </strong>
-            </div>
-            <div>
-              <span className="label">Open</span>
-              <strong>{snapshot?.open_count ?? '—'}</strong>
-            </div>
-            <div>
-              <span className="label">State</span>
-              <strong>{snapshot?.state || '—'}</strong>
-            </div>
-            <div>
-              <span className="label">Broker</span>
-              <strong className={snapshot?.can_reach_broker ? 'up' : 'down'}>
-                {snapshot ? (snapshot.can_reach_broker ? 'reached' : 'paper') : '—'}
-              </strong>
-            </div>
-            <div>
-              <span className="label">MT5</span>
-              <strong>{snapshot ? (snapshot.mt5_enabled ? 'ON' : 'OFF') : '—'}</strong>
-            </div>
-            <div>
-              <span className="label">Live account</span>
-              <strong>
-                {snapshot
-                  ? snapshot.allow_live_account
-                    ? 'ALLOWED'
-                    : 'not allowed'
-                  : '—'}
-              </strong>
-            </div>
+          <div className="mig-engine-blocks">
+            <section className="mig-engine-block" aria-label="MT5 demo route">
+              <h3>MT5 Demo Route</h3>
+              <div className="mig-stats">
+                <div>
+                  <span className="label">Route</span>
+                  <strong className={route.armed ? 'up' : 'down'}>
+                    {snapshot ? (route.armed ? 'ARMED' : 'OFF') : '—'}
+                  </strong>
+                </div>
+                <div>
+                  <span className="label">Send-ready</span>
+                  <strong
+                    className={route.send_ready ? 'up' : 'down'}
+                    title={route.send_reason || ''}
+                  >
+                    {snapshot
+                      ? route.send_ready
+                        ? 'READY (demo)'
+                        : `BLOCKED${route.send_reason_short ? ` — ${route.send_reason_short}` : ''}`
+                      : '—'}
+                  </strong>
+                </div>
+                <div>
+                  <span className="label">Strategy</span>
+                  <strong
+                    title={`${route.strategy_tag || ''} · logic ${route.live_logic_version || snapshot?.live_logic_version || ''}`.trim()}
+                  >
+                    {snapshot ? strategyText : '—'}
+                  </strong>
+                </div>
+                <div>
+                  <span className="label">Last signal</span>
+                  <strong title={lastSignalTitle || undefined}>
+                    {snapshot ? lastSignalText : '—'}
+                  </strong>
+                </div>
+                <div>
+                  <span className="label">Open positions (MT5)</span>
+                  <strong>
+                    {snapshot
+                      ? (route.open_positions ?? '—')
+                      : '—'}
+                  </strong>
+                </div>
+              </div>
+              {snapshot ? (
+                <p className="mig-engine-note">
+                  {route.strategy_tag || ''}
+                  {route.live_logic_version || snapshot.live_logic_version
+                    ? ` · logic ${route.live_logic_version || snapshot.live_logic_version}`
+                    : ''}
+                  {' '}· demo account only; every order carries a broker stop.
+                </p>
+              ) : null}
+            </section>
+
+            <section className="mig-engine-block" aria-label="Paper engine">
+              <h3>Paper Engine</h3>
+              <div className="mig-stats">
+                <div>
+                  <span className="label">State</span>
+                  <strong>
+                    {snapshot ? (paper?.state ?? snapshot.state ?? '—') : '—'}
+                  </strong>
+                </div>
+                <div>
+                  <span className="label">Entries</span>
+                  <strong
+                    className={
+                      (paper?.entries_enabled ?? snapshot?.entries_enabled) === false
+                        ? 'down'
+                        : 'up'
+                    }
+                  >
+                    {snapshot
+                      ? (paper?.entries_enabled ?? snapshot.entries_enabled)
+                        ? 'ON'
+                        : 'OFF'
+                      : '—'}
+                  </strong>
+                </div>
+                <div>
+                  <span className="label">Positions</span>
+                  <strong>
+                    {snapshot
+                      ? (paper?.open_positions ?? snapshot.open_count ?? '—')
+                      : '—'}
+                  </strong>
+                </div>
+              </div>
+              <p className="mig-engine-note">
+                Simulator book only. Paper entries OFF while the MT5
+                route above is armed is normal — the route owns trading.
+              </p>
+            </section>
           </div>
         </div>
 
@@ -215,7 +339,7 @@ export default function MiG() {
           <input
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
-            placeholder="Ask 'status', or 'pause entries'"
+            placeholder="Ask 'status', 'sell gold', or 'pause entries'"
             aria-label="Message MiG"
             disabled={busy}
           />

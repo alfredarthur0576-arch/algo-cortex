@@ -925,14 +925,142 @@ def _mig_snapshot(now=None):
         except Exception:
             continue
 
+    # MT5 demo route block (dashboard clarity): the route is a SEPARATE
+    # engine from the paper autopilot above. `entries_enabled`/`state`/
+    # `open_count` in this snapshot describe the PAPER engine only; while
+    # the route is armed the paper autopilot is off by design. This block
+    # lets the dashboard show both engines, labelled, instead of one
+    # misleading overall word. Read-only; route.status() does not connect
+    # to a terminal while unarmed.
+    mt5_route_block = {
+        "armed": False,
+        "state": "OFF",
+        "send_ready": False,
+        "send_reason_short": "route OFF",
+        "send_reason": "MT5 demo route is OFF.",
+        "strategies": {},
+        "strategy_tag": getattr(config, "STRATEGY_VERSION_TAG", ""),
+        "live_logic_version": getattr(config, "LIVE_LOGIC_VERSION", ""),
+        "open_positions": None,
+        "bot_positions": None,
+        "last_signals": {},
+    }
+    try:
+        from core import entry_strategy as _entry_strategy
+        from execution.mt5_autopilot import (
+            get_route as _get_route_snapshot,
+            route_canonicals as _route_canonicals_snapshot)
+
+        _route_snapshot = _get_route_snapshot()
+        _rstatus_snapshot = _route_snapshot.status() or {}
+        _risk_snapshot = _rstatus_snapshot.get("risk") or {}
+        _armed_snapshot = bool(
+            _rstatus_snapshot.get("armed")
+            or _route_snapshot.is_armed())
+        _halted_snapshot = False
+        try:
+            _halted_snapshot = bool(
+                (_route_snapshot.ledger.state or {}).get("halted"))
+        except Exception:
+            _halted_snapshot = False
+        _demo_verified_snapshot = False
+        try:
+            from execution import selector as _selector_snapshot
+
+            _sel_snapshot = _selector_snapshot.status() or {}
+            _demo_verified_snapshot = bool(
+                (((_sel_snapshot.get("backends") or {}).get("mt5") or {})
+                 .get("demo_verified")))
+        except Exception:
+            _demo_verified_snapshot = False
+        _dry_snapshot = bool(getattr(config, "DRY_RUN", False))
+        _send_ready_snapshot = bool(
+            _armed_snapshot
+            and getattr(config, "MT5_ENABLED", False)
+            and _demo_verified_snapshot
+            and not _dry_snapshot
+            and not _halted_snapshot)
+        if _send_ready_snapshot:
+            _reason_short_snapshot = "route armed, demo verified"
+            _reason_snapshot = (
+                "Auto route armed and demo verified — MiG can send "
+                "orders to MT5 (demo).")
+        elif _halted_snapshot:
+            _reason_short_snapshot = "route halted"
+            _reason_snapshot = "Route is halted — clear the halt first."
+        elif _dry_snapshot:
+            _reason_short_snapshot = "dry run on"
+            _reason_snapshot = "Dry run is ON — orders are never sent."
+        elif not getattr(config, "MT5_ENABLED", False):
+            _reason_short_snapshot = "MT5 disabled in config"
+            _reason_snapshot = "MT5_ENABLED is False in the running process."
+        elif _armed_snapshot and not _demo_verified_snapshot:
+            _reason_short_snapshot = "demo account not verified"
+            _reason_snapshot = (
+                "No verified demo account on the MT5 backend.")
+        else:
+            _reason_short_snapshot = "route OFF"
+            _reason_snapshot = "MT5 demo route is OFF."
+        _bot_list_snapshot = _risk_snapshot.get("bot_positions") or []
+        _all_list_snapshot = _risk_snapshot.get("all_positions") or (
+            _bot_list_snapshot)
+        _open_snapshot = _risk_snapshot.get("open_positions")
+        if _open_snapshot is None and _risk_snapshot:
+            _open_snapshot = len(_all_list_snapshot)
+        _strategies_snapshot = {}
+        for _canon_snapshot in _route_canonicals_snapshot():
+            try:
+                _strategies_snapshot[_canon_snapshot] = (
+                    _entry_strategy.active(_canon_snapshot))
+            except Exception:
+                continue
+        _last_signals_snapshot = {}
+        for _canon_snapshot, _row_snapshot in decisions.items():
+            _last_signals_snapshot[_canon_snapshot] = {
+                "decision": _row_snapshot.get("decision"),
+                "blocking_rule": _row_snapshot.get("blocking_rule"),
+                "reason": str(
+                    _row_snapshot.get("reason")
+                    or ((_row_snapshot.get("reasons") or [None])[0])
+                    or "")[:240],
+            }
+        mt5_route_block = {
+            "armed": _armed_snapshot,
+            "state": "ARMED" if _armed_snapshot else "OFF",
+            "send_ready": _send_ready_snapshot,
+            "send_reason_short": _reason_short_snapshot,
+            "send_reason": _reason_snapshot,
+            "strategies": _strategies_snapshot,
+            "strategy_tag": getattr(config, "STRATEGY_VERSION_TAG", ""),
+            "live_logic_version": getattr(
+                config, "LIVE_LOGIC_VERSION", ""),
+            "open_positions": _open_snapshot,
+            "bot_positions": (
+                len(_bot_list_snapshot) if _risk_snapshot else None),
+            "last_signals": _last_signals_snapshot,
+        }
+    except Exception:
+        pass
+
+    paper_engine_block = {
+        "state": autopilot.state if autopilot.enabled else "OFF",
+        "entries_enabled": bool(autopilot.enabled),
+        "open_positions": len(positions),
+    }
+
     return {
         "engine_up": True,
         "now": now,
         "last_scan": getattr(scanner, "last_scan", None),
         "scan_interval": getattr(config, "SCAN_INTERVAL_SECONDS", None),
         "scanner_running": bool(getattr(scanner, "running", False)),
+        # Paper-engine fields (legacy names kept for chat/tests; the
+        # dashboard labels them PAPER ENGINE — see paper_engine below).
         "entries_enabled": bool(autopilot.enabled),
         "state": autopilot.state if autopilot.enabled else "OFF",
+        "paper_engine": paper_engine_block,
+        "mt5_route": mt5_route_block,
+        "live_logic_version": getattr(config, "LIVE_LOGIC_VERSION", ""),
         "focus": "XAUUSD",
         "prices": prices,
         "decisions": decisions,

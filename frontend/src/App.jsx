@@ -150,6 +150,58 @@ export default function App() {
 
   const safety = health.data?.safety || {};
   const mt5Send = sync.data?.mt5_send || {};
+
+  // One plain-English line under the banner answering "Is MiG trading?
+  // If not, why?" for whichever engine actually owns trading. The paper
+  // autopilot being paused while the MT5 demo route is armed is normal
+  // and must never read as "MiG is not trading".
+  const migStatus =
+    mig.data?.status && !mig.data.error ? mig.data.status : null;
+  const routeBlock = migStatus?.mt5_route || {};
+  const routeArmedLine = Boolean(
+    sync.data?.route_armed ||
+      health.data?.mt5_route?.state === 'ARMED' ||
+      routeBlock.armed
+  );
+  const tradingLine = (() => {
+    if (!mig.data && !sync.data && !health.data) {
+      return 'Is MiG trading? Checking both engines…';
+    }
+    if (routeArmedLine) {
+      const sendReady = mt5Send.ready ?? routeBlock.send_ready;
+      if (sendReady === false) {
+        return `Is MiG trading? Not yet — MT5 demo route is ARMED but cannot send: ${mt5Send.reason_short || routeBlock.send_reason_short || 'see banner above'}.`;
+      }
+      const rows = Object.entries(
+        migStatus?.decisions || routeBlock.last_signals || {}
+      );
+      const rowText = (row) =>
+        row?.reason || (Array.isArray(row?.reasons) ? row.reasons[0] : '') || '';
+      const qualifies = rows.some(
+        ([, row]) => row?.decision === 'SIGNAL' && !row?.blocking_rule
+      );
+      if (qualifies) {
+        return 'Is MiG trading? Yes — MT5 demo route ARMED and send-ready, and the latest signal qualifies (demo only, broker stop on every order).';
+      }
+      const belowSma200 = rows.filter(
+        ([, row]) => /not above/i.test(rowText(row)) && /SMA200|200-bar/.test(rowText(row))
+      );
+      if (rows.length && belowSma200.length === rows.length) {
+        const syms = rows.map(([sym]) => sym.replace('USD', '')).join(' and ');
+        return `Is MiG trading? Not yet — armed and waiting: C3 is long-only and needs a D1 close above the 200-day average; ${syms} ${rows.length > 1 ? 'are' : 'is'} both below ${rows.length > 1 ? 'theirs' : 'its'}.`;
+      }
+      const first = rows.find(([, row]) => rowText(row) || row?.blocking_rule);
+      if (first) {
+        const [sym, row] = first;
+        return `Is MiG trading? Not yet — armed and waiting: ${sym} ${rowText(row) || row.blocking_rule}`;
+      }
+      return 'Is MiG trading? Armed and send-ready (demo), waiting for the next scanner pass.';
+    }
+    if (tradingState === 'auto') {
+      return 'Is MiG trading? Paper engine only (simulator) — the MT5 demo route is OFF, so no demo orders will be sent.';
+    }
+    return 'Is MiG trading? No — MT5 demo route OFF and paper entries paused/manual. Nothing will be sent.';
+  })();
   const mt5Ready = Boolean(mt5Send.ready);
   const acct = account.data || {};
   const floating = acct.floating_profit ?? 0;
@@ -403,6 +455,9 @@ export default function App() {
               : ' — sizes halved'}
           </span>
         )}
+      </div>
+      <div className="trading-line" role="status">
+        {tradingLine}
       </div>
 
       {/* --- News and session strip.

@@ -44,12 +44,25 @@ def heartbeat(status, now=None):
     entries are paused, red when the engine is gone or the scanner has
     stopped reporting.
 
-    Precedence is deliberate and matches the instruction:
+    Two engines share this process and must never be collapsed into one
+    word. The PAPER engine's `entries_enabled` being False is the normal
+    state while the MT5 DEMO ROUTE is armed (the route owns trading then;
+    the paper autopilot stands down by design). So when the snapshot
+    carries an `mt5_route` block that is armed, the head answers for the
+    route: fresh scan + send-ready is GREEN even though paper entries
+    are off, and the caption says which engine it is describing. The
+    bare word "paused" only ever describes the paper engine, and only
+    when the route is OFF.
 
-      engine down   -> RED    nothing can be trusted, and no GPS on the face
-      entries paused -> AMBER  the operator's chosen state
-      stale/never    -> RED    the engine exists but is not scanning
-      fresh          -> GREEN  alive, blinking
+    Precedence:
+
+      engine down            -> RED    nothing can be trusted
+      route armed + stale    -> RED    scanner dead under an armed route
+      route armed + ready    -> GREEN  alive, blinking, caption names route
+      route armed, not ready -> AMBER  caption names route + reason short
+      paper entries paused   -> AMBER  (route OFF) operator's chosen state
+      stale/never            -> RED    the engine exists but is not scanning
+      fresh                  -> GREEN  alive, blinking
 
     The caption always carries the age when there is one, so amber cannot
     quietly hide a scanner that also stopped.
@@ -63,11 +76,34 @@ def heartbeat(status, now=None):
     if not status.get("engine_up"):
         return _result(RED, False, "MiG - OFF", age, "the engine is down")
 
+    route = status.get("mt5_route") or {}
+
+    if route.get("armed"):
+        if age is None:
+            return _result(RED, False, "MiG - OFF", age, "no scan has run")
+
+        if age >= ALIVE_WINDOW_SECONDS:
+            return _result(RED, False, "MiG - OFF", age, "no scan for %ds"
+                           % int(age))
+
+        if route.get("send_ready"):
+            return _result(
+                GREEN, True,
+                "MiG - alive, " + age_text + "; MT5 demo route ARMED",
+                age, "scanning; MT5 demo route armed and send-ready")
+
+        return _result(
+            AMBER, False,
+            "MiG - alive, " + age_text
+            + "; MT5 route ARMED, not send-ready: "
+            + str(route.get("send_reason_short") or "see route status"),
+            age, "scanning; MT5 route armed but not send-ready")
+
     if status.get("entries_enabled") is False:
         return _result(
             AMBER, False,
-            "MiG - paused, entries off, " + age_text,
-            age, "entries are paused",
+            "MiG - paused (paper entries off), MT5 route OFF, " + age_text,
+            age, "paper entries are paused; MT5 demo route is OFF",
         )
 
     if age is None:
@@ -77,7 +113,10 @@ def heartbeat(status, now=None):
         return _result(RED, False, "MiG - OFF", age, "no scan for %ds"
                        % int(age))
 
-    return _result(GREEN, True, "MiG - alive, " + age_text, age, "scanning")
+    return _result(
+        GREEN, True,
+        "MiG - alive, " + age_text + "; paper entries ON, MT5 route OFF",
+        age, "scanning; paper entries on, MT5 route OFF")
 
 
 def _result(state, blinking, caption, age, reason):

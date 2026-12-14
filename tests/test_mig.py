@@ -161,8 +161,9 @@ def test_fresh_scan_is_green_and_blinking():
 
     check("the head is green", beat["state"] == "green", beat["state"])
     check("it blinks", beat["blinking"] is True, str(beat["blinking"]))
-    check("the caption is the alive caption",
-          beat["caption"] == "MiG - alive, last scan 20s ago",
+    check("the caption is the alive caption, labelled by engine",
+          beat["caption"] == "MiG - alive, last scan 20s ago; "
+                             "paper entries ON, MT5 route OFF",
           beat["caption"])
     check("it carries the real age", beat["age_seconds"] == 20.0,
           str(beat["age_seconds"]))
@@ -220,6 +221,35 @@ def test_paused_entries_turn_the_head_amber():
           "last scan 20s ago" in beat["caption"], beat["caption"])
     check("and it says entries are off", "paused" in beat["caption"],
           beat["caption"])
+
+
+@test
+def test_armed_route_is_green_even_while_paper_entries_are_off():
+    # The live confusion this fixes: paper entries OFF is the normal
+    # state while the MT5 demo route is armed. The head must answer for
+    # the route, never with one overall word like "paused".
+    beat = mig_status.heartbeat(
+        _status(entries_enabled=False, mt5_route={
+            "armed": True, "send_ready": True,
+            "send_reason_short": "route armed, demo verified"}),
+        now=1_000_000.0)
+
+    check("armed route is green", beat["state"] == "green", beat["state"])
+    check("it blinks", beat["blinking"] is True)
+    check("caption names the MT5 route",
+          "MT5 demo route ARMED" in beat["caption"], beat["caption"])
+    check("caption never says paused for the paper engine",
+          "paused" not in beat["caption"], beat["caption"])
+
+    blocked = mig_status.heartbeat(
+        _status(entries_enabled=False, mt5_route={
+            "armed": True, "send_ready": False,
+            "send_reason_short": "route halted"}),
+        now=1_000_000.0)
+    check("armed but not send-ready is amber, not green",
+          blocked["state"] == "amber", blocked["state"])
+    check("and the caption gives the exact reason",
+          "route halted" in blocked["caption"], blocked["caption"])
 
 
 @test
@@ -350,9 +380,13 @@ def test_buy_now_refuses_and_names_the_blocking_gate():
     check("it is refused", reply["refused"] is True)
     check("it names the gate", "CONFIDENCE_BAR" in say, say)
     check("it says what the gate waits for", "waiting for" in say, say)
-    check("it states the limit",
-          "can't close or force a trade" in say, say)
-    check("and names the only two actions", "pause entries" in say, say)
+    check("it states what chat cannot do",
+          "cannot close a position" in say, say)
+    check("and offers the order path with confirmation",
+          "confirm" in say and "sell 0.01 XAUUSD stop" in say, say)
+    check("no stale cannot-trade blanket refusal remains",
+          "force a trade" not in say and "can't close or force" not in say,
+          say)
     check("nothing is executed", reply["execute"] is None)
     check("no action is offered", reply["action"] is None)
 
@@ -640,6 +674,18 @@ def test_a_confirmation_expires():
 
     check("an expired token executes nothing", late["execute"] is None)
     check("it says it expired", "expired" in late["say"], late["say"])
+    check("the offer carried an expiry for the dashboard countdown",
+          offer.get("expires_in_seconds") == 120
+          and offer.get("expires_at") == 1_000_000.0 + 120.0,
+          str({k: offer.get(k) for k in
+               ("expires_in_seconds", "expires_at")}))
+
+    order_offer = respond(
+        "sell 0.01 XAUUSD stop 3720 target 3650", _status(),
+        pending=_fresh_pending(), now=1_000_000.0)
+    check("a manual-order offer also carries its expiry",
+          order_offer.get("expires_at") == 1_000_000.0 + 120.0,
+          str(order_offer.get("expires_at")))
 
 
 @test

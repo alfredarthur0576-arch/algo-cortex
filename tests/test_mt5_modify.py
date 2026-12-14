@@ -100,21 +100,25 @@ with mock.patch.object(mt5_account, "demo_account",
           and abs(pos.sl - 3720.161) < 1e-9, str(res))
 
     # Widening a SELL stop (upwards) is refused, nothing sent.
-    fake.sent.clear()
-    res2 = backend.modify_stop(pos.ticket, 3730.0,
-                               reason="widen attempt")
-    check("widening a SELL stop is refused, nothing sent",
-          res2.ok is False and fake.sent == [], str(res2))
+    # (All calls stay inside the fake-terminal patch: previously
+    # res2-res4 ran against the real _mt5(), so the widen/remove
+    # checks passed for the wrong reason and tightening failed.)
+    with mock.patch.object(MT5Backend, "_mt5", lambda self: fake):
+        fake.sent.clear()
+        res2 = backend.modify_stop(pos.ticket, 3730.0,
+                                   reason="widen attempt")
+        check("widening a SELL stop is refused, nothing sent",
+              res2.ok is False and fake.sent == [], str(res2))
 
-    # Removing a stop is refused.
-    res3 = backend.modify_stop(pos.ticket, 0.0, reason="remove")
-    check("removing a stop is refused",
-          res3.ok is False and fake.sent == [], str(res3))
+        # Removing a stop is refused.
+        res3 = backend.modify_stop(pos.ticket, 0.0, reason="remove")
+        check("removing a stop is refused",
+              res3.ok is False and fake.sent == [], str(res3))
 
-    # Tightening further works (profit direction only).
-    res4 = backend.modify_stop(pos.ticket, 3715.0, reason="trail")
-    check("profit-direction tightening accepted",
-          res4.ok is True and abs(pos.sl - 3715.0) < 1e-9, str(res4))
+        # Tightening further works (profit direction only).
+        res4 = backend.modify_stop(pos.ticket, 3715.0, reason="trail")
+        check("profit-direction tightening accepted",
+              res4.ok is True and abs(pos.sl - 3715.0) < 1e-9, str(res4))
 
 print()
 print("=" * 64)

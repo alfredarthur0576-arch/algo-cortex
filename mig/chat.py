@@ -11,13 +11,16 @@ it says so; it never composes an answer from nothing.
 WHAT IT CAN DO
 --------------
 Answer: status, report, greeting, help.
-Act: pause entries, resume entries - each behind an explicit confirmation
-     token, single use, two-minute expiry.
-Refuse: everything else, including orders, risk changes, config changes and
+Act: pause entries, resume entries, and place manual orders by short
+     form ('sell gold', 'buy btc 0.01', or explicit stop/target) - each
+     behind an explicit confirmation, single use, two-minute expiry.
+     Bare 'yes' confirms only when exactly one proposal is pending.
+Refuse: everything else, including closing trades by chat, forced
+     entries without parameters, risk changes, config changes and
      backtests.
 
 `mig/actions.py` is the only place a confirmed action becomes an effect, and
-its allow-list is two entries long. `tests/test_mig.py` scans this file to
+its allow-list is three entries long. `tests/test_mig.py` scans this file to
 prove it never opens a file.
 """
 import re
@@ -281,6 +284,8 @@ def _order_offer(params, pending, now, status=None):
         "requires_confirmation": True,
         "token": token,
         "execute": None,
+        "expires_in_seconds": pending.ttl,
+        "expires_at": float(now or time.time()) + pending.ttl,
     }
 
 CONFIRM_RE = re.compile(r"^confirm\s+([0-9a-f]{4,16})$")
@@ -550,8 +555,8 @@ def _news_reply(status):
         lines.append("Nothing in the news layer would hold an entry back "
                      "right now.")
 
-    lines.append("News can only hold me back; it can never open or force a "
-                 "trade.")
+    lines.append("News can only hold me back; it never opens a trade "
+                 "on its own.")
 
     return " ".join(line for line in lines if line)
 
@@ -861,11 +866,14 @@ def _report_reply(status):
 
 def _trade_refusal(status):
     lines = [
-        "No. I can't close or force a trade, and I can't change risk "
-        "settings. I can pause entries, resume entries, or take a manual "
-        "order in this form: 'sell 0.01 XAUUSD stop 3720 target 3650' — "
-        "you confirm it with a token, and it passes the same manual "
-        "gates as the dashboard panel."
+        "I take manual orders in this form: 'sell 0.01 XAUUSD stop "
+        "3720 target 3650', or the short forms 'sell gold' / "
+        "'buy btc 0.01' (I propose a stop and target from H1 ATR when "
+        "you omit them). You confirm with a one-time code — or 'yes' "
+        "when only one proposal is pending — and the order passes the "
+        "same manual gates as the dashboard panel. From this chat I "
+        "cannot close a position, and I cannot change risk settings, "
+        "gates or config."
     ]
 
     row = latest_verdict(status)
@@ -881,7 +889,9 @@ def _forbidden_refusal():
         "I can't change that. MT5 routing, the live-account switch, risk "
         "settings, gates, thresholds, config and the ledger are not "
         "reachable from this chat. I can pause entries, resume entries, "
-        "report status, or summarise the session."
+        "take a manual order by short form ('sell gold'), report status, "
+        "or summarise the session. Fix: use the dashboard Control screen "
+        "for routing/risk changes."
     )
 
 
@@ -934,6 +944,8 @@ def _action_offer(action, status, pending, now):
         "requires_confirmation": True,
         "token": token,
         "execute": None,
+        "expires_in_seconds": pending.ttl,
+        "expires_at": float(now or time.time()) + pending.ttl,
     }
 
 
@@ -965,6 +977,8 @@ def respond(text, status, pending=None, now=None):
       action                 the action the person asked for, if any
       requires_confirmation  True while waiting for 'confirm <token>'
       token                  the token to confirm with
+      expires_in_seconds     proposal lifetime (dashboard countdown)
+      expires_at             proposal expiry, epoch seconds
       execute                set ONLY by a valid confirmation, and read by
                              the server, which then calls mig.actions.perform
     """
@@ -1191,7 +1205,7 @@ def respond(text, status, pending=None, now=None):
             "requires_confirmation": False, "token": None, "execute": None,
         }
 
-    # ---- the only two actions ----
+    # ---- the three actions: pause, resume, manual order ----
     for phrase in PAUSE_PHRASES:
         if command == phrase or command.startswith(phrase + " "):
             return _action_offer("pause_entries", status, pending, now)

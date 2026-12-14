@@ -608,6 +608,30 @@ all retcode 0 "Done" for XAU buy/sell + BTC buy; lab n/a
 (disabled). Zero forward trades at build time; C3 tag,
 detector and clock unchanged.
 
+## 2026-12-14 — Status clarity deployed (display/text only; -6 live for the first time)
+
+Owner round: restart safely (book flat), preflight, re-arm,
+confirm sync + version; explain/redesign the MiG strip into
+MT5 DEMO ROUTE vs PAPER ENGINE blocks; remove stale
+cannot-trade copy; expiring pending buttons with countdown;
+one plain-English "Is MiG trading?" line under the banner.
+No entry/exit logic, gate, frozen tag or clock touched.
+Root cause of the confusion: heartbeat/strip read only the
+paper autopilot (entries OFF = normal while the route is
+armed) and `can_reach_broker` is the live-account sense
+(always false on demo). Snapshot gained mt5_route +
+paper_engine blocks; heartbeat is GREEN for an armed,
+send-ready route. Stale phrase sweep over mig/ + frontend/src
+is clean. Live expiry proof: "sell gold" proposal button
+"Confirm manual order (115s left)" greyed to "Expired — ask
+MiG again" at 120s; never confirmed, no order placed.
+Deployed: version in use forward-test-6-chat-shortforms,
+preflight ready, route ARMED, sync green, positions 0,
+forward trades still 0. Tests: test_mig 186/186,
+test_entry_trace 8/8, test_reliability 65/65,
+test_dashboard_overlays 9/9, test_mt5_modify 4/4 (mock-scope
+test fix only).
+
 ## 2026-12-14 — Chat short-form orders built (06-chat); live proof plumbing-tagged
 
 Parser generalised (token scan: direction, optional lots

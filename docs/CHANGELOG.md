@@ -5,6 +5,36 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-14 — status clarity (deployed under forward-test-6-chat-shortforms)
+
+Display/text only; no entry/exit logic, gate, tag or clock
+changed, so LIVE_LOGIC_VERSION is unchanged. This restart is
+the first time the -6 version string runs live (the short-form
+build was proven under the -5 label before its bump).
+(1) MiG snapshot gained an `mt5_route` block (armed, send-ready
++ reason, per-symbol strategy, last signals, MT5 open/bot
+positions, strategy tag + logic version) and an explicit
+`paper_engine` block; legacy paper fields kept for chat/tests.
+Heartbeat now answers for the armed route: fresh scan +
+send-ready is GREEN ("MiG - alive, last scan Ns ago; MT5 demo
+route ARMED") even though paper entries are off; "paused" only
+ever describes the paper engine with the route OFF.
+(2) MiG strip redesigned into two labelled blocks, MT5 DEMO
+ROUTE and PAPER ENGINE; the confusing Broker/Live-account
+fields (live-account sense, always false on demo) removed.
+(3) Stale chat copy removed everywhere in mig/ + frontend:
+no "cannot open, close or force a trade" remains. Intro/help
+list status, report, pause/resume, and short-form manual
+orders with the confirm step.
+(4) Pending-action buttons now carry server expiry
+(expires_at/expires_in_seconds), show "(Ns left)", grey out
+disabled at expiry ("Expired — ask MiG again"), and label
+manual orders correctly. (5) One plain-English line under
+the banner always answers "Is MiG trading? If not, why?"
+from the live snapshot decisions + route send-readiness.
+Also fixed test_mt5_modify mock scope (test-only; logic was
+already correct, verified 4/4 inside the fake patch).
+
 ## 2026-12-14 — forward-test-5-entrytrace-chat
 
 Reason (owner goal: prove every entry path): (1) chat manual

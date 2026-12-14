@@ -1871,6 +1871,36 @@ input:focus, select:focus { border-color: var(--menu); }
 .mig-stats strong.up { color: var(--positive); }
 .mig-stats strong.down { color: var(--negative); }
 
+.mig-engine-blocks {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  flex: 1 1 520px;
+}
+
+.mig-engine-block {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px 12px 6px;
+  background: var(--surface-alt);
+}
+
+.mig-engine-block h3 {
+  margin: 0 0 6px;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+}
+
+.mig-engine-note {
+  margin: 6px 0 2px;
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--text-faint);
+  max-width: 340px;
+}
+
 .mig-chat {
   flex: 1;
   overflow-y: auto;
@@ -1914,6 +1944,12 @@ input:focus, select:focus { border-color: var(--menu); }
 }
 
 .mig-confirm { align-self: flex-start; }
+
+.mig-confirm.expired {
+  opacity: 0.45;
+  filter: grayscale(1);
+  cursor: not-allowed;
+}
 
 .mig-note {
   font-size: 10.5px;
@@ -1989,6 +2025,14 @@ input:focus, select:focus { border-color: var(--menu); }
 .mode-banner.red .dot { background: var(--negative, #b00020); }
 .mode-banner.red { background: rgba(176, 0, 32, 0.08); }
 .mode-banner-msg { opacity: 0.85; }
+
+/* Plain-English "Is MiG trading? If not, why?" line under the banner. */
+.trading-line {
+  padding: 5px 14px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border, #ddd);
+  background: var(--surface-alt);
+}
 
 @media (prefers-reduced-motion: reduce) {
   .mig-head.blink .mig-eyes { animation: none; }

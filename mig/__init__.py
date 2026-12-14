@@ -6,7 +6,8 @@ Three pieces, each with one job:
     mig.status   derive the heartbeat and read the latest verdict from a
                  snapshot the server already has in memory
     mig.chat     turn one message into one reply, with no I/O at all
-    mig.actions  the only two effects the front door can have
+    mig.actions  the only three effects the front door can have
+                 (pause entries, resume entries, manual_order)
 
 `mig.audit` writes the action log. Nothing here reads `data/` or `storage/`.
 """
