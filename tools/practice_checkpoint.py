@@ -109,6 +109,109 @@ def _percentile(values, pct):
     return round(float(ordered[rank]), 3)
 
 
+def held_seconds(row):
+    exit_row = row.get("exit") or {}
+    try:
+        return float(exit_row.get("time")) - float(
+            row.get("entry_time") or 0)
+    except (TypeError, ValueError):
+        return None
+
+
+def first60_path(row, m1_bars):
+    """Bar-based price path over [entry, entry+60s] from M1 bars."""
+    if not m1_bars:
+        return None
+    entry_time = float(row.get("entry_time") or 0)
+    entry = float(row.get("entry_price") or 0)
+    if entry_time <= 0 or entry <= 0:
+        return None
+    window = [b for b in m1_bars
+              if float(b.get("time") or 0) + 60 >= entry_time
+              and float(b.get("time") or 0) <= entry_time + 60]
+    if not window:
+        return None
+    buy = str(row.get("direction") or "").upper() == "BUY"
+    risk_dist = abs(entry - float(row.get("stop") or entry)) or None
+    lo = min(float(b["low"]) for b in window)
+    hi = max(float(b["high"]) for b in window)
+    last_close = float(window[-1].get("close") or entry)
+    if buy:
+        adverse = entry - lo
+        favourable = hi - entry
+    else:
+        adverse = hi - entry
+        favourable = entry - lo
+    return {
+        "bars": len(window),
+        "low": lo, "high": hi, "last_close": last_close,
+        "adverse_R_60s": (round(adverse / risk_dist, 3)
+                          if risk_dist else None),
+        "favourable_R_60s": (round(favourable / risk_dist, 3)
+                             if risk_dist else None),
+        "close_move_R_60s": (round(
+            ((last_close - entry) if buy else (entry - last_close))
+            / risk_dist, 3) if risk_dist else None),
+    }
+
+
+def delay_study(rows, m1_bars):
+    """
+    What-if (proposal only): same entries delayed 1/2/5 minutes
+    after the H1 close, plain 1.5x/2.0x exits, M1 path. Entry
+    price = open of the M1 bar starting at close+delay, where
+    close = the minute floor of the original entry_time
+    (fills land ~2s after the close). Original risk/reward
+    distances are preserved around the delayed entry.
+    """
+    out = {}
+    if not m1_bars:
+        return out
+    by_time = {int(b["time"]): b for b in m1_bars}
+    for delay in (0, 60, 120, 300):
+        nets, rs, exits = [], [], {}
+        for row in rows:
+            entry_time = float(row.get("entry_time") or 0)
+            close_time = int(entry_time // 60) * 60
+            bar = by_time.get(close_time + delay)
+            if bar is None:
+                continue
+            delayed_entry = float(bar.get("open") or 0)
+            if delayed_entry <= 0:
+                continue
+            orig_entry = float(row.get("entry_price") or 0)
+            risk_dist = abs(orig_entry - float(row.get("stop") or 0))
+            reward_dist = abs(float(row.get("target") or 0)
+                              - orig_entry)
+            if risk_dist <= 0 or reward_dist <= 0:
+                continue
+            buy = str(row.get("direction") or "").upper() == "BUY"
+            shifted = dict(row)
+            shifted["entry_price"] = delayed_entry
+            shifted["entry_time"] = close_time + delay + 1
+            shifted["stop"] = (delayed_entry - risk_dist if buy
+                               else delayed_entry + risk_dist)
+            shifted["target"] = (delayed_entry + reward_dist if buy
+                                 else delayed_entry - reward_dist)
+            sim = simulate_plain(shifted, m1_bars, span_seconds=60)
+            if sim is None:
+                continue
+            exits[sim["exit"]] = exits.get(sim["exit"], 0) + 1
+            if sim.get("resolved"):
+                nets.append(sim["net"])
+                if sim.get("r") is not None:
+                    rs.append(sim["r"])
+        out[str(delay // 60) + "min"] = {
+            "n_resolved": len(nets),
+            "avg_net_usd": (round(sum(nets) / len(nets), 2)
+                            if nets else None),
+            "total_net_usd": round(sum(nets), 2),
+            "avg_r": (round(sum(rs) / len(rs), 3) if rs else None),
+            "exit_mix": exits,
+        }
+    return out
+
+
 def stats_for(rows):
     nets = [float((r.get("exit") or {}).get("net") or 0) for r in rows]
     wins = [n for n in nets if n > 0]
@@ -135,6 +238,10 @@ def stats_for(rows):
     for row in rows:
         bucket = classify_exit(row)
         buckets[bucket] = buckets.get(bucket, 0) + 1
+    held = sorted(v for v in (held_seconds(r) for r in rows)
+                  if v is not None)
+    stop_outs = buckets.get("broker SL", 0) \
+        + buckets.get("BE/trail stop", 0)
     return {
         "n": len(rows),
         "wins": len(wins),
@@ -156,10 +263,33 @@ def stats_for(rows):
                   "p90": _percentile(mfe_r, 90), "n": len(mfe_r)},
         "mae_atr_p50": _percentile(mae_atr, 50),
         "mfe_atr_p50": _percentile(mfe_atr, 50),
+        "held_seconds": {
+            "n": len(held),
+            "min": round(held[0], 1) if held else None,
+            "p50": _percentile(held, 50),
+            "p90": _percentile(held, 90),
+            "max": round(held[-1], 1) if held else None,
+            "share_le_60s_pct": (round(
+                sum(1 for v in held if v <= 60) / len(held) * 100.0, 2)
+                if held else None),
+            "share_le_5min_pct": (round(
+                sum(1 for v in held if v <= 300) / len(held) * 100.0, 2)
+                if held else None),
+            "buckets": {
+                "<60s": sum(1 for v in held if v < 60),
+                "1-5min": sum(1 for v in held if 60 <= v < 300),
+                "5-60min": sum(1 for v in held if 300 <= v < 3600),
+                ">60min": sum(1 for v in held if v >= 3600),
+            },
+        },
+        "stop_out_share_pct": (round(stop_outs / len(rows) * 100.0, 2)
+                               if rows else None),
+        "flag_loss_gt_5x_win": bool(avg_loss > 0 and avg_win > 0
+                                    and avg_loss > 5 * avg_win),
     }
 
 
-def simulate_plain(row, bars):
+def simulate_plain(row, bars, span_seconds=900):
     """
     Plain 1.5x/2.0x outcome for one entry: first touch of the
     ORIGINAL broker stop/target on the bar path (same-bar
@@ -187,7 +317,7 @@ def simulate_plain(row, bars):
     last_close = None
     for bar in bars:
         bar_time = float(bar.get("time") or 0)
-        if bar_time + 900 <= entry_time:
+        if bar_time + span_seconds <= entry_time:
             continue
         if bar_time > horizon:
             break
@@ -293,6 +423,7 @@ def load_rows():
     except Exception:
         pass
     audit_reasons = {}
+    audit_spreads = {}
     try:
         import glob as _glob
 
@@ -310,15 +441,32 @@ def load_rows():
                         event = json.loads(line)
                     except Exception:
                         continue
-                    if event.get("event") not in (
+                    if event.get("event") == "route_filled":
+                        fticket = (event.get("ticket")
+                                   or (event.get("extra") or {})
+                                   .get("ticket"))
+                        fspread = (event.get("spread_points")
+                                   if event.get("spread_points")
+                                   is not None else
+                                   (event.get("extra") or {})
+                                   .get("spread_points"))
+                        if fticket is not None and fspread is not None:
+                            audit_spreads[int(fticket)] = fspread
+                    elif event.get("event") in (
                             "practice_action", "route_close_any"):
-                        continue
-                    ticket = (event.get("ticket")
-                              or (event.get("extra") or {}).get("ticket"))
-                    reason = (event.get("reason")
-                              or (event.get("extra") or {}).get("reason"))
-                    if ticket is not None and reason:
-                        audit_reasons[int(ticket)] = str(reason)
+                        ticket = (event.get("ticket")
+                                  or (event.get("extra") or {})
+                                  .get("ticket"))
+                        reason = (event.get("reason")
+                                  or (event.get("extra") or {})
+                                  .get("reason") or "")
+                        # Only close actions carry an exit reason;
+                        # modify actions (BE/trail) must not
+                        # override a broker-SL exit classification.
+                        if ticket is not None and (
+                                "EXIT" in str(reason).upper()
+                                or "FLATTEN" in str(reason).upper()):
+                            audit_reasons[int(ticket)] = str(reason)
     except Exception:
         audit_reasons = {}
 
@@ -330,6 +478,10 @@ def load_rows():
         audit_reason = audit_reasons.get(int(row.get("ticket") or 0))
         if audit_reason:
             row["_audit_reason"] = audit_reason
+        if row.get("_spread_points") is None:
+            aspread = audit_spreads.get(int(row.get("ticket") or 0))
+            if aspread is not None:
+                row["_spread_points"] = aspread
     return rows
 
 
@@ -354,9 +506,23 @@ def cost_summary(rows):
     }
 
 
-def build_report(rows, bars):
+def build_report(rows, bars, m1_bars=None):
     stats = stats_for(rows)
     comparison = compare(rows, bars) if rows else None
+    delays = delay_study(rows, m1_bars) if m1_bars else {}
+    trade_records = []
+    for row in rows:
+        trade_records.append({
+            "ticket": row.get("ticket"),
+            "direction": row.get("direction"),
+            "entry_kind": (row.get("context") or {}).get("entry_kind"),
+            "spread_points": row.get("_spread_points"),
+            "held_seconds": held_seconds(row),
+            "exit_bucket": classify_exit(row),
+            "first60": first60_path(row, m1_bars) if m1_bars else None,
+            "net": (row.get("exit") or {}).get("net"),
+            "r": _r_of(row),
+        })
     verdict = None
     if comparison:
         verdict = (
@@ -376,6 +542,8 @@ def build_report(rows, bars):
         "costs": cost_summary(rows),
         "comparison_plain_1p5_2p0": comparison,
         "verdict": verdict,
+        "delay_study_m1": delays,
+        "trade_records": trade_records,
     }
 
 
@@ -405,6 +573,41 @@ def _print(report):
              stats["mfe_r"]["p50"], stats["mfe_r"]["p90"]))
     print("MAE/MFE p50 (ATR): %s / %s"
           % (stats["mae_atr_p50"], stats["mfe_atr_p50"]))
+    held = stats.get("held_seconds") or {}
+    print("Time held: min %ss p50 %ss p90 %ss max %ss | closed "
+          "<=60s: %s%% | <=5min: %s%% | buckets %s"
+          % (held.get("min"), held.get("p50"), held.get("p90"),
+             held.get("max"), held.get("share_le_60s_pct"),
+             held.get("share_le_5min_pct"), held.get("buckets")))
+    print("Stop-out share (broker SL + BE/trail): %s%%"
+          % stats.get("stop_out_share_pct"))
+    if stats.get("flag_loss_gt_5x_win"):
+        print("FLAG: average loss ($%.2f) is more than 5x average "
+              "win ($%.2f)" % (stats["avg_loss_usd"],
+                               stats["avg_win_usd"]))
+    print("Per-trade records (spread pts at entry; stops_level "
+          "measured at report time in JSON meta):")
+    for rec in report.get("trade_records") or []:
+        f60 = rec.get("first60") or {}
+        print("  ticket %s %s (%s) spread=%s held=%ss bucket=%s "
+              "net=%s R=%s first60 advR=%s favR=%s closeR=%s"
+              % (rec.get("ticket"), rec.get("direction"),
+                 rec.get("entry_kind"), rec.get("spread_points"),
+                 rec.get("held_seconds"), rec.get("exit_bucket"),
+                 rec.get("net"), rec.get("r"),
+                 f60.get("adverse_R_60s"), f60.get("favourable_R_60s"),
+                 f60.get("close_move_R_60s")))
+    delays = report.get("delay_study_m1") or {}
+    if delays:
+        print("What-if delayed entries (M1, plain 1.5x/2.0x, "
+              "proposal only):")
+        for label in ("0min", "1min", "2min", "5min"):
+            d = delays.get(label)
+            if d:
+                print("  delay %s: resolved %d avg $%s (total $%s) "
+                      "avgR %s exits %s"
+                      % (label, d["n_resolved"], d["avg_net_usd"],
+                         d["total_net_usd"], d["avg_r"], d["exit_mix"]))
     comp = report["comparison_plain_1p5_2p0"]
     if comp:
         print("Plain 1.5x/2.0x simulation (same entries, resolved "
@@ -423,15 +626,34 @@ def main(argv=None):
     args = parser.parse_args(argv)
     rows = load_rows()
     bars = []
+    m1_bars = []
     try:
         from data import history as _history
 
         bars = _history.read_rows("XAUUSD", "M15") or []
         if not bars:
             bars = _history.read_rows("XAUUSD", "H1") or []
+        m1_bars = _history.read_rows("XAUUSD", "M1") or []
     except Exception:
         bars = []
-    report = build_report(rows, bars)
+        m1_bars = []
+    report = build_report(rows, bars, m1_bars=m1_bars)
+    # Broker spec measured at report time (stops/freeze levels
+    # are symbol facts; assumed stable - stated, not hidden).
+    try:
+        import MetaTrader5 as _mt5
+
+        _mt5.initialize()
+        _info = _mt5.symbol_info("XAUUSDz")
+        report["broker_spec_at_report"] = {
+            "point": _info.point,
+            "stops_level_points": _info.trade_stops_level,
+            "freeze_level_points": _info.trade_freeze_level,
+            "spread_points_now": _info.spread,
+        }
+        _mt5.shutdown()
+    except Exception as error:
+        report["broker_spec_at_report"] = {"error": str(error)}
     if args.json:
         print(json.dumps(report, indent=1, default=str))
     else:

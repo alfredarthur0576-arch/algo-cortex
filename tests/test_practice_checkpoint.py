@@ -18,8 +18,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from tools.practice_checkpoint import (
-    _is_checkpoint_row, build_report, classify_exit, simulate_plain,
-    stats_for)
+    _is_checkpoint_row, build_report, classify_exit, delay_study,
+    first60_path, simulate_plain, stats_for)
 
 _results = {"pass": 0, "fail": 0}
 
@@ -165,6 +165,52 @@ check("owner_close tag excluded from checkpoint population",
 _ok_row = row(33, "SELL", 4000, 4020, 3960, 4010, "broker stop loss", -6.44)
 check("ordinary closed practice row stays in the population",
       _is_checkpoint_row(_ok_row) is True)
+
+
+# --- diagnostics: held time, first-60s, delay study, flags -------------
+_diag_rows = [
+    row(41, "SELL", 4000, 4020, 3960, 3998, "broker stop loss", 2.0),
+    row(42, "BUY", 4000, 3980, 4040, 3980, "broker stop loss", -20.0),
+]
+_diag_rows[0]["entry_time"] = 1000002
+_diag_rows[0]["exit"]["time"] = 1000002 + 45        # 45s hold
+_diag_rows[1]["entry_time"] = 1000002
+_diag_rows[1]["exit"]["time"] = 1000002 + 7200      # 2h hold
+_dstats = stats_for(_diag_rows)
+check("held<=60s share 50% and <=5min share 50%",
+      _dstats["held_seconds"]["share_le_60s_pct"] == 50.0
+      and _dstats["held_seconds"]["share_le_5min_pct"] == 50.0,
+      str(_dstats["held_seconds"]))
+check("stop-out share counts broker SL exits",
+      _dstats["stop_out_share_pct"] == 100.0, str(_dstats))
+check("avg loss >5x avg win flags",
+      _dstats["flag_loss_gt_5x_win"] is True, str(_dstats))
+
+_m1 = [
+    {"time": 1000000, "open": 4001, "high": 4003, "low": 3998,
+     "close": 4000},
+    {"time": 1000060, "open": 4000, "high": 4001, "low": 3990,
+     "close": 3992},
+    {"time": 1000120, "open": 3992, "high": 3995, "low": 3985,
+     "close": 3988},
+    {"time": 1000180, "open": 3988, "high": 3990, "low": 3975,
+     "close": 3980},
+    {"time": 1000240, "open": 3980, "high": 3985, "low": 3970,
+     "close": 3975},
+    {"time": 1000300, "open": 3975, "high": 3980, "low": 3965,
+     "close": 3970},
+]
+_f60 = first60_path(_diag_rows[0], _m1)
+check("first-60s path computed from M1 bars",
+      _f60 is not None and _f60["bars"] >= 1
+      and _f60["low"] == 3990 and _f60["high"] == 4003, str(_f60))
+
+_delays = delay_study([_diag_rows[1]], _m1)
+check("delay study returns 0/1/2/5min buckets",
+      set(_delays) == {"0min", "1min", "2min", "5min"}, str(_delays))
+check("delayed BUY entries reach neither TP in falling M1 path "
+      "(SL/unresolved mix reported, no crash)",
+      all("n_resolved" in v for v in _delays.values()), str(_delays))
 
 
 print()

@@ -5,6 +5,33 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-14 — practice diagnostics round (measurement only, no live change)
+
+Root-caused ticket 669316629 "position_modify did not
+verify": XAUUSDz stops_level=0 / freeze_level=0 (measured
+live); candidate distance at send ~1-2 price units in a
+fast first minute (M1 13:00 bar 3711.608 high -> 3707.222
+low); broker never applied the SL within the 3s verify
+poll and the order_send retcode/comment is not logged
+(backend ignores `sent`) - timing race at the candidate
+level + observability bug, NOT stops/freeze distance.
+Same SLTP path verified same-second at 12:00 on
+669055648. Retry: manager re-attempts BE each pass by
+design, but here the giveback close landed 0.2s after the
+refusal and the candidate was crossed - retry window gone.
+Proposals (not built): log sent retcode/comment + distance
+at modify; batch for a flat deploy.
+Checkpoint tool gained: per-trade records (entry spread
+from audit, stops_level measured at report time, held
+seconds, exit bucket, first-60s M1 path), held-time
+distribution + <=60s/<=5min shares, stop-out share,
+avg-loss>5x-win flag, and the M1 delayed-entry (0/1/2/5m)
+what-if study. Live preliminary: 2/30 closed, both <60s,
+BE/trail 1 + single giveback 1, stop-out share 50%, no
+losses yet (flag N/A, break-even win rate undefined).
+Delay study: identical resolved outcome at all delays
+(n=1 resolved). No live logic changed; no restart taken.
+
 ## 2026-12-14 — practice-3-neutral-fallback (deadline check + neutral fallback)
 
 Deployed flat before the 13:00 H1 close (no decision lost).
