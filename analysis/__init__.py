@@ -596,6 +596,30 @@ def analyse_instrument(canonical, resolution=None, timeframes=None,
         if _active_name == "ema_cross":
             ema_cross = entry_block
 
+    # 200-day regime (display honesty: structure trend and the
+    # long-average regime are different statements and both are
+    # shown — see the Trend & Alignment panel).
+    _regime200 = None
+    try:
+        _now_ts = int(time.time())
+        _d1_closed = [b for b in (candles_by_timeframe.get("D1") or [])
+                      if int(b["time"]) + 86400 <= _now_ts]
+        if len(_d1_closed) >= 200:
+            _closes = [float(b["close"])
+                       for b in _d1_closed[-200:]]
+            _sma200 = sum(_closes) / len(_closes)
+            _last_close = _closes[-1]
+            _regime200 = {
+                "close": _last_close,
+                "sma200": round(_sma200, 3),
+                "above": _last_close > _sma200,
+                "label": ("bull regime (price above 200-day average)"
+                          if _last_close > _sma200 else
+                          "bear regime (price below 200-day average)"),
+            }
+    except Exception:
+        _regime200 = None
+
     result = {
         "canonical": canonical,
         "label": bundle["label"],
@@ -631,6 +655,7 @@ def analyse_instrument(canonical, resolution=None, timeframes=None,
         "entry_strategy": entry_block,
         "donchian_c3": entry_block
         if _active_name == "donchian_c3" else None,
+        "regime200": _regime200,
         "timestamp": int(time.time()),
     }
 

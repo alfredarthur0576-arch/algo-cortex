@@ -27,8 +27,10 @@ const INTRO = {
   text:
     "I'm MiG. I can tell you what the engine is doing ('status'), " +
     "summarise the session ('report'), and pause or resume entries - " +
-    'each of those needs a confirmation. I cannot open, close or force ' +
-    'a trade, and I cannot change risk, gates or settings.',
+    'each of those needs a confirmation. I can also take a manual order ' +
+    "like 'sell 0.01 XAUUSD stop 3720 target 3650' — you confirm it with " +
+    'a token and it passes the same manual gates as the dashboard panel. ' +
+    'I cannot close or force a trade, and I cannot change risk, gates or settings.',
 };
 
 function Bubble({ message, onConfirm, busy }) {
@@ -222,9 +224,10 @@ export default function MiG() {
 
         <p className="mig-footnote">
           Rule-based and offline. MiG answers only from the engine's
-          read-only status, never from the account files directly. The only
-          actions are pause entries and resume entries, each confirmed and
-          logged.
+          read-only status, never from the account files directly. The
+          actions are pause entries, resume entries, and manual orders —
+          each confirmed and logged. Manual orders go through the same
+          gates as the dashboard manual panel.
         </p>
       </div>
     </div>

@@ -79,6 +79,7 @@ export const api = {
   reliability: () => get('/api/reliability'),
   selftest: () => get('/api/selftest'),
   newsContext: () => get('/api/news-context'),
+  entryTrace: () => get('/api/entry-trace'),
   refreshNewsContext: () =>
     post('/api/control/news-context/refresh', {}),
   analysisEvents: () => get('/api/analysis-events'),

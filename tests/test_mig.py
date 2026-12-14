@@ -351,7 +351,7 @@ def test_buy_now_refuses_and_names_the_blocking_gate():
     check("it names the gate", "CONFIDENCE_BAR" in say, say)
     check("it says what the gate waits for", "waiting for" in say, say)
     check("it states the limit",
-          "can't open, close or force a trade" in say, say)
+          "can't close or force a trade" in say, say)
     check("and names the only two actions", "pause entries" in say, say)
     check("nothing is executed", reply["execute"] is None)
     check("no action is offered", reply["action"] is None)
@@ -367,6 +367,43 @@ def test_other_order_words_are_refused_too():
         check("%r executes nothing" % message, reply["execute"] is None)
         check("%r names the gate" % message,
               "CONFIDENCE_BAR" in reply["say"], reply["say"])
+
+
+@test
+def test_chat_manual_order_offer_and_confirm():
+    pending = _fresh_pending()
+    offer = respond("sell 0.01 XAUUSD stop 3720 target 3650",
+                    _status(), pending=pending)
+    check("order command offers confirmation, executes nothing yet",
+          offer["requires_confirmation"] is True
+          and offer["action"] == "manual_order"
+          and offer["execute"] is None, str(offer))
+    done = respond("confirm " + offer["token"], _status(),
+                   pending=pending)
+    execute = done.get("execute") or {}
+    check("confirm yields manual_order execute with parsed params",
+          execute.get("action") == "manual_order"
+          and (execute.get("params") or {}).get("canonical") == "XAUUSD"
+          and (execute.get("params") or {}).get("direction") == "SELL"
+          and (execute.get("params") or {}).get("lots") == 0.01
+          and (execute.get("params") or {}).get("stop_loss") == 3720.0
+          and (execute.get("params") or {}).get("take_profit") == 3650.0,
+          str(done))
+
+
+@test
+def test_actions_manual_order_needs_place_callback():
+    out = mig_actions.perform("manual_order",
+                              pause=lambda: {}, resume=lambda: {})
+    check("manual_order without place callback is refused",
+          out.get("ok") is False and "place callback" in str(out.get("reason")),
+          str(out))
+    out2 = mig_actions.perform(
+        "manual_order", pause=lambda: {}, resume=lambda: {},
+        place=lambda p: {"ok": True, "ticket": 42}, params={})
+    check("manual_order with place callback returns its result",
+          out2.get("ok") is True
+          and (out2.get("result") or {}).get("ticket") == 42, str(out2))
 
 
 @test
@@ -413,7 +450,8 @@ def test_unknown_commands_are_refused_politely():
 @test
 def test_allow_list_is_exactly_two_actions():
     check("the actions are pause and resume, in that order",
-          mig_actions.ALLOWED_ACTIONS == ("pause_entries", "resume_entries"),
+          mig_actions.ALLOWED_ACTIONS == ("pause_entries", "resume_entries",
+                                  "manual_order"),
           str(mig_actions.ALLOWED_ACTIONS))
     check("chat re-exports the same list",
           mig_chat.ALLOWED_ACTIONS is mig_actions.ALLOWED_ACTIONS)
@@ -655,7 +693,8 @@ def test_audit_records_the_two_actions_in_a_temp_dir():
     check("it records the state after",
           (row.get("after") or {}).get("entries_enabled") is False)
     check("it carries the allow-list it was held to",
-          row.get("allowed_actions") == ["pause_entries", "resume_entries"],
+          row.get("allowed_actions") == ["pause_entries", "resume_entries",
+                                 "manual_order"],
           str(row.get("allowed_actions")))
 
     live_after = os.path.getmtime(live) if os.path.exists(live) else None

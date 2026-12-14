@@ -5,6 +5,28 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-14 — forward-test-5-entrytrace-chat
+
+Reason (owner goal: prove every entry path): (1) chat manual
+orders — `sell 0.01 XAUUSD stop <p> target <p>` parses in
+mig/chat, offers a one-time confirmation token, and on
+confirm executes through core.manual.place_order_mt5 (same
+gates as dashboard panel). mig/actions gains a third action
+`manual_order` via injected place callback; pause/resume
+unchanged. Chat intro/help copy updated in backend + MiG
+view. (2) `/api/entry-trace` + Workspace "Why no trade?"
+panel: every auto-route gate in order per symbol with
+pass/fail/reason/fix hint, plus manual/chat/lab readiness.
+Read-only — derives from the scanner's latest decision,
+nothing re-evaluates or sends. (3) Trend & Alignment panel
+now shows structure and 200-day regime together (e.g.
+"UPTREND structure, but price is below the 200-day average:
+bear regime"). Frozen C3 detector/tag/clock unchanged;
+zero forward trades existed at build time. Verified live:
+manual-panel SELL and chat SELL demo orders filled with
+broker stops and closed (plumbing-tagged, excluded from
+forward evidence).
+
 ## 2026-12-14 — forward-test-4-adopted-on
 
 Owner confirmed placements; `ADOPTED_MANAGEMENT_ENABLED`

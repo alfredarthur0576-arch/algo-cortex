@@ -15,6 +15,7 @@ import os
 import time
 
 import config
+from mig.actions import ALLOWED_ACTIONS
 
 FILENAME = "mig_actions.jsonl"
 
@@ -42,7 +43,7 @@ def record(action, result, before=None, after=None, now=None, log_dir=None):
         "actor": "operator",
         "via": "MiG chat",
         "action": action,
-        "allowed_actions": ["pause_entries", "resume_entries"],
+        "allowed_actions": list(ALLOWED_ACTIONS),
         "ok": bool((result or {}).get("ok")),
         "state": (result or {}).get("state"),
         "enabled": (result or {}).get("enabled"),

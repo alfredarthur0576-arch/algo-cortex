@@ -67,6 +67,8 @@ export default function Workspace({ selected, onSelect, toast, reload }) {
 
   const sync = usePoll(api.syncStatus, 5000, []);
 
+  const entryTrace = usePoll(api.entryTrace, 10000, []);
+
   const closeOne = async (ticket) => {
     if (!window.confirm(`Close ticket ${ticket}?`)) return;
 
@@ -241,6 +243,21 @@ export default function Workspace({ selected, onSelect, toast, reload }) {
               <KV
                 k="Alignment (D1·2 + H4·2 + H1·1)/5"
                 v={data?.structure_multi?._alignment ?? '—'}
+              />
+              <KV
+                k="200-day regime"
+                v={
+                  data?.regime200
+                    ? `${data.structure_multi?.D1?.trend || '—'} structure, but price is ${data.regime200.above ? 'above' : 'below'} the 200-day average: ${data.regime200.above ? 'bull' : 'bear'} regime (SMA200 ${data.regime200.sma200})`
+                    : '—'
+                }
+                tone={
+                  data?.regime200
+                    ? data.regime200.above
+                      ? 'up'
+                      : 'down'
+                    : undefined
+                }
               />
               <KV k="Bias" v={data?.view?.bias || '—'} />
               <KV k="Grade" v={data?.view?.grade || '—'} />
@@ -432,6 +449,52 @@ export default function Workspace({ selected, onSelect, toast, reload }) {
               <Empty>
                 {sync.data?.message || 'MT5 book unavailable.'}
               </Empty>
+            )}
+          </Panel>
+
+          <Panel
+            title="Why no trade?"
+            subtitle="Every auto-route gate in order, per symbol — plus manual / chat / lab readiness. Read-only trace."
+          >
+            {entryTrace.error ? (
+              <div className="notice err">{entryTrace.error}</div>
+            ) : (
+              ['XAUUSD', 'BTCUSD'].map((sym) => {
+                const t = entryTrace.data?.symbols?.[sym];
+                const fb = t?.auto?.first_blocker;
+                return (
+                  <div className="col" key={sym} style={{ marginBottom: 12 }}>
+                    <div className="row spread">
+                      <span><b>{sym}</b></span>
+                      <span className={fb ? 'down' : 'up'}>
+                        {fb ? `blocked: ${fb.name}` : 'all gates pass'}
+                      </span>
+                    </div>
+                    {fb && (
+                      <div className="small">
+                        Reason: {fb.reason}
+                        {fb.hint ? ` Fix: ${fb.hint}` : ''}
+                      </div>
+                    )}
+                    <div className="col">
+                      {(t?.auto?.gates || []).map((g, i) => (
+                        <div className="row spread" key={i} title={g.reason || ''}>
+                          <span className="small">
+                            {g.status === 'pass' ? '✓' : g.status === 'fail' ? '✗' : g.status === 'skip' ? '–' : g.status === 'not_reached' ? '…' : '?'}
+                          </span>
+                          <span className="small" style={{ flex: 1 }}>{g.name}</span>
+                          <span className="small faint">{g.status}</span>
+                        </div>
+                      ))}
+                    </div>
+                    <div className="small faint">
+                      Manual panel: {t?.paths?.manual_panel?.ready ? 'ready' : 'blocked'} — {t?.paths?.manual_panel?.reason}
+                    </div>
+                    <div className="small faint">Chat: {t?.paths?.chat?.reason}</div>
+                    <div className="small faint">Lab: {t?.paths?.lab?.reason}</div>
+                  </div>
+                );
+              })
             )}
           </Panel>
 

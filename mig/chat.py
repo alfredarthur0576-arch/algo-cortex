@@ -118,6 +118,73 @@ TRADE_RE = re.compile(
     r"flatten|stop out|hedge)\b"
 )
 
+# Manual order command (owner-approved 2026-12-14): e.g.
+# "sell 0.01 XAUUSD stop 3720 target 3650". Parsed here, offered
+# with a confirmation token, executed server-side through the
+# same manual gates as the dashboard panel.
+ORDER_RE = re.compile(
+    r"^(buy|sell|long|short)\s+(\d+(?:\.\d+)?)\s+"
+    r"(gold|xau|xauusd|btc|bitcoin|btcusd)"
+    r"(?:\s+stop\s+(\d+(?:\.\d+)?))?"
+    r"(?:\s+target\s+(\d+(?:\.\d+)?))?$"
+)
+
+_ORDER_SYMBOLS = {
+    "gold": "XAUUSD", "xau": "XAUUSD", "xauusd": "XAUUSD",
+    "btc": "BTCUSD", "bitcoin": "BTCUSD", "btcusd": "BTCUSD",
+}
+
+
+def _parse_order_command(command):
+    match = ORDER_RE.match(command or "")
+    if not match:
+        return None
+    return {
+        "canonical": _ORDER_SYMBOLS[match.group(3)],
+        "direction": "BUY" if match.group(1) in ("buy", "long")
+        else "SELL",
+        "lots": float(match.group(2)),
+        "stop_loss": float(match.group(4)) if match.group(4) else None,
+        "take_profit": float(match.group(5)) if match.group(5) else None,
+    }
+
+
+def _order_offer(params, pending, now):
+    if pending is None:
+        return {
+            "say": (
+                "I can't take that order: no confirmation store is "
+                "available, so nothing can be confirmed safely. "
+                "Nothing was sent."),
+            "intent": "action", "refused": True, "action": None,
+            "requires_confirmation": False, "token": None,
+            "execute": None,
+        }
+    token = pending.issue(
+        {"kind": "manual_order", "params": params}, now=now)
+    bits = ["%s %s %s lot(s)" % (
+        params["direction"], params["lots"], params["canonical"])]
+    if params.get("stop_loss") is not None:
+        bits.append("stop %s" % params["stop_loss"])
+    if params.get("take_profit") is not None:
+        bits.append("target %s" % params["take_profit"])
+    return {
+        "say": (
+            "You are asking me to place a manual order: %s. It goes "
+            "through the same manual gates as the dashboard panel "
+            "(demo proof, broker stop required, daily loss cap) "
+            "only after you confirm. To confirm, reply 'confirm %s' "
+            "within %d seconds. Anything else changes nothing."
+            % (", ".join(bits), token, pending.ttl)
+        ),
+        "intent": "action",
+        "refused": False,
+        "action": "manual_order",
+        "requires_confirmation": True,
+        "token": token,
+        "execute": None,
+    }
+
 CONFIRM_RE = re.compile(r"^confirm\s+([0-9a-f]{4,16})$")
 
 FORBIDDEN_TRIGGERS = (
@@ -684,8 +751,11 @@ def _report_reply(status):
 
 def _trade_refusal(status):
     lines = [
-        "No. I can't open, close or force a trade, and I can't change risk "
-        "settings. My only two actions are pause entries and resume entries."
+        "No. I can't close or force a trade, and I can't change risk "
+        "settings. I can pause entries, resume entries, or take a manual "
+        "order in this form: 'sell 0.01 XAUUSD stop 3720 target 3650' — "
+        "you confirm it with a token, and it passes the same manual "
+        "gates as the dashboard panel."
     ]
 
     row = latest_verdict(status)
@@ -805,6 +875,22 @@ def respond(text, status, pending=None, now=None):
 
         if error:
             return _refused(error, "confirm", status)
+
+        if isinstance(action, dict) and action.get("kind") == "manual_order":
+            params = action.get("params") or {}
+
+            return {
+                "say": "Confirmed: placing manual order %s %s %s." % (
+                    params.get("direction"), params.get("lots"),
+                    params.get("canonical")),
+                "intent": "confirm",
+                "refused": False,
+                "action": "manual_order",
+                "requires_confirmation": False,
+                "token": None,
+                "execute": {"action": "manual_order",
+                            "params": params},
+            }
 
         label = ("pausing entries" if action == "pause_entries"
                  else "resuming entries")
@@ -957,6 +1043,11 @@ def respond(text, status, pending=None, now=None):
     for phrase in RESUME_PHRASES:
         if command == phrase or command.startswith(phrase + " "):
             return _action_offer("resume_entries", status, pending, now)
+
+    _order = _parse_order_command(command)
+
+    if _order:
+        return _order_offer(_order, pending, now)
 
     # ---- refusals, in the order that gives the most useful reason ----
     if TRADE_RE.search(command):

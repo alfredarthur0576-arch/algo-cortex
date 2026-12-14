@@ -587,6 +587,27 @@ build check). Entry commission on XAU deals observed
 −$0.11 per 0.01 lot (config assumes $0 — flagged, not
 changed; exit deals charged $0).
 
+## 2026-12-14 — Entry-path trace + chat manual orders built; plumbing proofs excluded
+
+Owner goal: prove every entry path + make non-entry reasons
+unmistakable. Built (forward-test-5-entrytrace-chat):
+`/api/entry-trace` (ordered auto gates with pass/fail/
+reason/hint from the scanner's latest decision + live route/
+guard state; manual/chat/lab readiness lines), Workspace
+"Why no trade?" panel, combined structure+200-day-regime
+badge. Chat gained manual orders via confirmation token
+delegating to the existing manual gates (mig/actions third
+action `manual_order`); previously chat refused all trades
+by design. Proofs (all demo, 0.01, SL/TP, all closed,
+plumbing/manual-tagged, excluded from forward evidence):
+manual panel SELL XAU ticket 668525379 filled @3693.864
+SL3728.96/TP3623.94; chat SELL XAU ticket 668530391 filled
+@3695.293 SL3729.65/TP3624.63 after `confirm <token>`.
+order_check (terminal, no send): auto/manual/chat shapes
+all retcode 0 "Done" for XAU buy/sell + BTC buy; lab n/a
+(disabled). Zero forward trades at build time; C3 tag,
+detector and clock unchanged.
+
 ## Preregistration — Track B analysis layer (2026-12-12, before building)
 
 Exact parameters for Items B-F and the Item H ablation. Frozen

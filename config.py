@@ -986,7 +986,7 @@ STRATEGY_VERSION_TAG = "c3_donchian_goldbtc_fwd1"
 # strategy version above). Bump on every live logic change and
 # record date + reason in docs/CHANGELOG.md. Shown in alerts
 # and on the dashboard.
-LIVE_LOGIC_VERSION = "forward-test-4-adopted-on"
+LIVE_LOGIC_VERSION = "forward-test-5-entrytrace-chat"
 
 # ---- Strategy mode per symbol (Master Brief Item 2) ----
 #

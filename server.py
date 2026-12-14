@@ -1468,6 +1468,353 @@ def _refresh_news_context():
     return summarise_once(prices=prices, alerter=alerter)
 
 
+_TRACE_HINTS = {
+    "STATE_CONSISTENCY": "Clear the paper state audit failure (Monitor panel) — entries block until the books agree.",
+    "PROVENANCE": "Wait for a fresh, identified live quote (terminal connected and ticking).",
+    "QUOTE_MISMATCH": "Scanner/decision quote mismatch — clears on the next scan.",
+    "NO_BIAS": "Strategy returned no usable direction.",
+    "SCORE_GATE": "Checklist score below threshold (checklist path only).",
+    "CONFLICT": "Wait for timeframes to stop fighting.",
+    "SESSION_FILTER": "Wait for market open + session window + acceptable spread (see sub-checks).",
+    "BASKET_COOLDOWN": "Wait for the post-basket cooldown to expire.",
+    "NO_QUOTE": "Quote feed must return a price first.",
+    "PLAN_OR_SIZING": "Fix plan inputs (entry/stop/target/lots) — see the reason.",
+    "MIN_LOT_RISK": "Minimum-lot risk exceeds the profile cap.",
+    "REWARD_RISK": "Target must give at least the minimum reward:risk (1.5R).",
+    "ENTRY_LOCATION": "Entry must not be into the level.",
+    "INTO_TREND": "Trade with the higher-timeframe structure.",
+    "REGIME_GATE": "Wait for a trending regime aligned with the direction.",
+    "QUALITY_CHECKLIST": "Setup must clear the quality floor and confidence bar.",
+    "DUPLICATE_SETUP": "This exact setup already traded — a new bar/setup is needed.",
+    "SAME_DIRECTION_MAX_OPEN": "Close a same-direction position or wait for one to close.",
+    "SESSION_TIME": "Wait for London/New York hours (08:00–22:00 UTC).",
+    "NO_SETUP": "Strategy produced no setup — see the strategy gate above.",
+}
+
+_TRACE_DECISION_ORDER = [
+    ("State consistency", "STATE_CONSISTENCY"),
+    ("Data provenance", "PROVENANCE"),
+    ("Direction", "NO_BIAS"),
+    ("Score gate", "SCORE_GATE"),
+    ("Timeframe conflict", "CONFLICT"),
+    ("Session & spread filter", "SESSION_FILTER"),
+    ("Basket cooldown", "BASKET_COOLDOWN"),
+    ("Quote available", "NO_QUOTE"),
+    ("Plan & sizing", "PLAN_OR_SIZING"),
+    ("Min-lot risk", "MIN_LOT_RISK"),
+    ("Reward:risk", "REWARD_RISK"),
+    ("Entry location", "ENTRY_LOCATION"),
+    ("Into trend", "INTO_TREND"),
+    ("Regime gate", "REGIME_GATE"),
+    ("Quality checklist", "QUALITY_CHECKLIST"),
+    ("Duplicate setup", "DUPLICATE_SETUP"),
+    ("Same-direction cap", "SAME_DIRECTION_MAX_OPEN"),
+    ("Session time", "SESSION_TIME"),
+]
+
+_TRACE_SKIPPED_ALT = {
+    "CONFLICT", "ENTRY_LOCATION", "INTO_TREND", "REGIME_GATE",
+    "QUALITY_CHECKLIST",
+}
+
+
+def _strategy_hint(reason):
+    text = str(reason or "")
+    if "not above SMA" in text or "not above" in text and "SMA" in text:
+        return ("Wait for a D1 close above the 200-bar SMA and "
+                "above the prior-55 high.")
+    if "expired" in text:
+        return "Signal expired — the next D1 close may produce a fresh one."
+    if "No Donchian breakout" in text or "has not broken" in text:
+        return ("Wait for a D1 close beyond the prior-55 high "
+                "(and above SMA200).")
+    if "already traded through" in text:
+        return "Setup is stale at the live quote — needs a fresh D1 close."
+    if "closed D1 bars" in text:
+        return "Broker D1 history must load (terminal connected, enough bars)."
+    return "Wait for the strategy's next qualifying bar."
+
+
+def _entry_trace_payload():
+    """
+    Per-symbol, per-path entry-gate trace (read-only).
+
+    Auto path gates are taken from the scanner's latest decision
+    (already evaluated this pass) plus live route/guard state —
+    nothing here places, modifies or evaluates an order.
+    """
+    from core import entry_strategy
+
+    symbols = {}
+    try:
+        from execution.mt5_autopilot import get_route, route_canonicals
+
+        route = get_route()
+        canonicals = list(route_canonicals())
+    except Exception:
+        route = None
+        canonicals = ["XAUUSD", "BTCUSD"]
+
+    try:
+        rstatus = route.status() if route is not None else {}
+    except Exception:
+        rstatus = {}
+    risk = (rstatus or {}).get("risk") or {}
+    ledger_state = {}
+    try:
+        ledger_state = route.ledger.state or {}
+    except Exception:
+        ledger_state = {}
+
+    selector_status = {}
+    try:
+        from execution import selector as _selector
+
+        selector_status = _selector.status() or {}
+    except Exception:
+        selector_status = {}
+    mt5_backend = (selector_status.get("backends") or {}).get("mt5") or {}
+
+    guard_snap = {}
+    try:
+        from core.reliability import get_reliability
+
+        guard_snap = get_reliability().guard.snapshot()
+    except Exception:
+        guard_snap = {}
+
+    ticks = {}
+    try:
+        book = _mt5_readonly_book()
+        if book.get("ok"):
+            ticks = book.get("ticks") or {}
+    except Exception:
+        ticks = {}
+
+    scanner = get_scanner()
+    halted = bool(ledger_state.get("halted"))
+    first_pending = bool(ledger_state.get("first_order")
+                         and not ledger_state.get("first_order_confirmed"))
+    dry_run = bool(getattr(config, "DRY_RUN", False))
+    trading_on = bool(getattr(config, "TRADING_ENABLED", False))
+    mt5_on = bool(getattr(config, "MT5_ENABLED", False))
+    demo_verified = bool(mt5_backend.get("demo_verified"))
+
+    for canonical in canonicals:
+        gates = []
+
+        def G(name, status, reason, hint=""):
+            gates.append({"name": name, "status": status,
+                          "reason": str(reason or ""), "hint": hint})
+
+        analysis = ((scanner.results or {}).get(canonical) or {}) \
+            if scanner is not None else {}
+        signal = analysis.get("signal") or {}
+        strat = (signal.get("entry_strategy")
+                 or analysis.get("entry_strategy")
+                 or signal.get("ema_cross")
+                 or analysis.get("ema_cross") or {})
+        strat_name = entry_strategy.active(canonical)
+
+        if not signal and not strat:
+            G("Strategy setup (%s)" % strat_name, "na",
+              "Scanner has not produced a decision for this symbol yet.",
+              "Wait for the next scanner pass.")
+        elif strat.get("ok"):
+            G("Strategy setup (%s)" % strat_name, "pass",
+              strat.get("reason") or "Setup qualifies.", "")
+        else:
+            G("Strategy setup (%s)" % strat_name, "fail",
+              strat.get("reason") or "No qualifying setup on the last closed bar.",
+              _strategy_hint(strat.get("reason")))
+
+        blocking = signal.get("blocking_rule")
+        decision = signal.get("decision")
+        filters = signal.get("filters") or {}
+        order_rules = [rule for _name, rule in _TRACE_DECISION_ORDER]
+        if blocking == "QUOTE_MISMATCH":
+            blocking_idx = order_rules.index("PROVENANCE")
+        elif blocking in order_rules:
+            blocking_idx = order_rules.index(blocking)
+        elif decision == "SIGNAL":
+            blocking_idx = len(order_rules)
+        else:
+            blocking_idx = None
+
+        for idx, (gate_name, rule) in enumerate(_TRACE_DECISION_ORDER):
+            if rule in _TRACE_SKIPPED_ALT and strat_name != "checklist":
+                G(gate_name, "skip",
+                  "Skipped — the alternate strategy owns this rule.",
+                  "")
+                continue
+            if blocking_idx is None:
+                G(gate_name, "na", "No decision recorded yet.",
+                  "Wait for the next scanner pass.")
+                continue
+            if idx < blocking_idx:
+                G(gate_name, "pass", "Passed on the latest scan.", "")
+            elif idx == blocking_idx:
+                reason = ""
+                if rule == "SESSION_FILTER":
+                    blocked_by = filters.get("blocked_by") or []
+                    sub = [c for c in (filters.get("checks") or [])
+                           if not c.get("pass")]
+                    reason = ("Blocked by %s. %s" % (
+                        ", ".join(blocked_by),
+                        "; ".join(str(c.get("reason") or "")
+                                  for c in sub[:2]))) \
+                        if blocked_by else "Session/spread filter refused."
+                    gates.append({
+                        "name": gate_name, "status": "fail",
+                        "reason": reason,
+                        "hint": _TRACE_HINTS.get(rule, ""),
+                        "checks": filters.get("checks") or [],
+                    })
+                    continue
+                reasons = signal.get("reasons") or []
+                reason = reasons[0] if reasons else (
+                    _TRACE_HINTS.get(rule, "Refused by this gate."))
+                G(gate_name, "fail", reason, _TRACE_HINTS.get(rule, ""))
+            else:
+                G(gate_name, "not_reached",
+                  "Not evaluated — an earlier gate refused.",
+                  _TRACE_HINTS.get(rule, ""))
+
+        armed = bool((rstatus or {}).get("armed"))
+        G("Auto route armed", "pass" if armed else "fail",
+          "Route is ARMED." if armed else
+          "Auto route is OFF — decisions are analysis/paper only.",
+          "Start the route from the dashboard banner/Control screen.")
+        G("MT5 enabled in process", "pass" if mt5_on else "fail",
+          "MT5_ENABLED is True in the running process." if mt5_on else
+          "MT5_ENABLED is False in the running process.",
+          "Arm the route (START flips it in-process).")
+        G("Demo account verified",
+          "pass" if demo_verified else "fail",
+          "Broker reports DEMO for the connected account."
+          if demo_verified else
+          "No verified demo account on the MT5 backend.",
+          "Log the terminal into the Exness demo account and enable Algo Trading.")
+        G("Dry run off", "fail" if dry_run else "pass",
+          "DRY_RUN is ON — orders are logged, never sent."
+          if dry_run else "Dry run is off.", "")
+        G("Ledger halt", "fail" if halted else "pass",
+          str(ledger_state.get("halt_reason") or "No halt recorded.")
+          if halted else "No halt recorded.",
+          "Clear the halt only after inspecting its reason (Control screen).")
+        G("First-order hold",
+          "fail" if first_pending else "pass",
+          "First fill is held for operator confirmation — no second entry until confirmed."
+          if first_pending else "No held first order.", 
+          "Confirm the first ticket in the dashboard (CONFIRM FIRST ORDER).")
+        loss_used = risk.get("loss_used")
+        loss_limit = risk.get("loss_limit")
+        if loss_used is None or loss_limit is None:
+            G("Daily loss cap", "na", "Risk snapshot unavailable.",
+              "Route status must be readable (terminal connected).")
+        else:
+            G("Daily loss cap",
+              "pass" if float(loss_used) < float(loss_limit) else "fail",
+              "Used $%s of $%s (4%% of day-start balance)."
+              % (round(float(loss_used), 2), round(float(loss_limit), 2)),
+              "Wait for the next UTC day (cap resets at midnight).")
+        trades_today = risk.get("trades_today")
+        trades_cap = int(getattr(config, "MT5_ROUTE_MAX_DAILY_TRADES", 40))
+        if trades_today is None:
+            G("Daily trades cap", "na", "Risk snapshot unavailable.", "")
+        else:
+            G("Daily trades cap",
+              "pass" if int(trades_today) < trades_cap else "fail",
+              "%s of %s trades today." % (trades_today, trades_cap),
+              "Wait for the next UTC day.")
+        streak = risk.get("consecutive_losses")
+        streak_cap = int(getattr(config, "MAX_CONSECUTIVE_LOSSES", 4))
+        if streak is None:
+            G("Consecutive-loss streak", "na", "Risk snapshot unavailable.", "")
+        else:
+            G("Consecutive-loss streak",
+              "pass" if int(streak) < streak_cap else "fail",
+              "%s consecutive losses (cap %s)." % (streak, streak_cap),
+              "Wait for the next UTC day.")
+        open_count = risk.get("open_count")
+        pos_cap = int(getattr(config, "MT5_ROUTE_MAX_POSITIONS", 40))
+        if open_count is None:
+            G("Position cap", "na", "Risk snapshot unavailable.", "")
+        else:
+            G("Position cap",
+              "pass" if int(open_count) < pos_cap else "fail",
+              "%s bot position(s) open (cap %s)." % (open_count, pos_cap),
+              "Close a bot position first.")
+        dd_tier = guard_snap.get("tier") or "green"
+        if guard_snap.get("red_paused"):
+            G("Drawdown tier (entries)", "fail",
+              "RED tier — new entries paused (exits/stops unaffected).",
+              "Resume from the dashboard banner or Telegram /resume.")
+        elif dd_tier == "orange":
+            G("Drawdown tier (entries)", "pass",
+              "ORANGE — new sizes halved (alternate entries withheld at min lot).",
+              "No action needed; resume not required.")
+        else:
+            G("Drawdown tier (entries)", "pass",
+              "Tier %s (realised DD %.2f%%)."
+              % (dd_tier, float(guard_snap.get("dd_pct") or 0)), "")
+        tick = ticks.get(canonical) or {}
+        spread_pts = tick.get("spread_points")
+        if tick.get("bid") is None and tick.get("ask") is None:
+            G("Live spread (pre-send)", "na",
+              "No live tick for this symbol right now.",
+              "Terminal must be connected and the market open.")
+        elif canonical == "BTCUSD" and not spread_pts:
+            G("Live spread (pre-send)", "pass",
+              "Broker spread 0 (trial feed bid==ask) — priced at the "
+              "configured 5.0 floor; ceiling check still applies.", "")
+        else:
+            G("Live spread (pre-send)", "pass",
+              "Spread %s pts at the live tick." % spread_pts, "")
+
+        first_blocker = next((g for g in gates if g["status"] == "fail"),
+                             None)
+        manual_ready = bool(selector_status.get("current") == "mt5"
+                            and demo_verified and trading_on
+                            and not dry_run)
+        chat_ready = True
+        symbols[canonical] = {
+            "auto": {
+                "ready": first_blocker is None,
+                "first_blocker": first_blocker,
+                "gates": gates,
+                "decision": decision or "no decision yet",
+                "blocking_rule": blocking,
+            },
+            "paths": {
+                "manual_panel": {
+                    "ready": manual_ready,
+                    "reason": (
+                        "Trade view execution backend is MT5 Demo and demo-verified."
+                        if manual_ready else
+                        "Trade view backend is %s (paper after restart by design) — "
+                        "select MT5 Demo there; the direct manual panel (/api/manual/order) "
+                        "always targets MT5 demo through the same gates."
+                        % (selector_status.get("current") or "paper")),
+                },
+                "chat": {
+                    "ready": chat_ready,
+                    "reason": ("Chat manual orders work via confirmation token "
+                               "('sell 0.01 XAUUSD stop … target …' → confirm) "
+                               "through the same manual gates."),
+                },
+                "lab": {
+                    "ready": False,
+                    "reason": ("Gold intraday lab disabled "
+                               "(GOLD_INTRADAY_LAB_ENABLED=False); candidates "
+                               "not preregistered/passed GATES."),
+                },
+            },
+        }
+
+    return {"checked_at": time.time(), "symbols": symbols}
+
+
 def _reliability_payload():
     """Aggregated reliability snapshot for the dashboard (read-only)."""
     payload = {"checked_at": time.time()}
@@ -2725,6 +3072,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(_reliability_payload())
                 return
 
+            if path == "/api/entry-trace":
+                self._json(_entry_trace_payload())
+                return
+
             if path == "/api/news-context":
                 self._json(_news_context_payload())
                 return
@@ -3895,45 +4246,109 @@ class Handler(BaseHTTPRequestHandler):
             action = (execute or {}).get("action")
             before = {"entries_enabled": status.get("entries_enabled")}
 
-            outcome = mig_actions.perform(
-                action,
-                pause=lambda: _apply_paper_trading(False),
-                resume=lambda: _apply_paper_trading(True),
-            )
+            if action == "manual_order":
+                # Chat manual order (owner-approved): delegates to
+                # the SAME manual gates as the dashboard panel.
+                # No confirmation token = never reaches here (the
+                # execute dict only exists after a valid confirm).
+                _params = (execute or {}).get("params") or {}
 
-            after_status = _mig_snapshot()
+                def _place(p):
+                    return manual_engine.place_order_mt5(
+                        canonical=p.get("canonical"),
+                        direction=p.get("direction"),
+                        lots=p.get("lots"),
+                        stop_loss=p.get("stop_loss"),
+                        take_profit=p.get("take_profit"))
 
-            mig_audit.record(
-                action,
-                outcome.get("result") or {},
-                before=before,
-                after={"entries_enabled": after_status.get("entries_enabled")},
-            )
-
-            result = outcome.get("result") or {}
-
-            if outcome.get("ok") and isinstance(result, dict):
-                reply["say"] = "%s Entries are now %s." % (
-                    reply.get("say", "").strip(),
-                    "ON" if result.get("enabled") else "OFF",
+                outcome = mig_actions.perform(
+                    action,
+                    pause=lambda: _apply_paper_trading(False),
+                    resume=lambda: _apply_paper_trading(True),
+                    place=_place,
+                    params=_params,
                 )
-                reply["ok"] = bool(result.get("ok"))
+                after_status = _mig_snapshot()
+                result = outcome.get("result") or {}
+
+                mig_audit.record(
+                    action, result if isinstance(result, dict) else {},
+                    before=before,
+                    after={"entries_enabled":
+                           after_status.get("entries_enabled")},
+                )
+
+                if isinstance(result, dict) and result.get("ok"):
+                    reply["say"] = (
+                        "%s Placed ticket %s: %s %s lot(s) at %s, "
+                        "stop %s, target %s."
+                        % (reply.get("say", "").strip(),
+                           result.get("ticket"), result.get("direction"),
+                           result.get("lots"), result.get("entry"),
+                           result.get("stop_loss"),
+                           result.get("take_profit")))
+                    reply["ok"] = True
+                elif isinstance(result, dict) and (
+                        result.get("needs_confirmation")
+                        or result.get("needs_stop_proposal")):
+                    reply["say"] = (
+                        "%s Manual gate needs confirmation in the "
+                        "dashboard manual panel: %s"
+                        % (reply.get("say", "").strip(),
+                           result.get("reason") or "see panel"))
+                    reply["ok"] = False
+                else:
+                    reply["say"] = "%s %s" % (
+                        reply.get("say", "").strip(),
+                        outcome.get("reason") or result.get("reason")
+                        or "Nothing was sent.")
+                    reply["ok"] = False
+                reply["manual_result"] = result \
+                    if isinstance(result, dict) else None
                 reply["entries_enabled"] = after_status.get(
                     "entries_enabled")
                 reply["state"] = after_status.get("state")
-                reply["handed_over_count"] = result.get(
-                    "handed_over_count", 0)
+                status = after_status
             else:
-                # The action reached mig.actions and was refused there, or
-                # the switch failed. Say which, never assume success.
-                reply["say"] = "%s %s" % (
-                    reply.get("say", "").strip(),
-                    outcome.get("reason") or result.get("reason")
-                    or "Nothing changed.",
+                outcome = mig_actions.perform(
+                    action,
+                    pause=lambda: _apply_paper_trading(False),
+                    resume=lambda: _apply_paper_trading(True),
                 )
-                reply["ok"] = False
 
-            status = after_status
+                after_status = _mig_snapshot()
+
+                mig_audit.record(
+                    action,
+                    outcome.get("result") or {},
+                    before=before,
+                    after={"entries_enabled": after_status.get("entries_enabled")},
+                )
+
+                result = outcome.get("result") or {}
+
+                if outcome.get("ok") and isinstance(result, dict):
+                    reply["say"] = "%s Entries are now %s." % (
+                        reply.get("say", "").strip(),
+                        "ON" if result.get("enabled") else "OFF",
+                    )
+                    reply["ok"] = bool(result.get("ok"))
+                    reply["entries_enabled"] = after_status.get(
+                        "entries_enabled")
+                    reply["state"] = after_status.get("state")
+                    reply["handed_over_count"] = result.get(
+                        "handed_over_count", 0)
+                else:
+                    # The action reached mig.actions and was refused there, or
+                    # the switch failed. Say which, never assume success.
+                    reply["say"] = "%s %s" % (
+                        reply.get("say", "").strip(),
+                        outcome.get("reason") or result.get("reason")
+                        or "Nothing changed.",
+                    )
+                    reply["ok"] = False
+
+                status = after_status
 
         reply["heartbeat"] = mig_status.heartbeat(status)
         reply["status"] = {
