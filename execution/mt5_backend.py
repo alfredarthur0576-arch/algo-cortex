@@ -1934,6 +1934,131 @@ class MT5Backend:
 
         return result
 
+    def modify_stop(self, ticket: int, new_stop_loss: float,
+                    reason: str = "ADOPTED STOP") -> OrderResult:
+        """
+        Move a position's broker-side stop loss (adopted lane).
+
+        Safety invariants enforced here at the send site, in
+        addition to the caller's own checks: demo proof,
+        profit-direction only (BUY new > old, SELL new < old;
+        a zero current stop may be replaced by any valid-side
+        stop), correct side of the market, broker stops level,
+        then read-back verification that the broker now holds
+        the requested stop. Stops are never removed (new_stop
+        must be > 0) and never widened.
+        """
+        audit.record("modify_attempt", extra={
+            "ticket": int(ticket), "new_stop": float(new_stop_loss),
+            "reason": reason})
+
+        def _refused(message, code="MODIFY_REFUSED"):
+            result = OrderResult(
+                ok=False, backend=self.name, ticket=int(ticket),
+                reason=message, account="blocked")
+            audit.record("modify_refused", result=result,
+                         extra={"code": code, "reason": reason})
+            return result
+
+        try:
+            new_stop = float(new_stop_loss)
+        except (TypeError, ValueError):
+            return _refused("New stop loss is not a number.")
+        if new_stop <= 0:
+            return _refused("Refusing to remove a stop loss "
+                            "(new stop must be > 0).")
+
+        try:
+            account = mt5_account.demo_account()
+        except LiveTradingBlocked as blocked:
+            return _refused(blocked.reason)
+
+        mt5 = self._mt5()
+        if mt5 is None:
+            return _refused("No MT5 binding available.")
+
+        position = None
+        try:
+            for found in (mt5.positions_get() or []):
+                if int(found.ticket) == int(ticket):
+                    position = found
+                    break
+        except Exception:
+            position = None
+        if position is None:
+            return _refused(
+                f"No open position with ticket {ticket} to modify.")
+
+        is_buy = int(position.type) == 0
+        current_sl = float(getattr(position, "sl", 0) or 0)
+        symbol = position.symbol
+
+        if current_sl > 0:
+            if is_buy and new_stop <= current_sl:
+                return _refused(
+                    "Refusing to widen a BUY stop "
+                    f"({current_sl} -> {new_stop}).")
+            if not is_buy and new_stop >= current_sl:
+                return _refused(
+                    "Refusing to widen a SELL stop "
+                    f"({current_sl} -> {new_stop}).")
+
+        tick = mt5.symbol_info_tick(symbol)
+        info = mt5.symbol_info(symbol)
+        if tick is None or info is None:
+            return _refused("Quote/symbol info unavailable at modify time.")
+        reference = float(tick.ask if is_buy else tick.bid)
+        if is_buy and new_stop >= reference:
+            return _refused(
+                f"BUY stop {new_stop} is not below the market "
+                f"({reference}); it would execute immediately.")
+        if not is_buy and new_stop <= reference:
+            return _refused(
+                f"SELL stop {new_stop} is not above the market "
+                f"({reference}); it would execute immediately.")
+
+        point = float(getattr(info, "point", 0) or 0) or 1e-9
+        stops_dist = int(getattr(info, "trade_stops_level", 0) or 0) * point
+        if stops_dist > 0 and abs(reference - new_stop) < stops_dist:
+            return _refused(
+                "New stop is inside the broker stops level.")
+
+        try:
+            account = mt5_account.verify_demo_at_send()
+        except LiveTradingBlocked as blocked:
+            return _refused(blocked.reason)
+
+        current_tp = float(getattr(position, "tp", 0) or 0)
+        try:
+            sent = mt5.position_modify(
+                int(ticket), new_stop, current_tp)
+        except Exception:
+            sent = False
+
+        verified = False
+        try:
+            for found in (mt5.positions_get() or []):
+                if int(found.ticket) == int(ticket):
+                    verified = abs(float(found.sl or 0) - new_stop) <= point
+                    break
+        except Exception:
+            verified = False
+
+        result = OrderResult(
+            ok=bool(sent) and verified,
+            backend=self.name, ticket=int(ticket),
+            reason=("Stop modified and verified at broker."
+                    if bool(sent) and verified else
+                    "position_modify did not verify at the broker."),
+            account=account.label(),
+        )
+        audit.record(
+            "modify_done" if result.ok else "modify_refused",
+            result=result, account=account.label(),
+            extra={"old_stop": current_sl, "new_stop": new_stop,
+                   "reason": reason, "symbol": symbol})
+        return result
+
     def close_all(self, reason: str = "CLOSE ALL") -> list:
         """
         Close every position carrying this project's magic number.

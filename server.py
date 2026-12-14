@@ -1494,6 +1494,13 @@ def _reliability_payload():
         payload["symbol_modes"] = {
             _c: _symbol_mode(_c) for _c in _route_canonicals()}
         payload["symbol_modes"]["_default"] = _symbol_mode("UNLISTED")
+
+        try:
+            from execution.adopted_manager import AdoptedManager
+
+            payload["adopted"] = AdoptedManager().snapshot()
+        except Exception as error:
+            payload["adopted"] = {"error": str(error)}
     except Exception as error:
         payload["versions"] = {"error": str(error)}
 

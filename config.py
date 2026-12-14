@@ -986,7 +986,7 @@ STRATEGY_VERSION_TAG = "c3_donchian_goldbtc_fwd1"
 # strategy version above). Bump on every live logic change and
 # record date + reason in docs/CHANGELOG.md. Shown in alerts
 # and on the dashboard.
-LIVE_LOGIC_VERSION = "forward-test-3-sendfix"
+LIVE_LOGIC_VERSION = "forward-test-4-adopted-off"
 
 # ---- Strategy mode per symbol (Master Brief Item 2) ----
 #
@@ -1024,6 +1024,29 @@ GOLD_INTRADAY_LAB_TAG = "gold_intraday_lab"
 GOLD_INTRADAY_LAB_MODE = "lab_intraday"
 GOLD_INTRADAY_LAB_SYMBOLS = ("XAUUSD",)
 GOLD_INTRADAY_LAB_LOT = 0.01
+
+# ---- Adopted manual positions (separate lane, DISABLED) ----
+#
+# Owner-approved build 2026-12-14, manager defaults OFF until
+# the owner confirms the exact first placements. Manages ONLY
+# the listed manual tickets (separate state file, separate
+# logic from frozen C3): broker-side breakeven+buffer stops,
+# 1.5xATR(H1) trailing (profit-direction only, never widened,
+# never removed), basket target with 30% peak trailing, and a
+# 40%-from-peak basket floor. Net profit is after costs and
+# swap (MT5 position profit is swap-inclusive; measured
+# commission per config is subtracted on top).
+ADOPTED_MANAGEMENT_ENABLED = False
+ADOPTED_TICKETS = (
+    664687778, 664688552, 664689153, 664691089,
+    664691254, 664691469, 664693867,
+)
+ADOPTED_BE_BUFFER_USD = 2.50
+ADOPTED_TRAIL_ATR_MULT = 1.5
+ADOPTED_BUY_INITIAL_STOP_ATR_MULT = 2.0
+ADOPTED_BASKET_TARGET_USD = 250.0
+ADOPTED_TRAILING_GIVEBACK_PCT = 30.0
+ADOPTED_FLOOR_DRAWDOWN_PCT = 40.0
 
 # Telegram alerts. Token/chat id come from the environment or
 # .env (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID) - never from code,

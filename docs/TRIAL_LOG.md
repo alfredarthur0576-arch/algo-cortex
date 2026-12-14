@@ -567,6 +567,26 @@ live trades 0 before proofs); all proof trades are
 forward evidence. C3 detector, sizing, caps and clock
 continuity unaffected (no qualifying C3 signal had fired).
 
+## 2026-12-14 — Adopted-positions manager built (OFF, not deployed); zero forward trades at build
+
+Separate lane for the 7 pre-existing manual XAUUSDz tickets
+(owner amendment: trail 1.5xATR(H1) broker-side via
+position_modify never-widen; BE+buffer $2.50 on profitable
+SELLs; basket floor −40% from adoption peak even before
+target; $250 target with 30% peak trailing; net after
+costs and swap). Manager defaults OFF
+(`ADOPTED_MANAGEMENT_ENABLED=False`), code committed but
+NOT deployed into the running process (no restart this
+round) — placements require separate owner confirmation.
+Zero forward-test trades existed at build time (opened 0,
+live fwd trades 0); C3 tag/modes/detector unchanged.
+Observed before enablement: the single BUY ticket was
+client-closed by the owner 2026-12-14T08:49Z at −$33.06
+(deal reason CLIENT), leaving six SELLs (net ≈ +$174 at
+build check). Entry commission on XAU deals observed
+−$0.11 per 0.01 lot (config assumes $0 — flagged, not
+changed; exit deals charged $0).
+
 ## Preregistration — Track B analysis layer (2026-12-12, before building)
 
 Exact parameters for Items B-F and the Item H ablation. Frozen

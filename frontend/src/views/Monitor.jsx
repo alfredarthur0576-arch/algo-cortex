@@ -434,6 +434,14 @@ const session = usePoll(api.externalSession, 10000, []);
                 </span>
               </div>
               <div className="kv">
+                <span className="k">Adopted basket (manual XAU)</span>
+                <span className="v">
+                  {rel.data?.adopted?.enabled
+                    ? `ON · peak ${num(rel.data.adopted.peak_net, 2)} · floor ${num(rel.data.adopted.floor_level, 2)}`
+                    : `OFF · ${(rel.data?.adopted?.tickets || []).length} tickets watched (never touched while off)`}
+                </span>
+              </div>
+              <div className="kv">
                 <span className="k">Monitor healthy</span>
                 <span className="v">
                   {relBeat.monitor_healthy == null

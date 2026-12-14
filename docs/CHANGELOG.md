@@ -5,6 +5,24 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-14 — forward-test-4-adopted-off
+
+Reason (owner amendment): adopted-positions manager built
+but DEFAULT OFF and not yet deployed into the running
+process. Separate lane for the 7 old manual XAUUSDz
+tickets: broker-side BE+buffer ($2.50) stops, 1.5xATR(H1)
+trailing (profit-direction only, never widened/removed,
+`MT5Backend.modify_stop` with demo proof + read-back
+verification), $250 basket target with 30% peak trailing,
+40%-from-peak basket floor. Net = swap-inclusive MT5
+profit minus measured commission. Frozen C3 detector/tag/
+clock untouched; adopted state separate
+(`data/adopted_positions.json`). Enable only on owner
+confirmation of the exact first placements (restart +
+re-arm then). Note: the underwater BUY ticket was
+client-closed by the owner 2026-12-14 08:49 UTC (−$33.06)
+before enablement, leaving six SELLs.
+
 ## 2026-12-14 — forward-test-3-sendfix
 
 Reason (send-path diagnosis, owner-ordered proof): the MT5

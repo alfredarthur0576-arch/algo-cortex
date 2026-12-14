@@ -1660,6 +1660,60 @@ class Scanner:
                     # The exit rule must never stop the scanner.
                     pass
 
+            # ---- Adopted positions manager (separate lane) -------
+            # Disabled by default (config.ADOPTED_MANAGEMENT_ENABLED);
+            # a no-op for frozen C3 either way: trend-mode routed
+            # symbols and the C3 detector are untouched by it. It
+            # manages only the explicitly adopted manual tickets.
+            if snapshot:
+                try:
+                    from execution.adopted_manager import AdoptedManager
+
+                    _adopted = getattr(self, "_adopted_manager_obj", None)
+                    if _adopted is None:
+                        self._adopted_manager_obj = _adopted = (
+                            AdoptedManager())
+
+                    if _adopted.enabled:
+                        _xau_analysis = results.get("XAUUSD") or {}
+                        _h1_block = ((_xau_analysis.get("timeframes")
+                                      or {}).get("H1") or {})
+                        _atr_h1 = (((_h1_block.get("indicators")
+                                     or {}).get("atr") or {})
+                                    .get("value") or 0)
+                        _apositions = (
+                            snapshot.get("all_positions")
+                            or snapshot.get("positions")
+                            or ((snapshot.get("bot_positions") or [])
+                                + (snapshot.get("unexpected_positions")
+                                   or [])))
+                        _aactions = _adopted.evaluate(
+                            _apositions,
+                            modify_fn=lambda t, s, r: (
+                                route.backend.modify_stop(
+                                    t, s, reason=r)),
+                            close_fn=lambda t, r: route.close_any(
+                                t, reason=r),
+                            atr_h1=_atr_h1)
+
+                        for _action in _aactions:
+                            try:
+                                from execution import audit as _audit
+
+                                _audit.record(
+                                    "adopted_action",
+                                    extra=dict(_action))
+                            except Exception:
+                                pass
+                            print(
+                                "  ADOPTED ticket %s (%s): %s"
+                                % (_action.get("ticket"),
+                                   _action.get("action"),
+                                   _action.get("reason")), flush=True)
+                except Exception:
+                    # The adopted lane must never stop the scanner.
+                    pass
+
         # A new candle may have closed during this pass, so the
         # chart cache is dropped rather than served stale for its
         # full lifetime.
