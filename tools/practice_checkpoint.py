@@ -400,6 +400,121 @@ def _is_checkpoint_row(row):
     return "owner_close" not in reason
 
 
+def trigger_fill_measure(row, audit_events):
+    """Trigger->fill delay/slippage from audit events (pure).
+
+    audit_events: list of dicts for this ticket with event/at/
+    reason/result. Software closes only (close_attempt with
+    EXIT/FLATTEN reason -> route_close_any ok)."""
+    trig = None; fill = None
+    for ev in audit_events or []:
+        reason = str(ev.get("reason") or "")
+        if str(ev.get("event")) == "close_attempt" and (
+                "EXIT" in reason.upper()
+                or "FLATTEN" in reason.upper()):
+            trig = ev
+        if str(ev.get("event")) == "route_close_any" and ev.get("ok"):
+            fill = ev
+    if not trig or not fill:
+        return None
+    import re as _re
+
+    m = _re.search(r"net \$?([\-0-9.]+).*peak \$?([\-0-9.]+)",
+                   str(trig.get("reason") or ""))
+    trig_net = float(m.group(1)) if m else None
+    peak = float(m.group(2)) if m else None
+    actual_net = float((row.get("exit") or {}).get("net") or 0)
+    entry = float(row.get("entry_price") or 0)
+    stop = float(row.get("stop") or 0)
+    risk_usd = (abs(entry - stop) * _contract(row.get("symbol"))
+                * float(row.get("lots") or 0.01))
+    delay = round(float(fill.get("at") or 0)
+                  - float(trig.get("at") or 0), 3)
+    slip = (round(trig_net - actual_net, 2)
+            if trig_net is not None else None)
+    return {
+        "delay_s": delay,
+        "trigger_net_usd": trig_net,
+        "peak_usd": peak,
+        "actual_net_usd": actual_net,
+        "slippage_usd": slip,
+        "slippage_r": (round(slip / risk_usd, 4)
+                       if slip is not None and risk_usd else None),
+        "trigger_price_implied_net_usd": trig_net,
+    }
+
+
+def ratchet_replay(row, bars):
+    """Broker-side ratchet replay on bars (proposal only).
+
+    Stop = peak profit minus 30% giveback (i.e. 70% of peak
+    profit in price terms), armed at peak >= $2.00/0.01,
+    hard close $8.00, BE+2.50 floored once armed, initial
+    SL/TP from the row. First touch wins; same-bar stop
+    checked before TP (pessimistic)."""
+    entry = float(row.get("entry_price") or 0)
+    stop0 = float(row.get("stop") or 0)
+    target = float(row.get("target") or 0)
+    if entry <= 0 or stop0 <= 0 or target <= 0 or not bars:
+        return None
+    buy = str(row.get("direction") or "").upper() == "BUY"
+    contract = _contract(row.get("symbol"))
+    lots = float(row.get("lots") or 0.01)
+    risk_usd = abs(entry - stop0) * contract * lots
+    entry_time = float(row.get("entry_time") or 0)
+    be = entry + 2.50 if buy else entry - 2.50
+    ratchet = stop0
+    peak_p = 0.0
+    for bar in bars:
+        bt = float(bar.get("time") or 0)
+        if bt + 60 <= entry_time:
+            continue
+        hi = float(bar.get("high") or 0); lo = float(bar.get("low") or 0)
+        if buy:
+            peak_p = max(peak_p, (hi - entry) * contract * lots)
+            if peak_p >= 2.0:
+                cand = entry + (0.7 * peak_p) / (contract * lots)
+                ratchet = max(ratchet, cand, be)
+            if lo <= ratchet:
+                px = ratchet
+                net = round((px - entry) * contract * lots, 2)
+                return {"exit": "ratchet_stop", "price": round(px, 3),
+                        "net": net,
+                        "r": round(net / risk_usd, 3) if risk_usd else None}
+            if hi >= target:
+                net = round((target - entry) * contract * lots, 2)
+                return {"exit": "TP", "price": target, "net": net,
+                        "r": round(net / risk_usd, 3) if risk_usd else None}
+            if peak_p >= 8.0:
+                px = hi
+                net = round((px - entry) * contract * lots, 2)
+                return {"exit": "hard8", "price": round(px, 3),
+                        "net": net,
+                        "r": round(net / risk_usd, 3) if risk_usd else None}
+        else:
+            peak_p = max(peak_p, (entry - lo) * contract * lots)
+            if peak_p >= 2.0:
+                cand = entry - (0.7 * peak_p) / (contract * lots)
+                ratchet = min(ratchet, cand, be)
+            if hi >= ratchet:
+                px = ratchet
+                net = round((entry - px) * contract * lots, 2)
+                return {"exit": "ratchet_stop", "price": round(px, 3),
+                        "net": net,
+                        "r": round(net / risk_usd, 3) if risk_usd else None}
+            if lo <= target:
+                net = round((entry - target) * contract * lots, 2)
+                return {"exit": "TP", "price": target, "net": net,
+                        "r": round(net / risk_usd, 3) if risk_usd else None}
+            if peak_p >= 8.0:
+                px = lo
+                net = round((entry - px) * contract * lots, 2)
+                return {"exit": "hard8", "price": round(px, 3),
+                        "net": net,
+                        "r": round(net / risk_usd, 3) if risk_usd else None}
+    return {"exit": "unresolved", "price": None, "net": None, "r": None}
+
+
 def load_rows():
     root = getattr(config, "DATA_DIR", None) or os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -424,6 +539,7 @@ def load_rows():
         pass
     audit_reasons = {}
     audit_spreads = {}
+    audit_events_by_ticket = {}
     try:
         import glob as _glob
 
@@ -452,7 +568,13 @@ def load_rows():
                                    .get("spread_points"))
                         if fticket is not None and fspread is not None:
                             audit_spreads[int(fticket)] = fspread
-                    elif event.get("event") in (
+                    _any_ticket = (event.get("ticket")
+                                   or (event.get("extra") or {})
+                                   .get("ticket"))
+                    if _any_ticket is not None:
+                        audit_events_by_ticket.setdefault(
+                            int(_any_ticket), []).append(event)
+                    if event.get("event") in (
                             "practice_action", "route_close_any"):
                         ticket = (event.get("ticket")
                                   or (event.get("extra") or {})
@@ -482,6 +604,8 @@ def load_rows():
             aspread = audit_spreads.get(int(row.get("ticket") or 0))
             if aspread is not None:
                 row["_spread_points"] = aspread
+        row["_audit_events"] = audit_events_by_ticket.get(
+            int(row.get("ticket") or 0), [])
     return rows
 
 
@@ -515,7 +639,9 @@ def build_report(rows, bars, m1_bars=None):
     comparison = compare(rows, bars) if rows else None
     delays = delay_study(rows, m1_bars) if m1_bars else {}
     trade_records = []
+    soft_closes = []
     for row in rows:
+        meas = trigger_fill_measure(row, row.get("_audit_events"))
         trade_records.append({
             "ticket": row.get("ticket"),
             "direction": row.get("direction"),
@@ -526,7 +652,46 @@ def build_report(rows, bars, m1_bars=None):
             "first60": first60_path(row, m1_bars) if m1_bars else None,
             "net": (row.get("exit") or {}).get("net"),
             "r": _r_of(row),
+            "trigger_fill": meas,
         })
+        if meas is not None:
+            soft_closes.append({
+                "ticket": row.get("ticket"),
+                "bucket": classify_exit(row), **meas,
+            })
+    # Bucket slippage as % of bucket average win + trigger-price net.
+    _bucket_slip = {}
+    for sc in soft_closes:
+        _bucket_slip.setdefault(sc["bucket"], []).append(sc)
+    bucket_slippage = {}
+    for bucket, items in _bucket_slip.items():
+        wins = [float((r.get("exit") or {}).get("net") or 0)
+                for r in rows if classify_exit(r) == bucket
+                and float((r.get("exit") or {}).get("net") or 0) > 0]
+        avg_win = (sum(wins) / len(wins)) if wins else 0.0
+        avg_slip = (sum(abs(s["slippage_usd"] or 0) for s in items)
+                    / len(items))
+        bucket_slippage[bucket] = {
+            "n": len(items),
+            "avg_slippage_usd": round(avg_slip, 3),
+            "avg_slippage_pct_of_avg_win": (
+                round(avg_slip / avg_win * 100.0, 2) if avg_win else None),
+            "avg_delay_s": round(
+                sum(s["delay_s"] or 0 for s in items) / len(items), 3),
+        }
+    net_at_trigger = round(sum(
+        s["trigger_net_usd"] or 0 for s in soft_closes), 2)
+    net_actual_soft = round(sum(
+        s["actual_net_usd"] or 0 for s in soft_closes), 2)
+    ratchet = []
+    if m1_bars:
+        for row in rows:
+            rr = ratchet_replay(row, m1_bars)
+            if rr is not None:
+                ratchet.append({
+                    "ticket": row.get("ticket"), **rr,
+                    "actual_net": (row.get("exit") or {}).get("net"),
+                })
     verdict = None
     if comparison:
         verdict = (
@@ -553,6 +718,17 @@ def build_report(rows, bars, m1_bars=None):
         "verdict": verdict,
         "delay_study_m1": delays,
         "trade_records": trade_records,
+        "software_close_measurements": soft_closes,
+        "bucket_slippage": bucket_slippage,
+        "net_at_trigger_price_usd": net_at_trigger,
+        "net_actual_soft_closes_usd": net_actual_soft,
+        "ratchet_replay_m1": ratchet,
+        "cadence_note": (
+            "Scanner loop 3s tick / ~60s heavy passes "
+            "(SCAN_INTERVAL_SECONDS=3, "
+            "SCAN_HEAVY_MIN_INTERVAL_SECONDS=60); heartbeat "
+            "gaps around closes measured from "
+            "logs/scan_heartbeat.jsonl in the audit script."),
     }
 
 
@@ -623,6 +799,31 @@ def _print(report):
                       "avgR %s exits %s"
                       % (label, d["n_resolved"], d["avg_net_usd"],
                          d["total_net_usd"], d["avg_r"], d["exit_mix"]))
+    print("Software-close trigger->fill measurements:")
+    for sc in report.get("software_close_measurements") or []:
+        print("  ticket %s (%s): delay %ss trig $%s actual $%s "
+              "slippage $%s (%sR)"
+              % (sc["ticket"], sc["bucket"], sc["delay_s"],
+                 sc["trigger_net_usd"], sc["actual_net_usd"],
+                 sc["slippage_usd"], sc["slippage_r"]))
+    print("Bucket slippage (pct of bucket avg win): %s"
+          % json.dumps(report.get("bucket_slippage") or {}))
+    print("Net if exits filled at trigger price: $%s vs actual "
+          "(software closes) $%s"
+          % (report.get("net_at_trigger_price_usd"),
+             report.get("net_actual_soft_closes_usd")))
+    _rat = report.get("ratchet_replay_m1") or []
+    if _rat:
+        _res = [r for r in _rat if r.get("net") is not None]
+        if _res:
+            print("Ratchet replay (M1, proposal only): n=%d avg "
+                  "net $%.2f vs actual avg $%.2f; diff $%.2f"
+                  % (len(_res),
+                     sum(r["net"] for r in _res) / len(_res),
+                     sum(float(r["actual_net"] or 0)
+                         for r in _res) / len(_res),
+                     sum(r["net"] - float(r["actual_net"] or 0)
+                         for r in _res) / len(_res)))
     comp = report["comparison_plain_1p5_2p0"]
     if comp:
         print("Plain 1.5x/2.0x simulation (same entries, resolved "

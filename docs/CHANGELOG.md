@@ -5,6 +5,21 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-15 — slippage measurement (tool only, no live change, no deploy)
+
+Checkpoint gains per-trade software-close measurements
+(trigger->fill delay, price/$/R slippage from audit
+close_attempt -> route_close_any), per-bucket average
+slippage as % of bucket average win, net-at-trigger-price
+vs actual line, and an M1 broker-ratchet replay proposal
+(stop at peak minus 30% giveback, BE floor, hard $8).
+Live (n=5 closed hourly): delays 1.0-2.8s; giveback
+slippage avg $0.10 = 7.7% of bucket avg win; hard-$8
+$0.15 = 1.9%; net at trigger $12.32 vs actual $12.06
+(software closes). Ratchet replay avg $2.82 vs actual
+$2.91 (diff -$0.09/trade) - proposal only, not applied.
+Daily automation prompt updated to include all of it.
+
 ## 2026-12-15 — exit transparency (display only)
 
 Open MT5 positions now carry an exit-plan line by lane

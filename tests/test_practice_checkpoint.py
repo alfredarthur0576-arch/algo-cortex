@@ -19,7 +19,8 @@ sys.path.insert(0, ROOT)
 
 from tools.practice_checkpoint import (
     _is_checkpoint_row, build_report, classify_exit, delay_study,
-    first60_path, simulate_plain, stats_for)
+    first60_path, ratchet_replay, simulate_plain, stats_for,
+    trigger_fill_measure)
 
 _results = {"pass": 0, "fail": 0}
 
@@ -211,6 +212,37 @@ check("delay study returns 0/1/2/5min buckets",
 check("delayed BUY entries reach neither TP in falling M1 path "
       "(SL/unresolved mix reported, no crash)",
       all("n_resolved" in v for v in _delays.values()), str(_delays))
+
+
+# --- trigger->fill + ratchet ------------------------------------------
+_trow = row(51, "SELL", 4000, 4020, 3960, 3998,
+            "expert close (MiG)", 2.0)
+_trow["_audit_events"] = [
+    {"event": "close_attempt", "at": 1000.0,
+     "reason": "SINGLE EXIT (single trailing giveback): net $2.50, peak $3.00"},
+    {"event": "route_close_any", "at": 1001.5, "ok": True},
+]
+_meas = trigger_fill_measure(_trow, _trow["_audit_events"])
+check("trigger->fill delay + slippage $ and R computed",
+      _meas is not None and _meas["delay_s"] == 1.5
+      and _meas["slippage_usd"] == 0.5
+      and _meas["trigger_net_usd"] == 2.5, str(_meas))
+
+_rbars = [
+    {"time": 1000, "open": 4000, "high": 4005, "low": 3990,
+     "close": 3992},
+    {"time": 1060, "open": 3992, "high": 3998, "low": 3980,
+     "close": 3985},
+    {"time": 1120, "open": 3985, "high": 3990, "low": 3970,
+     "close": 3975},
+]
+_rrow = row(52, "SELL", 4000, 4020, 3960, 3990,
+            "expert close (MiG)", 10.0)
+_rrow["entry_time"] = 1000
+_rr = ratchet_replay(_rrow, _rbars)
+check("ratchet replay exits profit-direction only at 70% of peak",
+      _rr is not None and _rr["exit"] == "ratchet_stop"
+      and _rr["net"] is not None and _rr["net"] >= 7.0, str(_rr))
 
 
 print()
