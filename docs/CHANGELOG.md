@@ -5,6 +5,41 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-15 — practice-5-safeguards (14:00/16:00 explained; keep-awake, power check, wake detection)
+
+Diagnostics only, no strategy/rule change; deployed flat
+between H1 closes twice (lid-parser fix), re-armed each
+time, sync green, 0 positions.
+14:00 Dec14: signals bias NEUTRAL, view neutral; fallback
+unavailable (D1 UPTREND vs H4 DOWNTREND conflict, regime
+below SMA200) - clean neutral skip, lane reason recorded.
+NOT a bug. 16:00 Dec14: detector reconstruction = READY
+SELL (overall BEARISH, ATR 19.05), yet no place_attempt
+exists. Root cause is the silent-skip class: reconcile()
+returns a truthy ERROR snapshot (_failed) and the scanner
+treated any truthy snapshot as healthy for the lane;
+combined with the bare except around lane execution, a
+reconcile/may_open failure at that bar left the stale
+signals WAIT on every surface with no lane reason. Fix:
+error/halted snapshots now become explicit missed
+infrastructure decisions (log + alert, reconnect retry);
+eligible-but-route-blocked finalises as route_gate.
+Regression tests pin both behaviours.
+Keep-awake: ES_CONTINUOUS|ES_SYSTEM_REQUIRED held while
+armed (verified live), released on disarm; lid/manual
+sleep still override (documented in code + dashboard).
+Power check reads powercfg: sleep-after-AC=0 (Never) OK;
+lid-close=Sleep -> dashboard + startup WARNING with exact
+Windows steps (this host's Dec14 sleep was button/lid).
+Wake detection: loop gap >300s logs host_asleep_gap +
+alerts once; missed closes marked host asleep; 300s
+window rule unchanged so no stale entries after wake.
+Coverage today on Monitor (covered/expected + missed
+reasons; Dec15 reads 1/20 - the sleep day). Startup now
+prints .env status plainly (MISSING: Telegram OFF,
+Healthchecks OFF, MT5 credential fallback OFF) + Monitor
+env_status. Tests: safeguards 5/5.
+
 ## 2026-12-15 — practice-4-availability (availability audit fixes, logging only)
 
 Audit of last 36 H1 closes (2026-12-14 08:00 -> 2026-12-15

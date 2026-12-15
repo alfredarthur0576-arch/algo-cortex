@@ -996,7 +996,7 @@ STRATEGY_VERSION_TAG = "c3_donchian_goldbtc_fwd1"
 # strategy version above). Bump on every live logic change and
 # record date + reason in docs/CHANGELOG.md. Shown in alerts
 # and on the dashboard.
-LIVE_LOGIC_VERSION = "practice-4-availability"
+LIVE_LOGIC_VERSION = "practice-5-safeguards"
 
 # ---- Strategy mode per symbol (Master Brief Item 2) ----
 #
@@ -1157,6 +1157,8 @@ PRACTICE_DECISION_LOG_FILE = "practice_decisions.jsonl"
 PRACTICE_MT5_RECONNECT_ENABLED = True
 PRACTICE_MT5_RECONNECT_INTERVAL_SECONDS = 60
 PRACTICE_MISSED_DECISION_ALERT_ENABLED = True
+KEEP_AWAKE_WHILE_ARMED = True
+WAKE_GAP_THRESHOLD_SECONDS = 300
 
 # Telegram alerts. Token/chat id come from the environment or
 # .env (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID) - never from code,

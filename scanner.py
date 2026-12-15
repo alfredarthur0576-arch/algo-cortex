@@ -466,8 +466,54 @@ class Scanner:
                 except Exception:
                     pass
 
+            # Wake detection: a loop iteration that returns far
+            # later than its interval means the host slept (or
+            # was frozen). Log the gap once and alert; entries
+            # stay governed by the 300s H1 window, so nothing
+            # stale can be placed after wake.
+            _now_loop = time.time()
+            _expected = started + interval
+            _gap = _now_loop - _expected
+            if _gap > float(getattr(
+                    config, "WAKE_GAP_THRESHOLD_SECONDS", 300) or 300):
+                try:
+                    from core import practice_decision_log as _pdl_wake
+
+                    _pdl_wake.append_decision({
+                        "ts": _now_loop,
+                        "decision": "host_asleep_gap",
+                        "stage": "infrastructure",
+                        "gate": "PRACTICE_INFRASTRUCTURE",
+                        "reason": (
+                            "Host asleep/frozen gap detected: loop "
+                            "returned %.0fs late (last iteration "
+                            "started %s). Missed H1 closes in the "
+                            "gap are marked host asleep; no stale "
+                            "entries (300s window rule kept)."
+                            % (_gap, time.strftime(
+                                "%Y-%m-%d %H:%M:%SZ",
+                                time.gmtime(started)))),
+                        "gap_seconds": round(_gap, 1),
+                        "app_running": True,
+                        "route_armed": bool(getattr(
+                            self, "_route_armed_last", False)),
+                        "mt5_connected": None,
+                    })
+                    from core.reliability import get_reliability
+
+                    get_reliability().alert_health_once(
+                        "host_sleep_gap",
+                        "MiG host asleep/frozen gap: loop returned "
+                        "%.0fs late. H1 closes in the gap were "
+                        "missed (host asleep); no stale entries "
+                        "will be placed (300s window kept)."
+                        % _gap,
+                        cooldown=3600)
+                except Exception:
+                    pass
+
             # Sleep in slices so stop() is responsive, and so a 3s
-            # interval is not quantised to something coarser.
+            # interval is quantised to something coarser.
             remaining = interval - (time.time() - started)
 
             while remaining > 0 and not self._stop:
@@ -996,6 +1042,20 @@ class Scanner:
         # exit manager against it.
         route = get_route()
         route_armed = route.is_armed()
+        self._route_armed_last = bool(route_armed)
+
+        # Keep-awake while armed (idle sleep only; lid/manual
+        # sleep still override). Released on disarm.
+        try:
+            from core import power_guard as _power
+
+            if route_armed and getattr(
+                    config, "KEEP_AWAKE_WHILE_ARMED", True):
+                _power.acquire()
+            elif not route_armed:
+                _power.release()
+        except Exception:
+            pass
 
         if route_armed:
             try:
@@ -1598,6 +1658,18 @@ class Scanner:
                                 snapshot = None
                 except Exception:
                     pass
+            _snap_error = None
+            if snapshot and isinstance(snapshot, dict) and (
+                    snapshot.get("error")
+                    or snapshot.get("halted")):
+                _snap_error = (
+                    (snapshot.get("error") or {}).get("reason")
+                    or snapshot.get("halt_reason")
+                    or "route snapshot error/halted")
+                try:
+                    snapshot = None
+                except Exception:
+                    pass
             if not snapshot:
                 try:
                     _now_wd = time.time()
@@ -1610,15 +1682,16 @@ class Scanner:
                         self._practice_missed_bar = int(_bbar)
                         _reason_wd = (
                             "Practice Mode missed H1 decision at %s: "
-                            "MT5/route snapshot unavailable "
-                            "(likely MT5 disconnected or route "
-                            "reconcile failed). Fix: open MT5, log "
-                            "in to the demo account, enable Algo "
-                            "Trading; the lane reconnect-retries "
-                            "every %ss and resumes automatically."
+                            "MT5/route snapshot unavailable (%s). "
+                            "Fix: open MT5, log in to the demo "
+                            "account, enable Algo Trading; the lane "
+                            "reconnect-retries every %ss and "
+                            "resumes automatically. No stale entry "
+                            "is placed (300s window kept)."
                             % (time.strftime(
                                 "%Y-%m-%d %H:%M:%SZ",
                                 time.gmtime(int(_bbar) + 3600)),
+                               _snap_error or "reconcile failed",
                                int(getattr(
                                    config,
                                    "PRACTICE_MT5_RECONNECT_INTERVAL_SECONDS",

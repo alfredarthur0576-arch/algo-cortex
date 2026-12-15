@@ -440,6 +440,59 @@ const session = usePoll(api.externalSession, 10000, []);
               </div>
             </div>
 
+            <h3 style={{ margin: '14px 0 8px' }}>Decisions covered today</h3>
+            {rel.data?.practice_coverage_today ? (
+              <div className="kv-grid">
+                <div className="kv">
+                  <span className="k">Covered</span>
+                  <span className="v">
+                    {rel.data.practice_coverage_today.covered} of{' '}
+                    {rel.data.practice_coverage_today.expected} expected
+                    H1 closes
+                  </span>
+                </div>
+                {(rel.data.practice_coverage_today.missed || []).map((m) => (
+                  <div className="kv" key={m.close}>
+                    <span className="k">
+                      Missed {new Date(m.close * 1000).toISOString().slice(11, 16)}Z
+                    </span>
+                    <span className="v down">{m.reason}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Empty>No coverage data yet.</Empty>
+            )}
+            {rel.data?.power && !rel.data.power.error ? (
+              <div className="kv-grid" style={{ marginTop: 8 }}>
+                <div className="kv">
+                  <span className="k">Power plan</span>
+                  <span className={rel.data.power.ok ? 'v up' : 'v down'}>
+                    {rel.data.power.scheme} · sleep-after-AC{' '}
+                    {rel.data.power.ac_sleep_seconds ?? '—'}s · lid{' '}
+                    {rel.data.power.lid_action_ac ?? '—'} · keep-awake{' '}
+                    {rel.data.power.keep_awake_held ? 'HELD' : 'not held'}
+                  </span>
+                </div>
+                {(rel.data.power.warnings || []).map((w) => (
+                  <div className="notice err" key={w}>{w}</div>
+                ))}
+                {!rel.data.power.ok ? (
+                  <div className="small faint">{rel.data.power.steps}</div>
+                ) : null}
+              </div>
+            ) : null}
+            {rel.data?.env_status ? (
+              <div className="kv-grid" style={{ marginTop: 8 }}>
+                <div className="kv">
+                  <span className="k">.env / alerts</span>
+                  <span className={rel.data.env_status.env_file_present ? 'v up' : 'v down'}>
+                    {rel.data.env_status.detail}
+                  </span>
+                </div>
+              </div>
+            ) : null}
+
             <h3 style={{ margin: '14px 0 8px' }}>Heartbeat, alerts and self-test</h3>
             <div className="kv-grid">
               <div className="kv">

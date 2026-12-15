@@ -2410,13 +2410,46 @@ def _reliability_payload():
     try:
         from core import practice_decision_log as _pdl3
 
-        _recent_decisions = _pdl3.read_decisions(limit=50)
-        payload["practice_decisions_recent"] = _recent_decisions
+        _recent_decisions = _pdl3.read_decisions(limit=500)
+        payload["practice_decisions_recent"] = _recent_decisions[-50:]
         payload["practice_missed_recent"] = [
             r for r in _recent_decisions
             if r.get("decision") == "missed"][-10:]
+        payload["practice_coverage_today"] = _pdl3.coverage_today(
+            rows=_recent_decisions)
     except Exception as error:
         payload["practice_decisions_recent"] = {"error": str(error)}
+
+    try:
+        from core import power_guard as _power_guard
+
+        payload["power"] = _power_guard.read_power_plan()
+    except Exception as error:
+        payload["power"] = {"error": str(error), "ok": False}
+
+    try:
+        import os as _os_env
+
+        _env_path = _os_env.path.join(
+            _os_env.path.dirname(_os_env.path.abspath(__file__)), ".env")
+        _env_exists = _os_env.path.exists(_env_path)
+        payload["env_status"] = {
+            "env_file_present": bool(_env_exists),
+            "telegram_configured": bool(service.alerter.configured),
+            "healthchecks_configured": bool(service.pinger.configured),
+            "detail": (
+                ".env present; Telegram %s; Healthchecks %s."
+                % ("ON" if service.alerter.configured else "OFF",
+                   "ON" if service.pinger.configured else "OFF"))
+            if _env_exists else (
+                ".env MISSING beside config.py — Telegram alerts "
+                "OFF, Healthchecks dead-man OFF, MT5 credential "
+                "fallback OFF. Create .env with "
+                "TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, "
+                "HEALTHCHECKS_PING_URL (secrets, never committed)."),
+        }
+    except Exception as error:
+        payload["env_status"] = {"error": str(error)}
 
     try:
         payload["live_vs_backtest"] = service.live_stats()
@@ -6089,6 +6122,35 @@ def serve(host=None, port=None):
         _rel.start_background(
             _scanner_status_fn, _sync_status, _balance_fn,
             live_pf_fn=_rel.live_pf)
+        try:
+            import os as _os_start
+
+            _env_present = _os_start.path.exists(_os_start.path.join(
+                _os_start.path.dirname(_os_start.path.abspath(__file__)),
+                ".env"))
+            if not _env_present:
+                print("  .env       MISSING beside config.py — "
+                      "Telegram OFF, Healthchecks OFF, MT5 "
+                      "credential fallback OFF. Create .env "
+                      "with TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, "
+                      "HEALTHCHECKS_PING_URL (gitignored secret).")
+            else:
+                print("  .env       present (Telegram %s, "
+                      "Healthchecks %s)"
+                      % ("ON" if _rel.alerter.configured else "OFF",
+                         "ON" if _rel.pinger.configured else "OFF"))
+            from core import power_guard as _power_start
+
+            _power_now = _power_start.read_power_plan()
+            if _power_now.get("warnings"):
+                print("  Power      WARNING: %s"
+                      % "; ".join(_power_now["warnings"]))
+                print("             Fix: %s" % _power_now.get("steps"))
+            else:
+                print("  Power      OK (sleep Never; lid not "
+                      "Sleep/Hibernate in active plan)")
+        except Exception:
+            pass
         print("  Reliability heartbeat monitor ON "
               "(dead-man's switch, %ss cycle%s)"
               % (getattr(config, "HEARTBEAT_INTERVAL_SECONDS", 60),

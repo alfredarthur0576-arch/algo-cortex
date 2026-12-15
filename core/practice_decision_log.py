@@ -40,6 +40,53 @@ def append_decision(row):
         return False
 
 
+def coverage_today(now=None, rows=None):
+    """Decisions covered today vs expected H1 closes (UTC)."""
+    now = time.time() if now is None else float(now)
+    day_start = now - (now % 86400)
+    expected = []
+    close_ts = day_start + 3600
+    while close_ts <= now:
+        expected.append(int(close_ts))
+        close_ts += 3600
+    rows = read_decisions(limit=2000) if rows is None else rows
+    by_bar = {}
+    for row in rows:
+        bar = row.get("bar_time")
+        if bar is None:
+            continue
+        try:
+            bar = int(bar)
+        except Exception:
+            continue
+        if day_start <= bar < day_start + 86400:
+            by_bar[bar] = row
+    covered = []
+    missed = []
+    for close_ts in expected:
+        bar_time = close_ts - 3600
+        row = by_bar.get(bar_time)
+        if row is not None:
+            covered.append({
+                "close": close_ts, "decision": row.get("decision"),
+                "reason": str(row.get("reason") or "")[:300],
+            })
+        else:
+            # No finalised row: classify from outage evidence is
+            # the caller's job; here it is simply uncovered.
+            missed.append({
+                "close": close_ts,
+                "reason": "no recorded H1 decision (see outage/log)",
+            })
+    return {
+        "date": time.strftime("%Y-%m-%d", time.gmtime(day_start)),
+        "expected": len(expected),
+        "covered": len(covered),
+        "missed": missed,
+        "decisions": covered,
+    }
+
+
 def read_decisions(limit=500):
     rows = []
     try:
