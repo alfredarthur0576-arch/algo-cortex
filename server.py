@@ -949,7 +949,10 @@ def _mig_snapshot(now=None):
         "send_reason_short": "route OFF",
         "send_reason": "MT5 demo route is OFF.",
         "strategies": {},
-        "strategy_tag": getattr(config, "STRATEGY_VERSION_TAG", ""),
+        "strategy_tag": (
+            str(getattr(config, "PRACTICE_TAG", "practice"))
+            if getattr(config, "PRACTICE_MODE_ENABLED", False)
+            else getattr(config, "STRATEGY_VERSION_TAG", "")),
         "live_logic_version": getattr(config, "LIVE_LOGIC_VERSION", ""),
         "open_positions": None,
         "bot_positions": None,
@@ -1058,7 +1061,10 @@ def _mig_snapshot(now=None):
             "send_reason_short": _reason_short_snapshot,
             "send_reason": _reason_snapshot,
             "strategies": _strategies_snapshot,
-            "strategy_tag": getattr(config, "STRATEGY_VERSION_TAG", ""),
+            "strategy_tag": (
+                str(getattr(config, "PRACTICE_TAG", "practice"))
+                if getattr(config, "PRACTICE_MODE_ENABLED", False)
+                else getattr(config, "STRATEGY_VERSION_TAG", "")),
             "live_logic_version": getattr(
                 config, "LIVE_LOGIC_VERSION", ""),
             "open_positions": _open_snapshot,
@@ -2231,6 +2237,46 @@ def _entry_trace_payload():
               or {}).get("deadline")))
     except Exception:
         _deadline_check = None
+    if not isinstance(_deadline_check, dict):
+        # Persisted fallback (survives restarts; seeded from the
+        # live scanner counter when present).
+        try:
+            _live_dl = getattr(scanner, "_practice_deadline", None)
+            if isinstance(_live_dl, dict) and _live_dl:
+                _deadline_check = dict(_live_dl)
+            else:
+                import json as _json_dl3
+                import os as _os_dl3
+
+                _dl_path3 = _os_dl3.path.join(
+                    str(getattr(config, "DATA_DIR", "data")),
+                    "practice_deadline.json")
+                with open(_dl_path3, encoding="utf-8") as _fh:
+                    _saved_dl3 = _json_dl3.load(_fh)
+                if isinstance(_saved_dl3, dict):
+                    _deadline_check = _saved_dl3
+        except Exception:
+            _deadline_check = None
+    if isinstance(_deadline_check, dict):
+        _deadline_check = {
+            "closes": int(_deadline_check.get("closes") or 0),
+            "opened": bool(_deadline_check.get("opened")),
+            "alerted": bool(_deadline_check.get("alerted")),
+            "status": _deadline_check.get("status")
+            or ("met (position opened)"
+                if _deadline_check.get("opened")
+                else "met (blocked reason alerted)"
+                if _deadline_check.get("alerted")
+                else "pending (%d/2 H1 closes)"
+                % int(_deadline_check.get("closes") or 0)),
+            "last_reason": str(
+                _deadline_check.get("last_reason") or ""),
+        }
+    else:
+        _deadline_check = {
+            "closes": 0, "opened": False, "alerted": False,
+            "status": "pending (0/2 H1 closes)", "last_reason": "",
+        }
 
     return {
         "checked_at": time.time(),
@@ -2248,7 +2294,11 @@ def _entry_trace_payload():
             "practice_symbol": str(getattr(
                 config, "PRACTICE_SYMBOL", "XAUUSD")),
             "donchian_c3_enabled": _c3_enabled_top,
-            "strategy_tag": getattr(
+            "strategy_tag": (
+                str(getattr(config, "PRACTICE_TAG", "practice"))
+                if _practice_enabled_top else getattr(
+                    config, "STRATEGY_VERSION_TAG", "")),
+            "frozen_strategy_tag": getattr(
                 config, "STRATEGY_VERSION_TAG", ""),
             "live_logic_version": getattr(
                 config, "LIVE_LOGIC_VERSION", ""),
@@ -2268,8 +2318,14 @@ def _reliability_payload():
             paper_version = _pv
         except Exception:
             paper_version = ""
+        _practice_active = bool(getattr(
+            config, "PRACTICE_MODE_ENABLED", False))
         payload["versions"] = {
-            "strategy_version": getattr(
+            "strategy_version": (
+                str(getattr(config, "PRACTICE_TAG", "practice"))
+                if _practice_active else getattr(
+                    config, "STRATEGY_VERSION_TAG", "")),
+            "frozen_strategy_tag": getattr(
                 config, "STRATEGY_VERSION_TAG", ""),
             "live_logic_version": getattr(
                 config, "LIVE_LOGIC_VERSION", ""),
@@ -2341,6 +2397,26 @@ def _reliability_payload():
         payload["reluctance"] = service.meter.snapshot()
     except Exception as error:
         payload["reluctance"] = {"error": str(error)}
+
+    try:
+        from core import uptime as _uptime
+        from core.reliability import read_outages as _read_outages
+
+        payload["uptime"] = _uptime.uptime_report(
+            _read_outages(), days=7)
+    except Exception as error:
+        payload["uptime"] = {"error": str(error)}
+
+    try:
+        from core import practice_decision_log as _pdl3
+
+        _recent_decisions = _pdl3.read_decisions(limit=50)
+        payload["practice_decisions_recent"] = _recent_decisions
+        payload["practice_missed_recent"] = [
+            r for r in _recent_decisions
+            if r.get("decision") == "missed"][-10:]
+    except Exception as error:
+        payload["practice_decisions_recent"] = {"error": str(error)}
 
     try:
         payload["live_vs_backtest"] = service.live_stats()

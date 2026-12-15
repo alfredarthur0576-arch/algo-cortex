@@ -233,6 +233,29 @@ def evaluate(analysis, opened, broker_positions, now=None):
             "reason": str(block.get("reason") or "Practice setup ready.")}
 
 
+INFRASTRUCTURE_GATES = {
+    "route_gate": "PRACTICE_ROUTE_GATE",
+    "kill_switch": "PRACTICE_INFRASTRUCTURE",
+    "disabled": "PRACTICE_INFRASTRUCTURE",
+    "detector": "PRACTICE_INFRASTRUCTURE",
+    "confirmation": "PRACTICE_CONFIRMATION",
+}
+
+
+def gate_class(stage_or_gate):
+    """rule vs infrastructure for a lane stage or meter gate."""
+    text = str(stage_or_gate or "")
+    if text in INFRASTRUCTURE_GATES:
+        return "infrastructure"
+    if text.startswith("PRACTICE_"):
+        if text in (
+                "PRACTICE_ROUTE_GATE", "PRACTICE_INFRASTRUCTURE",
+                "PRACTICE_CONFIRMATION", "PRACTICE_DISABLED"):
+            return "infrastructure"
+        return "rule"
+    return "rule"
+
+
 METER_GATES = {
     "bias": "PRACTICE_NEUTRAL_BIAS",
     "atr": "PRACTICE_ATR",
@@ -242,9 +265,10 @@ METER_GATES = {
     "hour_cap": "PRACTICE_HOUR_CAP",
     "daily_cap": "PRACTICE_DAILY_CAP",
     "route_gate": "PRACTICE_ROUTE_GATE",
+    "kill_switch": "PRACTICE_INFRASTRUCTURE",
     "confirmation": "PRACTICE_CONFIRMATION",
-    "disabled": "PRACTICE_DISABLED",
-    "detector": "PRACTICE_DETECTOR",
+    "disabled": "PRACTICE_INFRASTRUCTURE",
+    "detector": "PRACTICE_INFRASTRUCTURE",
     "window": "PRACTICE_WINDOW",
 }
 
@@ -273,6 +297,7 @@ class DecisionCounter:
     def __init__(self):
         self._pending = None    # {bar_time, stage, reason}
         self._finalised = set()
+        self.missed_infrastructure = []
 
     def _finalise_blocked(self, events):
         pending = self._pending
@@ -284,6 +309,12 @@ class DecisionCounter:
         events.append(("blocked",
                        meter_gate_for_stage(pending["stage"]),
                        pending["reason"]))
+        if gate_class(pending["stage"]) == "infrastructure":
+            self.missed_infrastructure.append({
+                "bar_time": pending["bar_time"],
+                "gate": meter_gate_for_stage(pending["stage"]),
+                "reason": pending["reason"],
+            })
 
     def observe(self, bar_time, stage, reason, opened=False):
         events = []

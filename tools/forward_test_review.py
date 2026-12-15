@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(
 
 import config
 from analysis import journal
+from core import uptime as uptime_mod
 from core.reliability import get_reliability, read_outages
 from tools.analysis_journal_report import bars_for
 
@@ -100,6 +101,8 @@ def main():
         for gate, row in (snap.get("per_gate") or {}).items():
             gate_week[gate] = gate_week.get(gate, 0) + int(row["count"])
 
+    uptime_week = uptime_mod.uptime_report(
+        read_outages(), days=7)
     outage_rows = [r for r in read_outages()
                    if float(r.get("ts") or 0) >= week_start_ts]
     outage_starts = {}
@@ -222,6 +225,19 @@ def main():
         "- closed duration_s by kind: %s" % outage_durations,
         "- kinds: mig_scanner / mt5_sync / internet_or_healthchecks "
         "(VPS-decision evidence after 4-6 weeks of log)",
+        "",
+        "### Uptime % per day (MiG / MT5 / any-up)",
+        "",
+        ] + [
+            "- %s: MiG %s%% · MT5 %s%% · route %s%% · any-up %s%% "
+            "(down %ss)"
+            % (d["date"],
+               d["mig_scanner"]["uptime_pct"],
+               d["mt5_sync"]["uptime_pct"],
+               d["route"]["uptime_pct"],
+               d["any_uptime_pct"], d["any_down_seconds"])
+            for d in uptime_week
+        ] + [
         "",
         "## Missed/blocked signals by gate (7d)",
         "",

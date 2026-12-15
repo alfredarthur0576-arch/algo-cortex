@@ -5,6 +5,39 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-15 — practice-4-availability (availability audit fixes, logging only)
+
+Audit of last 36 H1 closes (2026-12-14 08:00 -> 2026-12-15
+19:00): covered 13/36 (36%): 3 opened (11:00/12:00/13:00
+Dec14), 8 scanner-evaluated skips, 1 partial (20:00), 23
+no-record hours. Root causes: (a) Windows sleep
+2026-12-14 20:05Z -> 2026-12-15 18:59Z (button/lid) -
+app down, MT5 terminal process survived but stale;
+(b) MT5/network disconnect 15:05-15:58 Dec14 (WLAN/DNS
+events) with scanner stalls, and a second mt5_sync flag
+17:08 Dec14 that stayed open across the sleep (ended
+19:02 Dec15 on wake); (c) 08:00 Dec14 close before the
+08:26 restart. Route stayed ARMED per audit throughout.
+Fixes (no strategy/rule change; deployed flat 19:26Z
+between H1 closes, preflight + re-arm, sync green):
+persistent per-H1 decision log
+(data/practice_decisions.jsonl) incl. missed-infra rows;
+scanner watchdog retries MT5 initialise every 60s when
+the reconcile snapshot is missing (idempotent; demo
+proof still at every send) and alerts once per missed
+bar (Telegram when credentials exist; dashboard/Monitor
+now); reluctance split rule vs infrastructure (only
+rule counts toward 5%); uptime per day by kind from
+outages.jsonl (Monitor + weekly review); labels fixed:
+versions.strategy_version="practice" while active
+(frozen tag in frozen_strategy_tag), heartbeat carries
+practice decision+deadline, trace deadline_check never
+null (persisted fallback data/practice_deadline.json).
+Tag test: practice signals can never carry C3 tag.
+NOTE: Dec15 mig_scanner uptime 2.06% is dominated by the
+sleep incident left open in the log; decisive fix is
+keeping the host awake (power settings), not code.
+
 ## 2026-12-14 — practice diagnostics round (measurement only, no live change)
 
 Root-caused ticket 669316629 "position_modify did not

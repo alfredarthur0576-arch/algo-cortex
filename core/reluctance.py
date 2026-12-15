@@ -16,6 +16,16 @@ import threading
 
 import config
 
+INFRASTRUCTURE_GATES = {
+    "PRACTICE_ROUTE_GATE", "PRACTICE_INFRASTRUCTURE",
+    "PRACTICE_CONFIRMATION", "PRACTICE_DISABLED",
+    "route_gate", "autopilot_gate", "exposure_gate",
+}
+
+
+def gate_class(gate):
+    return "infrastructure" if str(gate) in INFRASTRUCTURE_GATES else "rule"
+
 
 def _state_path():
     configured = getattr(config, "RELUCTANCE_STATE_FILE", "")
@@ -39,6 +49,8 @@ def flag_overblocking(per_gate_counts, signals, threshold_pct=None):
     if signals <= 0:
         return flagged
     for gate, count in (per_gate_counts or {}).items():
+        if gate_class(gate) != "rule":
+            continue
         count = int(count or 0)
         share = count / signals * 100.0
         if share > threshold:
@@ -116,6 +128,10 @@ class ReluctanceMeter:
         blocked = {g: int(n) for g, n in
                    (bucket.get("blocked") or {}).items()}
         blocked_total = sum(blocked.values())
+        rule_blocked = {g: n for g, n in blocked.items()
+                        if gate_class(g) == "rule"}
+        infra_blocked = {g: n for g, n in blocked.items()
+                         if gate_class(g) == "infrastructure"}
         reasons = bucket.get("reasons") or {}
         per_gate = {}
         for gate, count in sorted(blocked.items(),
@@ -124,18 +140,25 @@ class ReluctanceMeter:
                 "count": count,
                 "share_pct": (round(count / signals * 100.0, 2)
                               if signals else 0.0),
+                "class": gate_class(gate),
                 "last_reason": reasons.get(gate, ""),
             }
+        rule_total = sum(rule_blocked.values())
         return {
             "date": key,
             "signals": signals,
             "opened": opened,
             "blocked_total": blocked_total,
+            "rule_blocked_total": rule_total,
+            "infrastructure_blocked_total": sum(infra_blocked.values()),
             "blocked_pct_of_signals": (
                 round(blocked_total / signals * 100.0, 2) if signals
                 else 0.0),
+            "rule_blocked_pct_of_signals": (
+                round(rule_total / signals * 100.0, 2) if signals
+                else 0.0),
             "per_gate": per_gate,
-            "flagged_over_threshold": flag_overblocking(blocked, signals),
+            "flagged_over_threshold": flag_overblocking(rule_blocked, signals),
             "flag_threshold_pct": float(
                 getattr(config, "RELUCTANCE_FLAG_PCT", 5.0)),
         }

@@ -1572,6 +1572,82 @@ class Scanner:
             except Exception:
                 snapshot = None
 
+            # Availability watchdog (diagnostics only): when the
+            # reconcile snapshot is missing, retry MT5 initialise
+            # (idempotent; demo proof still runs at every send),
+            # record a missed H1 decision once per bar, and alert
+            # once per bar. Never arms or trades by itself.
+            if not snapshot and getattr(
+                    config, "PRACTICE_MT5_RECONNECT_ENABLED", True):
+                try:
+                    _now_wd = time.time()
+                    _last_try = float(getattr(
+                        self, "_practice_mt5_retry_at", 0) or 0)
+                    if _now_wd - _last_try >= float(getattr(
+                            config,
+                            "PRACTICE_MT5_RECONNECT_INTERVAL_SECONDS",
+                            60) or 60):
+                        self._practice_mt5_retry_at = _now_wd
+                        from execution.mt5_account import (
+                            ensure_initialised as _ensure_mt5)
+
+                        if _ensure_mt5():
+                            try:
+                                snapshot = route.reconcile()
+                            except Exception:
+                                snapshot = None
+                except Exception:
+                    pass
+            if not snapshot:
+                try:
+                    _now_wd = time.time()
+                    _bxau = results.get("XAUUSD") or {}
+                    _bblock = _bxau.get("practice") or {}
+                    _bbar = _bblock.get("bar_time")
+                    _missed_bar = getattr(
+                        self, "_practice_missed_bar", None)
+                    if _bbar is not None and int(_bbar) != _missed_bar:
+                        self._practice_missed_bar = int(_bbar)
+                        _reason_wd = (
+                            "Practice Mode missed H1 decision at %s: "
+                            "MT5/route snapshot unavailable "
+                            "(likely MT5 disconnected or route "
+                            "reconcile failed). Fix: open MT5, log "
+                            "in to the demo account, enable Algo "
+                            "Trading; the lane reconnect-retries "
+                            "every %ss and resumes automatically."
+                            % (time.strftime(
+                                "%Y-%m-%d %H:%M:%SZ",
+                                time.gmtime(int(_bbar) + 3600)),
+                               int(getattr(
+                                   config,
+                                   "PRACTICE_MT5_RECONNECT_INTERVAL_SECONDS",
+                                   60) or 60)))
+                        from core import practice_decision_log as _pdl
+
+                        _pdl.append_decision({
+                            "bar_time": int(_bbar),
+                            "decision": "missed",
+                            "stage": "infrastructure",
+                            "gate": "PRACTICE_INFRASTRUCTURE",
+                            "reason": _reason_wd,
+                            "app_running": True,
+                            "route_armed": bool(route_armed),
+                            "mt5_connected": False,
+                        })
+                        if getattr(
+                                config,
+                                "PRACTICE_MISSED_DECISION_ALERT_ENABLED",
+                                True):
+                            from core.reliability import (
+                                get_reliability)
+
+                            get_reliability().observe_block(
+                                "PRACTICE_INFRASTRUCTURE", _reason_wd,
+                                symbol="XAUUSD")
+                except Exception:
+                    pass
+
             # ---- Exit manager (basket profit-exit rule) ----------
             #
             # One book: EVERY position on the account is evaluated -
@@ -1869,11 +1945,28 @@ class Scanner:
                             _dl = getattr(
                                 self, "_practice_deadline", None)
                             if _dl is None:
-                                self._practice_deadline = _dl = {
+                                _dl = {
                                     "closes": 0, "opened": False,
                                     "alerted": False,
                                     "last_reason": "",
                                 }
+                                try:
+                                    import json as _json_dl
+                                    import os as _os_dl
+
+                                    _dl_path = _os_dl.path.join(
+                                        str(getattr(
+                                            config, "DATA_DIR", "data")),
+                                        "practice_deadline.json")
+                                    if _os_dl.path.exists(_dl_path):
+                                        with open(_dl_path, encoding="utf-8") as _fh:
+                                            _saved_dl = _json_dl.load(_fh)
+                                        if isinstance(_saved_dl, dict):
+                                            _dl.update(_saved_dl)
+                                except Exception:
+                                    pass
+                                self._practice_deadline = _dl
+                            _dl["updated_at"] = time.time()
                             if _dl_active:
                                 for _event in _events or []:
                                     if _event[0] == "signal":
@@ -1902,6 +1995,67 @@ class Scanner:
                                     "status": _dl_status,
                                     "last_reason": _dl["last_reason"],
                                 }
+                            try:
+                                import json as _json_dl2
+                                import os as _os_dl2
+
+                                _dl_dir = str(getattr(
+                                    config, "DATA_DIR", "data"))
+                                _os_dl2.makedirs(_dl_dir, exist_ok=True)
+                                _dl_tmp = _os_dl2.path.join(
+                                    _dl_dir, "practice_deadline.json.tmp")
+                                with open(_dl_tmp, "w", encoding="utf-8") as _fh:
+                                    _json_dl2.dump(_dl, _fh)
+                                _os_dl2.replace(
+                                    _dl_tmp,
+                                    _os_dl2.path.join(
+                                        _dl_dir, "practice_deadline.json"))
+                            except Exception:
+                                pass
+                            # Persistent per-H1 decision log.
+                            try:
+                                from core import (
+                                    practice_decision_log as _pdl2)
+                                from execution.practice_lane import (
+                                    gate_class as _lane_gate_class)
+
+                                for _event in _events or []:
+                                    if _event[0] == "opened":
+                                        _pdl2.append_decision({
+                                            "bar_time": _pblock_now.get(
+                                                "bar_time"),
+                                            "decision": "opened",
+                                            "stage": "ready",
+                                            "gate": None,
+                                            "reason": str(
+                                                _presult.get("reason")
+                                                or "")[:400],
+                                            "app_running": True,
+                                            "route_armed": bool(
+                                                route_armed),
+                                            "mt5_connected": True,
+                                            "ticket": (
+                                                (_presult.get("outcome")
+                                                 or {}).get("ticket")),
+                                        })
+                                    elif _event[0] == "blocked":
+                                        _pdl2.append_decision({
+                                            "bar_time": _pblock_now.get(
+                                                "bar_time"),
+                                            "decision": "blocked",
+                                            "stage": _pstage_now,
+                                            "gate": _event[1],
+                                            "class": _lane_gate_class(
+                                                _event[1]),
+                                            "reason": str(
+                                                _event[2])[:400],
+                                            "app_running": True,
+                                            "route_armed": bool(
+                                                route_armed),
+                                            "mt5_connected": True,
+                                        })
+                            except Exception:
+                                pass
                         except Exception:
                             pass
                 except Exception:

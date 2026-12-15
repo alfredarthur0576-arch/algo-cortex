@@ -309,10 +309,11 @@ const session = usePoll(api.externalSession, 10000, []);
                 <span className="v">{relMeter.opened ?? 0}</span>
               </div>
               <div className="kv">
-                <span className="k">Blocked</span>
+                <span className="k">Blocked (rule / infra)</span>
                 <span className="v">
-                  {relMeter.blocked_total ?? 0} (
-                  {num(relMeter.blocked_pct_of_signals, 1)}% of signals)
+                  {relMeter.rule_blocked_total ?? 0} rule (
+                  {num(relMeter.rule_blocked_pct_of_signals, 1)}%) /{' '}
+                  {relMeter.infrastructure_blocked_total ?? 0} infra
                 </span>
               </div>
               <div className="kv">
@@ -329,7 +330,7 @@ const session = usePoll(api.externalSession, 10000, []);
                 {Object.entries(relMeter.per_gate).map(([gate, row]) => (
                   <Gate
                     key={gate}
-                    name={gate}
+                    name={`${gate} [${row.class || 'rule'}]`}
                     pass={!relFlagged.has(gate)}
                     detail={`${row.count} blocked (${num(row.share_pct, 1)}%) — ${row.last_reason || 'no reason recorded'}`}
                   />
@@ -338,6 +339,30 @@ const session = usePoll(api.externalSession, 10000, []);
             ) : (
               <Empty>No blocks recorded today yet.</Empty>
             )}
+
+            <h3 style={{ margin: '14px 0 8px' }}>Uptime (7 days, UTC)</h3>
+            {(rel.data?.uptime || []).length ? (
+              <div className="kv-grid">
+                {(rel.data.uptime || []).map((d) => (
+                  <div className="kv" key={d.date}>
+                    <span className="k">{d.date}</span>
+                    <span className={d.any_uptime_pct != null && d.any_uptime_pct < 99 ? 'v down' : 'v up'}>
+                      {d.any_uptime_pct != null ? `${num(d.any_uptime_pct, 2)}% any-up` : '—'}
+                      {' · '}MiG {d.mig_scanner?.uptime_pct != null ? `${num(d.mig_scanner.uptime_pct, 2)}%` : '—'}
+                      {' · '}MT5 {d.mt5_sync?.uptime_pct != null ? `${num(d.mt5_sync.uptime_pct, 2)}%` : '—'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Empty>No outage log yet.</Empty>
+            )}
+            {(rel.data?.practice_missed_recent || []).length ? (
+              <div className="notice err" style={{ marginTop: 8 }}>
+                Missed H1 decision(s) — most recent:{' '}
+                {(rel.data.practice_missed_recent || []).slice(-1)[0]?.reason}
+              </div>
+            ) : null}
 
             <h3 style={{ margin: '14px 0 8px' }}>Live vs backtest ({relLive.strategy_version || 'current version'})</h3>
             <div className="kv-grid">

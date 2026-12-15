@@ -380,9 +380,19 @@ check("meter counts signals/opened/blocks",
 check("blocked share of signals computed",
       snap["blocked_pct_of_signals"] == 33.0,
       str(snap["blocked_pct_of_signals"]))
-check("gate over 5% flagged, gate under not",
-      [f["gate"] for f in snap["flagged_over_threshold"]] == ["route_gate"],
+# 2026-12-15 availability split: route_gate is infrastructure
+# and never counts toward the 5% rule budget.
+check("route_gate is infrastructure; rule gate over 5% flagged",
+      snap["infrastructure_blocked_total"] == 30
+      and snap["rule_blocked_total"] == 3
+      and [f["gate"] for f in snap["flagged_over_threshold"]] == [],
       str(snap["flagged_over_threshold"]))
+for _ in range(10):
+    meter.record_blocked("daily_loss", "limit")
+snap2 = meter.snapshot()
+check("rule gate over 5% flagged once it crosses",
+      [f["gate"] for f in snap2["flagged_over_threshold"]]
+      == ["daily_loss"], str(snap2["flagged_over_threshold"]))
 check("pure flag helper honours the threshold",
       flag_overblocking({"a": 5}, 100, 5.0) == []
       and len(flag_overblocking({"a": 6}, 100, 5.0)) == 1)
