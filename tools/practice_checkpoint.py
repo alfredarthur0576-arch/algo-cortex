@@ -508,6 +508,10 @@ def cost_summary(rows):
 
 def build_report(rows, bars, m1_bars=None):
     stats = stats_for(rows)
+    _bucket_avgs = {}
+    for _r in rows or []:
+        _bucket_avgs.setdefault(classify_exit(_r), []).append(
+            float((_r.get("exit") or {}).get("net") or 0))
     comparison = compare(rows, bars) if rows else None
     delays = delay_study(rows, m1_bars) if m1_bars else {}
     trade_records = []
@@ -539,6 +543,11 @@ def build_report(rows, bars, m1_bars=None):
                    else "PRELIMINARY (%d of %d closed trades)"
                    % (len(rows), CHECKPOINT_N)),
         "stats": stats,
+        "bucket_avg_usd": {
+            k: round(sum(v) / len(v), 2) if v else None
+            for k, v in sorted(_bucket_avgs.items())
+        },
+        "_rows": rows,
         "costs": cost_summary(rows),
         "comparison_plain_1p5_2p0": comparison,
         "verdict": verdict,
@@ -561,12 +570,18 @@ def _print(report):
     print("Costs: %s" % json.dumps(report["costs"]))
     print("Break-even win rate (from actual avg win/loss): %s%%"
           % stats["breakeven_win_rate_pct"])
-    print("Exit shares:")
+    print("Exit shares (avg $ per bucket):")
     total = max(1, stats["n"])
+    _by_bucket = {}
+    for _r in report.get("_rows") or []:
+        _by_bucket.setdefault(classify_exit(_r), []).append(
+            float((_r.get("exit") or {}).get("net") or 0))
     for bucket, count in sorted(stats["exit_buckets"].items(),
                                 key=lambda kv: -kv[1]):
-        print("  %-28s %d (%.1f%%)"
-              % (bucket, count, count / total * 100.0))
+        _vals = _by_bucket.get(bucket) or []
+        _avg = (round(sum(_vals) / len(_vals), 2) if _vals else None)
+        print("  %-28s %d (%.1f%%) avg $%s"
+              % (bucket, count, count / total * 100.0, _avg))
     print("MAE (R): p10 %s p50 %s p90 %s | MFE (R): p10 %s p50 %s p90 %s"
           % (stats["mae_r"]["p10"], stats["mae_r"]["p50"],
              stats["mae_r"]["p90"], stats["mfe_r"]["p10"],

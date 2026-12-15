@@ -5,6 +5,22 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-15 — exit transparency (display only)
+
+Open MT5 positions now carry an exit-plan line by lane
+(hourly: single arms +$2 / 30% giveback / hard $8, broker
+TP/SL backstop; v2: scale-out +1R, BE, chandelier 2xATR,
+6h time stop, backstop) in Workspace + Positions; chart
+SL/TP labels read "SL backstop"/"TP backstop". Closed
+rows state plain-words exit summaries (who: MiG vs broker,
+rule, peak/closed/slippage for givebacks) in chart
+overlay (audit-enriched) and Positions. Ticket 675588711
+sequence: peak +$2.14, trigger <=70% of peak (net $1.35
+at trigger), fill +$1.14 at 3702.585, slippage $1.00 vs
+peak ($0.21 vs trigger net). Checkpoint now prints
+average $ per exit bucket (daily automation runs it).
+Deployed flat between H1 closes; re-armed, sync green.
+
 ## 2026-12-15 — practice-6-v2shadow (Practice v2 shadow-first, hourly unchanged)
 
 Built per docs/PRACTICE_V2.md owner-confirmed amendments:

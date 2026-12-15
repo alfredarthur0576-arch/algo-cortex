@@ -1205,6 +1205,77 @@ def _mt5_readonly_book():
         return {"ok": False, "error": str(error)}
 
 
+def _exit_plan_for(position, ledger_opened=None):
+    """Display-only exit-plan line for an open MT5 position."""
+    rec = None
+    for item in (ledger_opened or []):
+        if isinstance(item, dict) and int(item.get("ticket") or 0) == int(
+                position.get("ticket") or 0):
+            rec = item
+            break
+    version = str((rec or {}).get("strategy_version") or "")
+    if version == "practice_v2":
+        return (
+            "Early exit rule active (v2): scale out one position "
+            "at +1R, remainder to breakeven then 2xATR(M15) "
+            "chandelier trail; time stop 6h; broker TP/SL are "
+            "the backstop"
+        )
+    if version == "practice":
+        return (
+            "Early exit rule active: single position arms at "
+            "+$2, closes on 30% giveback from peak, hard close "
+            "at $8; broker TP/SL are the backstop"
+        )
+    return (
+        "Broker TP/SL backstop only (no early-exit rule for "
+        "this position)"
+    )
+
+
+def _exit_summary_for(row, audit_reason=None, peak_usd=None):
+    """Plain-English closed-trade exit line (display only)."""
+    from tools.practice_checkpoint import classify_exit
+
+    enriched = dict(row or {})
+    if audit_reason:
+        enriched["_audit_reason"] = audit_reason
+    bucket = classify_exit(enriched)
+    net = float(((row or {}).get("exit") or {}).get("net") or 0)
+    who = "broker" if bucket in ("broker TP", "broker SL") else "MiG"
+    if bucket == "single giveback":
+        peak_txt = ("peak +%s, " % ("$%.2f" % float(peak_usd))
+                    if peak_usd is not None else "")
+        return (
+            "closed by MiG: single trailing giveback, %sclosed "
+            "at %s%s" % (peak_txt, ("+$%.2f" % net) if net >= 0
+                        else ("-$%.2f" % abs(net)),
+                        "" if peak_usd is None else
+                        ", slippage $%.2f" % max(
+                            0.0, float(peak_usd) - net)))
+    labels = {
+        "broker TP": "closed by broker: take-profit backstop hit",
+        "broker SL": "closed by broker: stop-loss backstop hit",
+        "BE/trail stop": "closed by broker: trailed stop (BE/trail)",
+        "hard $8 close": (
+            "closed by MiG: hard close at $8 (net %s)" % ("+$%.2f" % net)),
+        "basket $1 target": (
+            "closed by MiG: basket target (net %s)" % ("+$%.2f" % net)),
+        "basket trailing accept ($0.70)": (
+            "closed by MiG: basket trailing accept (net %s)"
+            % ("+$%.2f" % net)),
+        "weekend flatten": (
+            "closed by MiG: weekend flatten (net %s)"
+            % ("+$%.2f" % net if net >= 0 else "-$%.2f" % abs(net))),
+    }
+    if bucket in labels:
+        return labels[bucket]
+    reason = str(((row or {}).get("exit") or {}).get("reason") or "")
+    return "closed by %s: %s (net %s)" % (
+        who, reason[:120], ("+$%.2f" % net) if net >= 0
+        else ("-$%.2f" % abs(net)))
+
+
 def _sync_status():
     """
     Dashboard <-> MT5 sync light (read-only).
@@ -1260,6 +1331,12 @@ def _sync_status():
     from execution.mt5_autopilot import mask_login
     from execution.exit_manager import symbol_mode
 
+    _ledger_opened_sync = []
+    try:
+        _ledger_opened_sync = route.ledger.state.get("opened") or []
+    except Exception:
+        _ledger_opened_sync = []
+
     positions = [
         {
             **p,
@@ -1271,6 +1348,8 @@ def _sync_status():
                 "bot" if int(p.get("magic") or 0) == bot_magic else
                 "sampler" if int(p.get("magic") or 0) == sampler_magic
                 else "manual"),
+            "exit_plan": _exit_plan_for(p, _ledger_opened_sync),
+            "backstop_note": "Broker SL/TP are the backstop",
         }
         for p in positions
     ]
@@ -2813,6 +2892,8 @@ def _chart_overlay(canonical, timeframe):
                 "source": source,
                 "entry_index": _index_at(p.get("time")),
                 "opened_at": p.get("time"),
+                "exit_plan": _exit_plan_for(
+                    p, get_route().ledger.state.get("opened") or []),
             })
 
     # Closed markers: paper book (in-memory) for this symbol.
@@ -2853,6 +2934,62 @@ def _chart_overlay(canonical, timeframe):
                     closure.get("symbol")) != canonical:
                 continue
             rec = opened.get(closure.get("position_id")) or {}
+            _review_row = {}
+            try:
+                from core import trade_review as _tr_exit
+
+                for _rr in _tr_exit.read_rows():
+                    if int(_rr.get("ticket") or 0) == int(
+                            closure.get("position_id") or 0):
+                        _review_row = _rr
+                        break
+            except Exception:
+                _review_row = {}
+            _audit_reason_exit = None
+            _peak_exit = None
+            try:
+                import glob as _glob_exit
+                import re as _re_exit
+
+                for _af in sorted(_glob_exit.glob(
+                        "storage/orders/orders_*.jsonl")):
+                    with open(_af, encoding="utf-8") as _fh:
+                        for _line in _fh:
+                            if str(closure.get("position_id")) not in _line:
+                                continue
+                            try:
+                                _ev = json.loads(_line)
+                            except Exception:
+                                continue
+                            if _ev.get("event") not in (
+                                    "practice_action", "route_close_any"):
+                                continue
+                            _rsn = str(_ev.get("reason") or "")
+                            if "EXIT" in _rsn.upper() or \
+                                    "FLATTEN" in _rsn.upper():
+                                _audit_reason_exit = _rsn
+                                _pm = _re_exit.search(
+                                    r"peak \$?([\-0-9.]+)", _rsn)
+                                if _pm:
+                                    try:
+                                        _peak_exit = float(_pm.group(1))
+                                    except Exception:
+                                        _peak_exit = None
+            except Exception:
+                pass
+            _exit_text = _exit_summary_for(
+                {"exit": {"reason": "expert close (MiG)",
+                          "net": closure.get("net"),
+                          "price": closure.get("price"),
+                          "time": closure.get("time")},
+                 "entry_price": rec.get("entry"),
+                 "stop": rec.get("stop_loss"),
+                 "target": rec.get("take_profit"),
+                 "direction": rec.get("direction"),
+                 "tag": rec.get("strategy_version"),
+                 "ticket": closure.get("position_id")},
+                audit_reason=_audit_reason_exit,
+                peak_usd=_peak_exit)
             closed_trades.append({
                 "ticket": closure.get("position_id"),
                 "direction": rec.get("direction"),
@@ -2863,6 +3000,11 @@ def _chart_overlay(canonical, timeframe):
                 "take_profit": rec.get("take_profit"),
                 "profit": closure.get("net"),
                 "source": "mt5-bot",
+                "tag": rec.get("strategy_version"),
+                "exit_reason": (
+                    (_review_row.get("exit") or {}).get("reason")
+                    or "expert close (MiG)"),
+                "exit_summary": _exit_text,
                 "entry_index": _index_at(rec.get("opened_at")),
                 "exit_index": _index_at(closure.get("time")),
             })

@@ -616,8 +616,8 @@ export default function LiveChart({
       };
 
       drawMarker(position.entry, palette.entry, 'ENTRY');
-      drawMarker(position.stop_loss, palette.stop, 'SL');
-      drawMarker(position.take_profit, palette.target, 'TP');
+      drawMarker(position.stop_loss, palette.stop, 'SL backstop');
+      drawMarker(position.take_profit, palette.target, 'TP backstop');
     }
 
     // ---- Last price marker

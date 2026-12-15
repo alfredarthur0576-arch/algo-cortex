@@ -418,8 +418,12 @@ export default function Workspace({ selected, onSelect, toast, reload }) {
                           <span className="item-sub text">
                             {p.type === 0 ? 'BUY' : 'SELL'} {p.volume} @{' '}
                             {num(p.price_open)} · now{' '}
-                            {num(p.price_current)}
+                            {num(p.price_current)} · SL {num(p.sl)} (backstop) ·
+                            TP {num(p.tp)} (backstop)
                           </span>
+                          {p.exit_plan ? (
+                            <span className="tiny faint">Exit plan: {p.exit_plan}</span>
+                          ) : null}
                         </div>
                         <div className="item-side">
                           <span

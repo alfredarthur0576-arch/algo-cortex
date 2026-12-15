@@ -288,10 +288,13 @@ const floating =
                     )}
                   </span>
                   <span className="tiny faint">
-                    SL {num(p.stop_loss, 2)} · TP {num(p.take_profit, 2)} ·{' '}
+                    SL {num(p.stop_loss, 2)} (backstop) · TP {num(p.take_profit, 2)} (backstop) ·{' '}
                     {p.profit_pips ?? 0} pips
                     {p.r_multiple != null && ` · ${p.r_multiple}R`}
                   </span>
+                  {p.exit_plan ? (
+                    <span className="tiny faint">Exit plan: {p.exit_plan}</span>
+                  ) : null}
                   <span className="tiny faint">
                     MFE {p.mfe ?? 0}p · MAE {p.mae ?? 0}p ·{' '}
                     {p.duration_seconds ?? 0}s
@@ -351,7 +354,12 @@ const floating =
                     <td className={p.direction === 'BUY' ? 'bull' : 'bear'}>
                       {p.direction}
                     </td>
-                    <td className="text faint">{p.close_reason}</td>
+                    <td className="text faint">
+                      {p.exit_summary || p.close_reason}
+                      {p.exit_summary ? (
+                        <span className="tiny faint"> — raw: {p.close_reason}</span>
+                      ) : null}
+                    </td>
                     <td>{p.lots}</td>
                     <td className="faint">{num(p.entry, 2)}</td>
                     <td className="faint">{num(p.exit_price ?? p.current, 2)}</td>
