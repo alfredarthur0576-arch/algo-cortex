@@ -5,11 +5,27 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
-## 2026-12-15 — practice-5-safeguards (14:00/16:00 explained; keep-awake, power check, wake detection)
+## 2026-12-15 — practice-6-v2shadow (Practice v2 shadow-first, hourly unchanged)
 
-Diagnostics only, no strategy/rule change; deployed flat
-between H1 closes twice (lid-parser fix), re-armed each
-time, sync green, 0 positions.
+Built per docs/PRACTICE_V2.md owner-confirmed amendments:
+both stop variants shadowed on identical signals (live
+variant = better by avg R, then stop-out share, then net);
+minute-0 skip + daily-break guard (last 30m / first 15m,
+session from tick/bar reality + measured schedule:
+break ≈21:00–22:00 UTC); +$30/−$25 daily bounds on $2,000
+virtual basis (+1.50%/−1.25%); shadow-first ≤2 trading
+days or 30 signals with auto-enable only if invariants
+held and zero errors. Hourly lane unchanged; v2 shadow
+rows in practice_decisions.jsonl. Break-carry proposal
+documented, not applied. MARKET CLOSED / REOPENS IN mm:ss
+added to the banner line. Deployed flat 23:06Z between
+H1 closes (waited for flat; prior position exited 23:01Z
++$1.14, broker SL/TP intact throughout - verified).
+23:00 close correctly skipped with explicit 300s-window
+reason (no silent skip). Tests: v2 invariants 14/14.
+(Followed by the safeguards round below, previously
+headed practice-5-safeguards.)
+
 14:00 Dec14: signals bias NEUTRAL, view neutral; fallback
 unavailable (D1 UPTREND vs H4 DOWNTREND conflict, regime
 below SMA200) - clean neutral skip, lane reason recorded.

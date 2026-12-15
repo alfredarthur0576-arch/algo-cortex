@@ -996,7 +996,7 @@ STRATEGY_VERSION_TAG = "c3_donchian_goldbtc_fwd1"
 # strategy version above). Bump on every live logic change and
 # record date + reason in docs/CHANGELOG.md. Shown in alerts
 # and on the dashboard.
-LIVE_LOGIC_VERSION = "practice-5-safeguards"
+LIVE_LOGIC_VERSION = "practice-6-v2shadow"
 
 # ---- Strategy mode per symbol (Master Brief Item 2) ----
 #
@@ -1159,6 +1159,19 @@ PRACTICE_MT5_RECONNECT_INTERVAL_SECONDS = 60
 PRACTICE_MISSED_DECISION_ALERT_ENABLED = True
 KEEP_AWAKE_WHILE_ARMED = True
 WAKE_GAP_THRESHOLD_SECONDS = 300
+
+# Practice v2 (owner-confirmed 2026-12-15; docs/PRACTICE_V2.md).
+# Shadow-first: v2 records hypotheticals only until
+# PRACTICE_V2_LIVE_ENABLED (auto-flip by the lane itself
+# when shadow gates pass: <=2 trading days / 30 signals,
+# all invariants held, zero errors). Hourly lane unchanged.
+PRACTICE_V2_ENABLED = True
+PRACTICE_V2_TAG = "practice_v2"
+PRACTICE_V2_LIVE_ENABLED = False
+PRACTICE_V2_MAX_OPEN = 3
+PRACTICE_V2_DAILY_PROFIT_LOCK_USD = 30.0
+PRACTICE_V2_DAILY_LOSS_CAP_USD = -25.0
+PRACTICE_V2_VIRTUAL_BASIS_USD = 2000.0
 
 # Telegram alerts. Token/chat id come from the environment or
 # .env (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID) - never from code,

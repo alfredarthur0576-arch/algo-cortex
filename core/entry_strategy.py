@@ -752,6 +752,136 @@ def observe_practice(candles_by_timeframe, quote=None,
     }
 
 
+def observe_practice_v2(candles_by_timeframe, quote=None,
+                        key_levels=None, h1_trend=None, now=None):
+    """Practice v2 Opportunity Engine detector (design-only
+    preregistration docs/PRACTICE_V2.md). M5-close triggers:
+    trend pullback to scored level / post-squeeze breakout /
+    sweep-and-reclaim. Returns plan with BOTH stop variants
+    (M15-ATR and H1-ATR units) for shadow comparison."""
+    now = int(now if now is not None else time.time())
+    candles_by_timeframe = candles_by_timeframe or {}
+
+    def _closed(tf, span):
+        return _closed(candles_by_timeframe.get(tf) or [], span, now)
+
+    from data.history import bar_span as _span
+
+    m5 = _closed("M5", _span("M5") or 300)
+    m15 = _closed("M15", _span("M15") or 900)
+    h1 = _closed("H1", _span("H1") or 3600)
+
+    def _no(stage, reason, **extra):
+        r = _no(reason, name=PRACTICE + "_v2", stage=stage)
+        r.update(extra)
+        return r
+
+    if len(m5) < 3 or len(m15) < 25 or len(h1) < 15:
+        return _no("detector",
+                   "Practice v2: insufficient closed M5/M15/H1 "
+                   "bars (%d/%d/%d)." % (len(m5), len(m15), len(h1)))
+
+    atr_m15_s = atr(m15, ATR_PERIOD)
+    atr_h1_s = atr(h1, ATR_PERIOD)
+    atr_m15 = _series_at(atr_m15_s, len(m15) - 1)
+    atr_h1 = _series_at(atr_h1_s, len(h1) - 1)
+    if not atr_m15 or not atr_h1:
+        return _no("atr", "Practice v2: ATR not formed (M15/H1).")
+
+    from execution.practice_v2 import regime_state as _regime
+
+    regime = _regime([float(x) for x in atr_h1_s if x], m15,
+                     [float(x) if x else 0 for x in atr_m15_s])
+
+    last = m5[-1]
+    try:
+        bar_time = int(last.get("time"))
+        close = float(last.get("close"))
+        high = float(last.get("high")); low = float(last.get("low"))
+        body = close - float(last.get("open"))
+    except Exception:
+        return _no("detector", "Practice v2: last M5 bar unreadable.")
+    live = quote or {}
+    entry = (live.get("mid") or live.get("bid") or live.get("ask")
+             or close)
+    entry = float(entry)
+
+    kl = key_levels or {}
+    sup = (kl.get("support") or {}); res = (kl.get("resistance") or {})
+    trigger = None; direction = None
+
+    # A) trend pullback to scored level
+    if h1_trend in ("UPTREND", "DOWNTREND"):
+        buy_trend = h1_trend == "UPTREND"
+        lvl = sup if buy_trend else res
+        lvl_price = lvl.get("price")
+        lvl_score = float(lvl.get("score") or 0)
+        if lvl_price is not None and lvl_score >= 3.0:
+            dist = abs(entry - float(lvl_price))
+            reclaim = (close > float(lvl_price)) if buy_trend \
+                else (close < float(lvl_price))
+            if dist <= 0.25 * atr_m15 and reclaim:
+                trigger = "pullback_to_level"
+                direction = "BUY" if buy_trend else "SELL"
+
+    # B) post-squeeze breakout
+    if trigger is None and regime.get("squeezed"):
+        hi20 = max(float(b["high"]) for b in m15[-20:])
+        lo20 = min(float(b["low"]) for b in m15[-20:])
+        rng = high - low
+        if rng >= 1.2 * atr_m15:
+            if close >= hi20:
+                trigger = "post_squeeze_breakout"; direction = "BUY"
+            elif close <= lo20:
+                trigger = "post_squeeze_breakout"; direction = "SELL"
+
+    # C) sweep-and-reclaim
+    if trigger is None:
+        for lvl, side in ((sup, "BUY"), (res, "SELL")):
+            lp = lvl.get("price")
+            if lp is None:
+                continue
+            lp = float(lp)
+            swept = (low < lp - 0.10 * atr_m15) if side == "BUY" \
+                else (high > lp + 0.10 * atr_m15)
+            reclaimed = (close > lp) if side == "BUY" \
+                else (close < lp)
+            if swept and reclaimed:
+                trigger = "sweep_reclaim"; direction = side
+                break
+
+    if trigger is None:
+        return _no("trigger",
+                   "Practice v2: no M5 trigger (pullback/breakout/"
+                   "sweep) at this close. Fix: wait for a fresh "
+                   "M5 trigger; grade/regime recorded.",
+                   regime=regime, atr_m15=float(atr_m15),
+                   atr_h1=float(atr_h1))
+
+    buy = direction == "BUY"
+    return {
+        "ok": True, "name": PRACTICE + "_v2", "stage": "ready",
+        "trigger": trigger, "direction": direction,
+        "entry": entry, "bar_time": bar_time,
+        "atr_m15": float(atr_m15), "atr_h1": float(atr_h1),
+        "regime": regime,
+        "stop_m15": entry - 1.5 * atr_m15 if buy
+        else entry + 1.5 * atr_m15,
+        "target_m15": entry + 3.0 * atr_m15 if buy
+        else entry - 3.0 * atr_m15,
+        "stop_h1": entry - 1.5 * atr_h1 if buy
+        else entry + 1.5 * atr_h1,
+        "target_h1": entry + 3.0 * atr_h1 if buy
+        else entry - 3.0 * atr_h1,
+        "reason": (
+            "Practice v2 %s: %s %s at %.5f (ATR M15 %.3f / H1 %.3f; "
+            "regime pct %s, squeeze %s)."
+            % (trigger, direction, "trigger", entry,
+               float(atr_m15), float(atr_h1),
+               regime.get("atr_pct"), regime.get("squeeze_pct"))),
+    }
+
+
 def observe_active(canonical, candles_by_timeframe, quote=None, now=None,
                    overall_bias=None, view_bias=None,
                    htf_trends=None, regime200=None):

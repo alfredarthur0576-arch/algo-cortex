@@ -715,6 +715,33 @@ def analyse_instrument(canonical, resolution=None, timeframes=None,
             }
         result["practice"] = _practice_block
 
+    # Practice v2 detector block (shadow A/B; never replaces
+    # "practice"). Post-view so grade reads the same confluence
+    # the dashboard shows.
+    if (getattr(config, "PRACTICE_V2_ENABLED", False)
+            and canonical == str(getattr(
+                config, "PRACTICE_SYMBOL", "XAUUSD")).upper()):
+        try:
+            from core import entry_strategy as _v2_es
+
+            _h1_trend_v2 = (
+                (result.get("structure_multi") or {}
+                 ).get("H1") or {}).get("trend")
+            result["practice_v2"] = _v2_es.observe_practice_v2(
+                candles_by_timeframe,
+                quote=bundle.get("quote"),
+                key_levels=result.get("key_levels"),
+                h1_trend=_h1_trend_v2,
+                now=int(time.time()),
+            )
+        except Exception as _v2_error:
+            result["practice_v2"] = {
+                "ok": False, "name": "practice_v2",
+                "stage": "detector",
+                "reason": "Practice v2 could not be evaluated "
+                          "(%s)." % _v2_error,
+            }
+
     if _return_candles:
         result["_candles_by_timeframe"] = candles_by_timeframe
 

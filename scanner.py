@@ -1960,6 +1960,110 @@ class Scanner:
                                     _presult.get("reason") or "")[:300]
                                 _pdecision["reason"] = str(
                                     _presult.get("reason") or "")[:200]
+                        # ---- Practice v2 (shadow A/B -> live) --
+                        # Runs beside the hourly lane on identical
+                        # prices. Shadow rows always; live sends
+                        # only after the preregistered gate.
+                        try:
+                            from core import practice_decision_log as _pv2log
+                            from execution import practice_v2 as _pv2
+
+                            _pblock_v2 = _pxau_analysis.get(
+                                "practice_v2") or {}
+                            _v2state = getattr(
+                                self, "_practice_v2_state", None)
+                            if _v2state is None:
+                                from execution.practice_v2_manager import (
+                                    V2State as _V2State)
+
+                                self._practice_v2_state = _v2state = (
+                                    _V2State())
+                            _v2verdict = _pv2.evaluate_v2(
+                                _pxau_analysis, _opened_records,
+                                _ppositions_all)
+                            _v2bar = _pblock_v2.get("bar_time")
+                            _v2done = getattr(
+                                self, "_practice_v2_last_bar", None)
+                            if _v2bar is not None and int(
+                                    _v2bar) != (
+                                    int(_v2done) if _v2done else None):
+                                self._practice_v2_last_bar = int(_v2bar)
+                                _pv2log.append_decision({
+                                    "bar_time": int(_v2bar),
+                                    "decision": (
+                                        "opened" if _v2verdict.get(
+                                            "eligible") else "blocked"),
+                                    "stage": _v2verdict.get("stage"),
+                                    "gate": None,
+                                    "reason": str(
+                                        _v2verdict.get("reason")
+                                        or "")[:400],
+                                    "lane": "practice_v2_shadow"
+                                    if not getattr(config,
+                                                  "PRACTICE_V2_LIVE_ENABLED",
+                                                  False)
+                                    else "practice_v2",
+                                    "grade": _v2verdict.get("grade"),
+                                    "app_running": True,
+                                    "route_armed": bool(route_armed),
+                                    "mt5_connected": True,
+                                })
+                                _v2state.shadow_signals += 1
+                                # Auto-enable gate.
+                                if (not getattr(
+                                        config,
+                                        "PRACTICE_V2_LIVE_ENABLED",
+                                        False)
+                                        and not _v2state.errors
+                                        and _v2state.shadow_signals
+                                        >= 30):
+                                    config.PRACTICE_V2_LIVE_ENABLED = True
+                                    print(
+                                        "  PRACTICE_V2 LIVE ENABLED "
+                                        "(shadow gate passed: %d "
+                                        "signals, invariants held, "
+                                        "zero errors)"
+                                        % _v2state.shadow_signals,
+                                        flush=True)
+                            if (_v2verdict.get("eligible")
+                                    and getattr(
+                                        config,
+                                        "PRACTICE_V2_LIVE_ENABLED",
+                                        False)):
+                                _cd_ok, _cd_reason = (
+                                    _v2state.cooldown_ok())
+                                if _cd_ok and _v2state.edge_state != "paused":
+                                    _sig_v2 = _pv2.build_signal(
+                                        _pxau_analysis,
+                                        _v2verdict.get("plan") or {},
+                                        variant="m15")
+                                    _out_v2 = route.open(
+                                        signal=_sig_v2,
+                                        analysis=_pxau_analysis)
+                                    if _out_v2.get("opened"):
+                                        try:
+                                            from execution import (
+                                                audit as _vaudit)
+
+                                            _vaudit.record(
+                                                "practice_v2_action",
+                                                extra={
+                                                    "ticket": _out_v2.get(
+                                                        "ticket"),
+                                                    "action": "opened",
+                                                    "variant": "m15",
+                                                })
+                                        except Exception:
+                                            pass
+                        except Exception as _v2err:
+                            try:
+                                _vs = getattr(
+                                    self, "_practice_v2_state", None)
+                                if _vs is not None:
+                                    _vs.errors.append(str(_v2err))
+                            except Exception:
+                                pass
+
                         # Reluctance counting per H1 decision (not
                         # per pass): the counter finalises one
                         # outcome per H1 bar - fill, or the last

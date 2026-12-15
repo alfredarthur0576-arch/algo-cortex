@@ -2428,6 +2428,20 @@ def _reliability_payload():
         payload["power"] = {"error": str(error), "ok": False}
 
     try:
+        from core.market_session import session_state as _sess_state
+
+        _tick_ts = None
+        try:
+            _bt = ((scanner.results or {}).get("XAUUSD") or {})
+            _tick_ts = ((_bt.get("quote") or {}).get("time"))
+        except Exception:
+            _tick_ts = None
+        payload["market_session"] = _sess_state(
+            tick_time=_tick_ts, now=time.time())
+    except Exception as error:
+        payload["market_session"] = {"error": str(error), "open": True}
+
+    try:
         import os as _os_env
 
         _env_path = _os_env.path.join(

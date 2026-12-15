@@ -474,6 +474,14 @@ export default function App() {
       </div>
       <div className="trading-line" role="status">
         {tradingLine}
+        {reliability.data?.market_session && reliability.data.market_session.open === false ? (
+          <span>
+            {' '}· MARKET CLOSED
+            {reliability.data.market_session.reopens_in_s != null
+              ? ` — REOPENS IN ${String(Math.floor(reliability.data.market_session.reopens_in_s / 60)).padStart(2, '0')}:${String(reliability.data.market_session.reopens_in_s % 60).padStart(2, '0')}`
+              : ''}
+          </span>
+        ) : null}
       </div>
 
       {/* --- News and session strip.

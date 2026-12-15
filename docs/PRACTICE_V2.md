@@ -252,9 +252,54 @@ edge-meter throttle transitions; v2 tag never equals the
 frozen C3 tag or `practice`; shadow rows never send.
 Deploy only flat, between H1 decisions, batched.
 
+## Owner-confirmed amendments (2026-12-15, Step 2)
+
+1. **Both stop variants shadow-tested** on identical
+   signals: (a) 1.5×/3.0× ATR(M15), (b) 1.5×/3.0× ATR(H1).
+   Live variant after shadow = better by **preregistered
+   comparison: avg R first, then stop-out share (lower
+   better), then net after costs** — stated in advance.
+2. **Daily-break rule:** no new v2 entries in the last
+   **30 min before** the daily break or first **15 min
+   after reopen**, using MT5 session reality — measured
+   from history: gaps start 20:xx–21:xx UTC, reopen 22:xx
+   (869 overnight gaps; median |gap| 0.69 price units,
+   p95 6.63, p99 20.65). Implemented from tick/bar
+   staleness + schedule table derived below, not
+   hard-coded hours alone. **Break carry proposal
+   (do not apply without separate confirmation): KEEP
+   positions through the weekday break** — median gap is
+   tiny vs stops (≈0.7 vs typical 25+ unit stops), p99
+   tail (20.7) is inside a 1.5×H1-ATR stop (≈30) but
+   would exceed a 1.5×M15 stop (≈14) — so: keep only if
+   stop distance > p99 realised gap; otherwise flatten.
+   Revisit with live v2 data. Weekend flatten (Fri
+   20:00Z) remains separate and unchanged.
+3. Daily bounds **+$30 / −$25** on a **$2,000 virtual
+   basis** (= +1.50% / −1.25%), shown as % too.
+4. **Shadow-first ≤2 trading days or 30 shadow signals**
+   (whichever first). Auto-enable live only if all
+   invariants held and zero errors; otherwise stay
+   shadow and report. Hourly lane unchanged throughout.
+5. Dashboard MARKET CLOSED / REOPENS IN mm:ss banner
+   segment from the same session machinery.
+
+## Break-carry measurement (2026-12-15, proposal only)
+
+History (M15, 2022–2026): 869 overnight gaps; median
+|gap| **0.69** price units, p75 1.76, p90 4.02, p95
+**6.63**, p99 **20.65**. Typical stops: 1.5×ATR(M15)
+≈14 units (today’s regime), 1.5×ATR(H1) ≈30 units.
+Proposal: **keep weekday-break positions only when stop
+distance exceeds the p99 gap (≈21 units)** — i.e. the
+H1 variant survives the break by measurement, the M15
+variant often would not. Not applied: Friday weekend
+flatten remains the only forced flatten. Revisit at the
+30-trade checkpoint with live gap data.
+
 ## Open decisions for owner confirmation
 
-1. Initial stop/target **1.5×/**3.0×ATR(M15)** (RR 2.0) —
+1. Initial stop/target **1.5×/3.0×ATR(M15)** (RR 2.0) —
    confirm, or prefer H1-ATR units (≈3.0×/6.0× M15 today)?
 2. Minute-0 skip only (measured) vs none?
 3. Daily lock/loss **+$30 / −$25** bounds?
