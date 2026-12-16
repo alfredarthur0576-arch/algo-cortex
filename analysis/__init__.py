@@ -735,6 +735,27 @@ def analyse_instrument(canonical, resolution=None, timeframes=None,
                 now=int(time.time()),
             )
         except Exception as _v2_error:
+            # 2026-12-16 fix: never swallow silently. Log the full
+            # traceback to the decision log (counted by the v2
+            # flip gate's zero-errors condition and the watchdog)
+            # before returning the no-setup verdict.
+            try:
+                import traceback as _tb_v2
+
+                from core import practice_decision_log as _pdl_v2
+
+                _pdl_v2.append_decision({
+                    "decision": "error",
+                    "stage": "v2_detector_error",
+                    "lane": "practice_v2",
+                    "gate": None,
+                    "reason": "observe_practice_v2 raised: %s\n%s"
+                              % (_v2_error,
+                                 _tb_v2.format_exc()[-1800:]),
+                    "app_running": True,
+                })
+            except Exception:
+                pass
             result["practice_v2"] = {
                 "ok": False, "name": "practice_v2",
                 "stage": "detector",

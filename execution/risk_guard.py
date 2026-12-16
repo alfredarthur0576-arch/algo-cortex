@@ -229,8 +229,137 @@ def status():
             "last_bind": state.get("last_bind"),
             "emergency_count": int(state.get("emergency_count") or 0),
             "last_emergency": state.get("last_emergency"),
+            "averaging_flags": int(state.get("averaging_flags") or 0),
+            "last_averaging_down": state.get("last_averaging_down"),
             "last_risk_card": state.get("last_risk_card"),
         }
+
+
+# ---- averaging-down flag (alert/banner only, never blocks) --------
+
+
+def _position_risk_known(position, canonical):
+    """Broker-stop risk in $ if a stop exists, else None."""
+    try:
+        entry = float(position.get("price_open")
+                      or position.get("entry") or 0)
+        stop = float(position.get("sl")
+                     or position.get("stop_loss") or 0)
+        lots = float(position.get("volume")
+                     or position.get("lots") or 0.01)
+    except (TypeError, ValueError):
+        return None
+    contract = _contract_for(canonical)
+    if entry <= 0 or stop <= 0 or contract <= 0:
+        return None
+    return abs(entry - stop) * contract * lots
+
+
+def detect_averaging_down(prev_seen, positions,
+                          stops_attached_tickets=None):
+    """
+    Flag adds-to-losers: a NEW ticket (absent from prev_seen)
+    opened in the same symbol+direction as an already-open
+    position that is currently in loss. Pure. prev_seen maps
+    ticket -> {"symbol", "direction"}. Alert/banner only - this
+    never blocks anything.
+    """
+    prev_seen = prev_seen or {}
+    attached = set(stops_attached_tickets or ())
+    current = {}
+    for p in positions or []:
+        if not isinstance(p, dict):
+            continue
+        t = int(p.get("ticket") or 0)
+        if t > 0:
+            current[t] = p
+    flags = []
+    for ticket, pos in current.items():
+        if ticket in prev_seen:
+            continue
+        canonical = _canonical_of(pos)
+        direction = "BUY" if _is_buy(pos) else "SELL"
+        existing = []
+        for old_ticket in prev_seen:
+            if old_ticket == ticket or old_ticket not in current:
+                continue
+            old = current[old_ticket]
+            if _canonical_of(old) != canonical:
+                continue
+            if ("BUY" if _is_buy(old) else "SELL") != direction:
+                continue
+            try:
+                old_profit = float(old.get("profit") or 0)
+            except (TypeError, ValueError):
+                old_profit = 0.0
+            if old_profit < 0:
+                existing.append(old_ticket)
+        if not existing:
+            continue
+        involved = [current[t] for t in existing] + [pos]
+        known_risk = 0.0
+        unstopped = 0
+        for item in involved:
+            r = _position_risk_known(item, _canonical_of(item))
+            if r is None:
+                unstopped += 1
+            else:
+                known_risk += r
+        all_stopped = all(
+            float(p.get("sl") or p.get("stop_loss") or 0) > 0
+            or int(p.get("ticket") or 0) in attached
+            for p in involved)
+        flags.append({
+            "event": "averaging_down_flag",
+            "at": time.time(),
+            "new_ticket": ticket,
+            "existing_tickets": sorted(existing),
+            "symbol": str(pos.get("symbol") or canonical),
+            "canonical": canonical,
+            "direction": direction,
+            "combined_risk_usd": round(known_risk, 2),
+            "unstopped_count": unstopped,
+            "emergency_stop_attached": bool(all_stopped),
+            "reason": (
+                "ADDING TO A LOSER: ticket %d (%s %s) opened in "
+                "the same direction as open losing ticket(s) %s. "
+                "Combined stop risk $%.2f%s. Emergency stop %s. "
+                "Flag only - nothing blocked."
+                % (ticket, direction, pos.get("symbol") or canonical,
+                   sorted(existing), known_risk,
+                   " (+%d unstopped)" % unstopped if unstopped else "",
+                   "attached to all involved positions"
+                   if all_stopped else
+                   "NOT attached to all involved positions")),
+        })
+    return flags
+
+
+def averaging_records_path():
+    root = getattr(config, "DATA_DIR", None) or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "data")
+    return os.path.join(str(root), "averaging_down.jsonl")
+
+
+def append_averaging_record(record):
+    """Append one flag/outcome row for the weekly review."""
+    try:
+        path = averaging_records_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, default=str) + "\n")
+        return True
+    except Exception:
+        return False
+
+
+def note_averaging_down(flag):
+    with _LOCK:
+        state = _load_state()
+        state["averaging_flags"] = int(state.get("averaging_flags") or 0) + 1
+        state["last_averaging_down"] = flag
+        _save_state()
 
 
 # ---- emergency stop guard -------------------------------------------

@@ -762,31 +762,50 @@ def observe_practice_v2(candles_by_timeframe, quote=None,
     now = int(now if now is not None else time.time())
     candles_by_timeframe = candles_by_timeframe or {}
 
-    def _closed(tf, span):
-        return _closed(candles_by_timeframe.get(tf) or [], span, now)
+    # FIX 2026-12-16 (audit): the nested helpers below shadowed the
+    # module-level _closed/_no and recursed into themselves, raising
+    # TypeError on EVERY call since the v2 build (12ffe38) - the
+    # detector never evaluated live. Capture the module functions
+    # before defining the nested wrappers.
+    _closed_mod = _closed
+    _no_mod = _no
+
+    def _closed_tf(tf, span):
+        return _closed_mod(candles_by_timeframe.get(tf) or [], span, now)
 
     from data.history import bar_span as _span
 
-    m5 = _closed("M5", _span("M5") or 300)
-    m15 = _closed("M15", _span("M15") or 900)
-    h1 = _closed("H1", _span("H1") or 3600)
+    m5 = _closed_tf("M5", _span("M5") or 300)
+    m15 = _closed_tf("M15", _span("M15") or 900)
+    h1 = _closed_tf("H1", _span("H1") or 3600)
 
-    def _no(stage, reason, **extra):
-        r = _no(reason, name=PRACTICE + "_v2", stage=stage)
+    _last_m5_time = None
+    if m5:
+        try:
+            _last_m5_time = int(m5[-1].get("time"))
+        except Exception:
+            _last_m5_time = None
+
+    def _no_v2(stage, reason, **extra):
+        # Every return carries bar_time (last closed M5 bar) so the
+        # scanner logs/heartbeats EVERY evaluation, not only bars
+        # where a trigger fired.
+        extra.setdefault("bar_time", _last_m5_time)
+        r = _no_mod(reason, name=PRACTICE + "_v2", stage=stage)
         r.update(extra)
         return r
 
     if len(m5) < 3 or len(m15) < 25 or len(h1) < 15:
-        return _no("detector",
-                   "Practice v2: insufficient closed M5/M15/H1 "
-                   "bars (%d/%d/%d)." % (len(m5), len(m15), len(h1)))
+        return _no_v2("detector",
+                      "Practice v2: insufficient closed M5/M15/H1 "
+                      "bars (%d/%d/%d)." % (len(m5), len(m15), len(h1)))
 
     atr_m15_s = atr(m15, ATR_PERIOD)
     atr_h1_s = atr(h1, ATR_PERIOD)
     atr_m15 = _series_at(atr_m15_s, len(m15) - 1)
     atr_h1 = _series_at(atr_h1_s, len(h1) - 1)
     if not atr_m15 or not atr_h1:
-        return _no("atr", "Practice v2: ATR not formed (M15/H1).")
+        return _no_v2("atr", "Practice v2: ATR not formed (M15/H1).")
 
     from execution.practice_v2 import regime_state as _regime
 
@@ -800,7 +819,7 @@ def observe_practice_v2(candles_by_timeframe, quote=None,
         high = float(last.get("high")); low = float(last.get("low"))
         body = close - float(last.get("open"))
     except Exception:
-        return _no("detector", "Practice v2: last M5 bar unreadable.")
+        return _no_v2("detector", "Practice v2: last M5 bar unreadable.")
     live = quote or {}
     entry = (live.get("mid") or live.get("bid") or live.get("ask")
              or close)
@@ -851,8 +870,8 @@ def observe_practice_v2(candles_by_timeframe, quote=None,
                 break
 
     if trigger is None:
-        return _no("trigger",
-                   "Practice v2: no M5 trigger (pullback/breakout/"
+        return _no_v2("trigger",
+                      "Practice v2: no M5 trigger (pullback/breakout/"
                    "sweep) at this close. Fix: wait for a fresh "
                    "M5 trigger; grade/regime recorded.",
                    regime=regime, atr_m15=float(atr_m15),

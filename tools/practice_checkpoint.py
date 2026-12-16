@@ -823,6 +823,73 @@ def power_weeks(n_needed, signals_per_day):
     return round(n_needed / float(signals_per_day) / 5.0, 2)
 
 
+def owner_close_summary():
+    """owner_close bucket (2026-12-16 housekeeping): owner-closed
+    trades kept in the trade review and day P&L, excluded from
+    lane statistics. First-class bucket in checkpoint/daily."""
+    root = getattr(config, "DATA_DIR", None) or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "data")
+    try:
+        with open(os.path.join(str(root), "trade_reviews.json"),
+                  encoding="utf-8") as fh:
+            reviews = json.load(fh)
+    except Exception:
+        reviews = []
+    out = []
+    for r in reviews or []:
+        if not isinstance(r, dict):
+            continue
+        reason = str(((r.get("exit") or {}).get("reason") or "")).lower()
+        if r.get("tag") == "owner_close" or "owner_close" in reason:
+            out.append({
+                "ticket": r.get("ticket"),
+                "symbol": r.get("symbol"),
+                "direction": r.get("direction"),
+                "net": (r.get("exit") or {}).get("net"),
+                "time": (r.get("exit") or {}).get("time"),
+            })
+    return {
+        "count": len(out),
+        "net_total_usd": round(sum(
+            float(o["net"] or 0) for o in out), 2),
+        "trades": out,
+    }
+
+
+def v2_shadow_summary():
+    """v2 shadow progress for the daily report (2026-12-16):
+    unique X/20 from the decision log, evidence start = detector
+    fix deployment time. Resolved/floor live in the running
+    process (reliability payload); absent here, stated."""
+    try:
+        from core import practice_decision_log as _pdl
+
+        rows = _pdl.read_decisions(limit=5000)
+    except Exception:
+        rows = []
+    try:
+        from execution.practice_v2_manager import (
+            v2_shadow_status as _v2ss)
+
+        status = _v2ss(rows)
+    except Exception:
+        status = {}
+    return {
+        "unique_signals": status.get("unique_signals", 0),
+        "unique_needed": 20,
+        "bars_evaluated_today": status.get("bars_evaluated_today", 0),
+        "last_evaluated_bar": status.get("last_evaluated_bar"),
+        "errors_since_evidence_start": status.get(
+            "errors_since_evidence_start", 0),
+        "evidence_start_iso": status.get("evidence_start_iso"),
+        "evidence_start_ts": status.get("evidence_start_ts"),
+        "note": ("resolved/floor read from the live process "
+                 "(reliability practice_v2_shadow); evidence "
+                 "starts at the detector-fix deployment"),
+    }
+
+
 def build_report(rows, bars, m1_bars=None):
     # Attach actual per-deal commission/swap (read-only MT5).
     try:
@@ -942,6 +1009,8 @@ def build_report(rows, bars, m1_bars=None):
         "net_at_trigger_price_usd": net_at_trigger,
         "net_actual_soft_closes_usd": net_actual_soft,
         "ratchet_replay_m1": ratchet,
+        "owner_close": owner_close_summary(),
+        "v2_shadow": v2_shadow_summary(),
         "cadence_note": (
             "Scanner loop 3s tick / ~60s heavy passes "
             "(SCAN_INTERVAL_SECONDS=3, "
@@ -1063,6 +1132,19 @@ def _print(report):
                  comp["plain_sim_net_usd"], comp["plain_sim_avg_r"],
                  comp["sim_tp_count"], comp["sim_sl_count"]))
         print("VERDICT: %s" % report["verdict"])
+    _oc = report.get("owner_close") or {}
+    if _oc.get("count"):
+        print("Owner closes (excluded from lane stats, kept in "
+              "account P&L): %d trade(s), net $%.2f %s"
+              % (_oc["count"], _oc["net_total_usd"],
+                 [(o["ticket"], o["net"]) for o in _oc["trades"]]))
+    _v2s = report.get("v2_shadow") or {}
+    print("v2 shadow: unique %s/20, bars evaluated today %s, "
+          "errors since evidence start %s; evidence start = %s "
+          "(detector-fix deployment)"
+          % (_v2s.get("unique_signals"), _v2s.get("bars_evaluated_today"),
+             _v2s.get("errors_since_evidence_start"),
+             _v2s.get("evidence_start_iso") or "not yet recorded"))
 
 
 def main(argv=None):

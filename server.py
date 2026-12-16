@@ -1524,6 +1524,44 @@ def _sync_status():
     base["risk_guard"] = _rg
     base["risk_guard_banner"] = _rg_banner
 
+    # Averaging-down banner (alert only, 1h window).
+    _avg_banner = None
+    _last_avg = (_rg or {}).get("last_averaging_down") or {}
+    if _last_avg and (time.time() - float(_last_avg.get("at") or 0)) < 3600:
+        _avg_banner = _last_avg.get("reason")
+    base["averaging_down_banner"] = _avg_banner
+
+    # v2 silent-failure watchdog banner: detector evaluated zero
+    # M5 bars for >2h while armed (log-derived).
+    _v2_banner = None
+    try:
+        if armed:
+            from core import practice_decision_log as _pdl_wd
+            from execution.practice_v2_manager import (
+                v2_shadow_status as _v2ss_wd)
+            from execution.practice_v2_manager import (
+                watchdog_due as _wd_due)
+
+            _wd_status = _v2ss_wd(_pdl_wd.read_decisions(limit=5000))
+            _wd_last_bar = _wd_status.get("last_evaluated_bar")
+            _wd_ev_ts = _wd_status.get("evidence_start_ts")
+            _wd_anchor = float(_wd_last_bar or 0) or (
+                float(_wd_ev_ts) if _wd_ev_ts else 0)
+            if _wd_anchor and _wd_due(_wd_anchor, market_open=True,
+                                      armed=True, connected=True):
+                _v2_banner = (
+                    "V2 SHADOW WATCHDOG: the practice_v2 detector "
+                    "has not evaluated an M5 bar for over 2 hours "
+                    "(last evaluated bar %s). Shadow evidence is "
+                    "not accumulating; check the detector path."
+                    % (time.strftime(
+                        "%Y-%m-%d %H:%M:%SZ",
+                        time.gmtime(float(_wd_last_bar)))
+                       if _wd_last_bar else "never"))
+    except Exception:
+        _v2_banner = None
+    base["v2_watchdog_banner"] = _v2_banner
+
     if problems:
         return {**base, "state": "red",
                 "message": "Sync mismatch: " + "; ".join(problems),
@@ -2561,6 +2599,35 @@ def _reliability_payload():
             getattr(config, "PRACTICE_V2_LIVE_ENABLED", False))
     except Exception as error:
         payload["practice_combined"] = {"error": str(error)}
+
+    # v2 shadow status (2026-12-16 fix): last evaluated bar, bars
+    # evaluated today, unique/resolved counts, errors, evidence
+    # start. Log-derived (durable); resolved from live state when
+    # the scanner process exposes it.
+    try:
+        from core import practice_decision_log as _pdl_v2s
+        from execution.practice_v2_manager import (
+            v2_shadow_status as _v2_shadow_status)
+
+        _v2s_rows = _pdl_v2s.read_decisions(limit=5000)
+        _v2s = _v2_shadow_status(_v2s_rows)
+        _v2s["resolved"] = None
+        _v2s["floor_avg_r"] = None
+        try:
+            _v2_state_live = getattr(
+                get_scanner(), "_practice_v2_state", None)
+            if _v2_state_live is not None:
+                _v2s["resolved"] = int(getattr(
+                    _v2_state_live, "shadow_resolved", 0) or 0)
+                _v2s["floor_avg_r"] = getattr(
+                    _v2_state_live, "shadow_net_avg_r", None)
+                _v2s["last_eval_at"] = getattr(
+                    _v2_state_live, "last_eval_at", None)
+        except Exception:
+            pass
+        payload["practice_v2_shadow"] = _v2s
+    except Exception as _v2s_error:
+        payload["practice_v2_shadow"] = {"error": str(_v2s_error)}
 
     try:
         from core import practice_decision_log as _pdl3

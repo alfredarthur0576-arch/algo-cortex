@@ -451,6 +451,30 @@ export default function App() {
               : `MT5 SEND BLOCKED — ${sync.data.mt5_send.reason_short || 'see sync message'}`}
           </span>
         )}
+        {sync.data?.averaging_down_banner && (
+          <span
+            className="pill"
+            title={sync.data.averaging_down_banner}
+            style={{
+              border: '1px solid #ff6b6b',
+              color: '#ff6b6b',
+            }}
+          >
+            {sync.data.averaging_down_banner}
+          </span>
+        )}
+        {sync.data?.v2_watchdog_banner && (
+          <span
+            className="pill"
+            title={sync.data.v2_watchdog_banner}
+            style={{
+              border: '1px solid #ff6b6b',
+              color: '#ff6b6b',
+            }}
+          >
+            {sync.data.v2_watchdog_banner}
+          </span>
+        )}
         {sync.data?.risk_guard_banner && (
           <span
             className="pill"

@@ -42,8 +42,11 @@ def append_decision(row):
 
 PLANNED_PAUSE = {
     "date": "2026-12-16",
-    "start_ts": 1797384600.0,   # 2026-12-16 04:10 UTC
-    "end_ts": 1797405600.0,     # 2026-12-16 10:00 UTC
+    # Epochs corrected 2026-12-16 (housekeeping): 04:10Z/10:00Z are
+    # 1797394200/1797415200; the previously staged values were
+    # 01:30Z/07:20Z.
+    "start_ts": 1797394200.0,   # 2026-12-16 04:10 UTC
+    "end_ts": 1797415200.0,     # 2026-12-16 10:00 UTC
     "label": "planned internet pause (owner data bundle off)",
 }
 
@@ -66,6 +69,7 @@ def coverage_today(now=None, rows=None):
         close_ts += 3600
     rows = read_decisions(limit=2000) if rows is None else rows
     by_bar = {}
+    superseded = []
     for row in rows:
         bar = row.get("bar_time")
         if bar is None:
@@ -75,6 +79,32 @@ def coverage_today(now=None, rows=None):
         except Exception:
             continue
         if day_start <= bar < day_start + 86400:
+            existing = by_bar.get(bar)
+            # Dedupe (2026-12-16 housekeeping): an "opened" row
+            # wins over a "missed" row for the same bar; the loser
+            # is reported superseded, never double-counted. (The
+            # 2026-12-16 04:00 close carried both.)
+            if existing is not None and (
+                    str(existing.get("decision")) == "opened"
+                    and str(row.get("decision")) == "missed"):
+                superseded.append({
+                    "bar_time": bar,
+                    "decision": row.get("decision"),
+                    "stage": row.get("stage"),
+                    "ts": row.get("ts"),
+                    "superseded_by": "opened",
+                })
+                continue
+            if existing is not None and (
+                    str(existing.get("decision")) == "missed"
+                    and str(row.get("decision")) == "opened"):
+                superseded.append({
+                    "bar_time": bar,
+                    "decision": existing.get("decision"),
+                    "stage": existing.get("stage"),
+                    "ts": existing.get("ts"),
+                    "superseded_by": "opened",
+                })
             by_bar[bar] = row
     covered = []
     missed = []
@@ -108,6 +138,7 @@ def coverage_today(now=None, rows=None):
         "covered": len(covered),
         "missed": missed,
         "decisions": covered,
+        "superseded": superseded,
     }
 
 

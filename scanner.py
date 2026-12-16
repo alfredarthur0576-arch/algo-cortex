@@ -1831,6 +1831,73 @@ class Scanner:
                                    _raction.get("old_stop"),
                                    _raction.get("new_stop"),
                                    _raction.get("ok")), flush=True)
+
+                        # Averaging-down flag (alert/banner only,
+                        # never blocks): a NEW position opened in
+                        # the same direction as an existing loser.
+                        # Outcomes appended when flagged tickets
+                        # disappear (weekly review reads the file).
+                        try:
+                            from execution import risk_guard as _rg2
+
+                            _rg_seen_prev = getattr(
+                                self, "_rg_seen_tickets", None) or {}
+                            _rg_attached = {
+                                int(_a.get("ticket"))
+                                for _a in _rgactions if _a.get("ok")}
+                            _rg_flags = _rg2.detect_averaging_down(
+                                _rg_seen_prev, _rg_positions,
+                                stops_attached_tickets=_rg_attached)
+                            _rg_open_flagged = getattr(
+                                self, "_rg_flagged_open", None)
+                            if _rg_open_flagged is None:
+                                self._rg_flagged_open = (
+                                    _rg_open_flagged := {})
+                            for _flag in _rg_flags:
+                                _rg2.note_averaging_down(_flag)
+                                _rg2.append_averaging_record(_flag)
+                                _rg_open_flagged[int(
+                                    _flag["new_ticket"])] = _flag
+                                try:
+                                    from execution import audit as _aaudit
+
+                                    _aaudit.record(
+                                        "averaging_down_flag",
+                                        extra=dict(_flag))
+                                except Exception:
+                                    pass
+                                try:
+                                    from core.alerts import (
+                                        TelegramAlerter as _TAlerter)
+
+                                    _TAlerter().send(_flag["reason"])
+                                except Exception:
+                                    pass
+                                print("  " + _flag["reason"], flush=True)
+                            _rg_present = {
+                                int(_p.get("ticket") or 0)
+                                for _p in _rg_positions}
+                            for _ft in list(_rg_open_flagged):
+                                if _ft not in _rg_present:
+                                    _rg2.append_averaging_record({
+                                        "event": "averaging_down_outcome",
+                                        "at": time.time(),
+                                        "new_ticket": _ft,
+                                        "flagged": _rg_open_flagged.pop(_ft),
+                                        "note": "flagged ticket no "
+                                                "longer open; net in "
+                                                "trade review / account "
+                                                "P&L (deal-derived)",
+                                    })
+                            self._rg_seen_tickets = {
+                                int(_p.get("ticket") or 0): {
+                                    "symbol": _p.get("symbol"),
+                                    "direction": _p.get("direction"),
+                                }
+                                for _p in _rg_positions
+                                if int(_p.get("ticket") or 0) > 0}
+                        except Exception:
+                            pass
                 except Exception:
                     # The emergency guard must never stop the scanner.
                     pass
@@ -2102,114 +2169,17 @@ class Scanner:
                                     _v2bar) != (
                                     int(_v2done) if _v2done else None):
                                 self._practice_v2_last_bar = int(_v2bar)
-                                # Every eligible signal logged with
-                                # live_blocked/blocking_cap so the
-                                # all-eligible vs would-take split is
-                                # auditable (selection bias visible).
-                                _live_blocked = not _v2verdict.get(
-                                    "eligible")
-                                _blocking_cap = (
-                                    None if _v2verdict.get("eligible")
-                                    else _v2verdict.get("stage"))
-                                _pv2log.append_decision({
-                                    "bar_time": int(_v2bar),
-                                    "signal_id": "practice_v2|%d|%s|%s" % (
-                                        int(_v2bar),
-                                        _pblock_v2.get("trigger") or "?",
-                                        _pblock_v2.get("direction") or "?"),
-                                    "decision": (
-                                        "opened" if _v2verdict.get(
-                                            "eligible") else "blocked"),
-                                    "stage": _v2verdict.get("stage"),
-                                    "gate": None,
-                                    "reason": str(
-                                        _v2verdict.get("reason")
-                                        or "")[:400],
-                                    "lane": "practice_v2_shadow"
-                                    if not getattr(config,
-                                                  "PRACTICE_V2_LIVE_ENABLED",
-                                                  False)
-                                    else "practice_v2",
-                                    "grade": _v2verdict.get("grade"),
-                                    "live_blocked": bool(_live_blocked),
-                                    "blocking_cap": _blocking_cap,
-                                    "config_snapshot": {
-                                        "logic": getattr(
-                                            config, "LIVE_LOGIC_VERSION",
-                                            ""),
-                                        "shared_max_open": getattr(
-                                            config,
-                                            "PRACTICE_SHARED_MAX_OPEN",
-                                            3),
-                                        "shared_max_daily": getattr(
-                                            config,
-                                            "PRACTICE_SHARED_MAX_DAILY_TRADES",
-                                            10),
-                                        "shared_risk_pct": getattr(
-                                            config,
-                                            "PRACTICE_SHARED_MAX_OPEN_RISK_PCT",
-                                            2.0),
-                                        "shared_loss_usd": getattr(
-                                            config,
-                                            "PRACTICE_SHARED_DAILY_LOSS_CAP_USD",
-                                            -25.0),
-                                    },
-                                    "app_running": True,
-                                    "route_armed": bool(route_armed),
-                                    "mt5_connected": True,
-                                })
-                                # Detector heartbeat (hourly
-                                # aggregates only - logging, no
-                                # signal change).
-                                try:
-                                    _hb = _v2state.heartbeat
-                                    _hb_key = time.strftime(
-                                        "%Y-%m-%d %H",
-                                        time.gmtime(int(_v2bar)))
-                                    _hb_bucket = _hb.setdefault(
-                                        _hb_key, {
-                                            "m5_evaluated": 0,
-                                            "triggers": {},
-                                            "removed": {},
-                                            "eligible": 0,
-                                            "last_bar": int(_v2bar),
-                                        })
-                                    _hb_bucket["m5_evaluated"] += 1
-                                    _hb_bucket["last_bar"] = max(
-                                        _hb_bucket["last_bar"],
-                                        int(_v2bar))
-                                    _trig_n = _pblock_v2.get("trigger") or "none"
-                                    _hb_bucket["triggers"][_trig_n] = (
-                                        _hb_bucket["triggers"].get(
-                                            _trig_n, 0) + 1)
-                                    if _v2verdict.get("eligible"):
-                                        _hb_bucket["eligible"] += 1
-                                    else:
-                                        _stage_n = str(
-                                            _v2verdict.get("stage") or "?")
-                                        _hb_bucket["removed"][_stage_n] = (
-                                            _hb_bucket["removed"].get(
-                                                _stage_n, 0) + 1)
-                                    if _hb_bucket["m5_evaluated"] % 12 == 0:
-                                        _pv2log.append_decision({
-                                            "bar_time": int(_v2bar),
-                                            "decision": "heartbeat",
-                                            "stage": "aggregate",
-                                            "gate": None,
-                                            "reason": (
-                                                "v2 detector heartbeat "
-                                                "%s: %s" % (
-                                                    _hb_key,
-                                                    str(_hb_bucket)[:300])),
-                                            "lane": "practice_v2_heartbeat",
-                                            "app_running": True,
-                                            "route_armed": bool(
-                                                route_armed),
-                                            "mt5_connected": True,
-                                        })
-                                except Exception:
-                                    pass
-                                _v2state.shadow_signals += 1
+                                # Every evaluated M5 bar logged
+                                # (shadow row; heartbeat aggregate
+                                # every 12th) via the shared helper
+                                # (2026-12-16 fix; identical path
+                                # covered by the integration test).
+                                for _v2row in _v2state.note_v2_bar(
+                                        _pblock_v2, _v2verdict,
+                                        int(_v2bar), route_armed):
+                                    _pv2log.append_decision(_v2row)
+                                if _v2verdict.get("eligible"):
+                                    _v2state.shadow_signals += 1
                                 # Auto-enable gate (amendment
                                 # 2026-12-16 (2)): >=20 UNIQUE
                                 # eligible signal IDs AND >=20
@@ -2225,7 +2195,13 @@ class Scanner:
                                         int(_v2bar),
                                         _pblock_v2.get("trigger") or "?",
                                         _pblock_v2.get("direction") or "?"))
-                                _v2_ids.add(_sig_id_now)
+                                # Unique-signal counting is
+                                # ELIGIBLE-only (amendment (2)):
+                                # every evaluated bar is logged,
+                                # but only eligible signals count
+                                # toward the 20.
+                                if _v2verdict.get("eligible"):
+                                    _v2_ids.add(_sig_id_now)
                                 # Resolve pending shadow outcomes
                                 # on later bars (costs incl.) and
                                 # refresh the safety floor.
@@ -2277,8 +2253,14 @@ class Scanner:
                                     _v2state.shadow_outcomes = _all_res
                                     _v2state.note_shadow_outcomes(
                                         _all_res)
-                                except Exception:
-                                    pass
+                                except Exception as _v2res_err:
+                                    from execution.practice_v2_manager \
+                                        import log_v2_error as _v2_log_err
+
+                                    _v2_log_err(
+                                        _v2state,
+                                        "scanner v2 shadow resolve",
+                                        _v2res_err)
                                 _v2_resolved = int(getattr(
                                     _v2state, "shadow_resolved", 0) or 0)
                                 # Safety floor (amendment (3)):
@@ -2290,10 +2272,38 @@ class Scanner:
                                 _v2_floor_ok = bool(
                                     _v2_floor_avg_r is not None
                                     and float(_v2_floor_avg_r) >= 0)
+                                # Zero-errors condition reads the
+                                # DECISION LOG (durable, includes
+                                # analysis-path errors the scanner
+                                # never sees) since evidence start,
+                                # plus any in-process errors not yet
+                                # logged. (2026-12-16 fix: the gate
+                                # was blind because the analysis
+                                # layer swallowed the exception.)
+                                try:
+                                    from execution.practice_v2_manager \
+                                        import count_v2_errors as _v2_cnt_err
+                                    from execution.practice_v2_manager \
+                                        import evidence_start as _v2_ev_start
+
+                                    _ev_ts_gate, _ = _v2_ev_start()
+                                    _v2_errors_n = _v2_cnt_err(
+                                        _pv2log.read_decisions(limit=5000),
+                                        since_ts=_ev_ts_gate)
+                                except Exception as _v2gate_err:
+                                    from execution.practice_v2_manager \
+                                        import log_v2_error as _v2_log_err2
+
+                                    _v2_log_err2(
+                                        _v2state,
+                                        "scanner v2 flip-gate error count",
+                                        _v2gate_err)
+                                    _v2_errors_n = 999999
                                 if (not getattr(
                                         config,
                                         "PRACTICE_V2_LIVE_ENABLED",
                                         False)
+                                        and _v2_errors_n == 0
                                         and not _v2state.errors
                                         and len(_v2_ids) >= 20
                                         and _v2_resolved >= 20
@@ -2330,7 +2340,7 @@ class Scanner:
                                                 "live_since": time.time(),
                                                 "shadow_signals": (
                                                     _v2state.shadow_signals),
-                                                "errors": 0,
+                                                "errors": int(_v2_errors_n),
                                                 "message": _flip_msg,
                                             }, _fh)
                                     except Exception:
@@ -2373,12 +2383,93 @@ class Scanner:
                                                 })
                                         except Exception:
                                             pass
+                            # Silent-failure watchdog (2026-12-16):
+                            # detector evaluated zero M5 bars for
+                            # >2h while market open + armed + MT5
+                            # connected -> banner row + alert.
+                            try:
+                                from execution.practice_v2_manager \
+                                    import evidence_start as _v2_ev_wd
+                                from execution.practice_v2_manager \
+                                    import watchdog_due as _v2_wd_due
+
+                                _ev_ts_wd, _ev_iso_wd = _v2_ev_wd()
+                                _last_ev_wd = float(getattr(
+                                    _v2state, "last_eval_at", 0) or 0)
+                                if not _last_ev_wd and _ev_ts_wd:
+                                    _last_ev_wd = float(_ev_ts_wd)
+                                _mkt_open_wd = True
+                                try:
+                                    from data.provenance import (
+                                        market_open as _mkt_open_fn)
+
+                                    _mkt_open_wd = bool(_mkt_open_fn())
+                                except Exception:
+                                    pass
+                                if _v2_wd_due(
+                                        _last_ev_wd,
+                                        market_open=_mkt_open_wd,
+                                        armed=bool(route_armed),
+                                        connected=snapshot is not None):
+                                    _fired_wd = float(getattr(
+                                        _v2state, "watchdog_fired_at", 0)
+                                        or 0)
+                                    if time.time() - _fired_wd > 7200:
+                                        _v2state.watchdog_fired_at = (
+                                            time.time())
+                                        _wd_msg = (
+                                            "V2 SILENT FAILURE WATCHDOG: "
+                                            "the practice_v2 detector "
+                                            "has evaluated zero M5 bars "
+                                            "for over 2 hours (last "
+                                            "evaluation %s, evidence "
+                                            "start %s) while the market "
+                                            "is open, MiG is armed and "
+                                            "MT5 is connected. Check "
+                                            "the v2 detector path; "
+                                            "shadow evidence is NOT "
+                                            "accumulating."
+                                            % (time.strftime(
+                                                "%Y-%m-%d %H:%M:%SZ",
+                                                time.gmtime(_last_ev_wd))
+                                               if _last_ev_wd else "never",
+                                               _ev_iso_wd or "unrecorded"))
+                                        print("  " + _wd_msg, flush=True)
+                                        _pv2log.append_decision({
+                                            "decision": "watchdog",
+                                            "stage": "v2_silent_failure",
+                                            "lane": "practice_v2",
+                                            "gate": None,
+                                            "reason": _wd_msg,
+                                            "app_running": True,
+                                            "route_armed": True,
+                                            "mt5_connected": True,
+                                        })
+                                        try:
+                                            from core.reliability import (
+                                                get_reliability)
+
+                                            get_reliability(
+                                            ).alerter.alert_health(_wd_msg)
+                                        except Exception:
+                                            pass
+                            except Exception as _wd_err:
+                                from execution.practice_v2_manager \
+                                    import log_v2_error as _v2_log_err3
+
+                                _v2_log_err3(
+                                    _v2state, "scanner v2 watchdog",
+                                    _wd_err)
                         except Exception as _v2err:
                             try:
                                 _vs = getattr(
                                     self, "_practice_v2_state", None)
                                 if _vs is not None:
-                                    _vs.errors.append(str(_v2err))
+                                    from execution.practice_v2_manager \
+                                        import log_v2_error as _v2_log_err4
+
+                                    _v2_log_err4(
+                                        _vs, "scanner v2 block", _v2err)
                             except Exception:
                                 pass
 

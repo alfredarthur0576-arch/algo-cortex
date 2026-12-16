@@ -5,6 +5,38 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-16 — v2 detector fix + housekeeping (practice-8-v2detectorfix)
+
+Audit find (Prompt 1): observe_practice_v2 never evaluated live
+since the v2 build (12ffe38) - nested _closed/_no shadowed the
+module functions and recursed (TypeError swallowed by analysis).
+Fix: capture module helpers, bar_time on every return path.
+No silent failures in the v2/shadow path: analysis + scanner
+exceptions now log traceback rows (decision=error) counted by
+the flip gate's zero-errors condition (was blind); silent-
+failure watchdog (>2h zero M5 evaluations while open/armed/
+connected -> banner + alert); reliability practice_v2_shadow
+status (last evaluated bar, bars today, unique, errors).
+Evidence start = this fix's deployment time (data/
+v2_evidence_start.json); no shadow evidence exists before it.
+Replay parity: the 60-day replay (632 signals) ran on a
+pre-port prototype in an ad-hoc script (not retained); the
+repo detector crashed on every call until this fix. Post-fix
+wrapper-vs-direct parity on 486 sampled bars: 0 diffs.
+Housekeeping: owner_close tagging (676231827/676256123/
+676256505, owner-confirmed terminal closes 02:24:22Z; deal
+nets -14.01/-5.13/-4.59) excluded from lane stats, kept in
+trade review + account P&L; owner_close first-class bucket in
+checkpoint; averaging-down flag (alert/banner only, combined
+risk + emergency-stop state, weekly-review file); coverage
+dedupe opened-wins + superseded (2026-12-16 04:00 bar);
+planned-pause epochs corrected to 04:10/10:00Z. Hourly lane
+code paths untouched (golden fixture + suites). Tests:
+test_v2_detector_fix 19/19, risk_guard 15/15, practice_v2
+14/14, v2_gate 5/5, v2_statistics 7/7, practice 61/61,
+shared_caps 5/5; autopilot 267/268 + execution 203/204
+(pre-existing failures only, verified at HEAD).
+
 ## 2026-12-16 — risk guard phase 1 (practice-7-riskguard)
 
 Owner instruction after the 02:24:22 incident. Stop protection

@@ -4,10 +4,137 @@ chandelier/BE stops. Pure helpers + stateful cooldowns;
 broker actions via injected callbacks (route backend).
 """
 
+import json
+import os
 import time
+import traceback
 
 import config
 from execution.practice_v2 import can_add
+
+
+# ---- v2 shadow evidence start + error accounting (2026-12-16) ----
+# The detector bug fix deployment time is the START of v2 shadow
+# evidence: no shadow evidence exists before it. Written by the
+# deploy step to data/v2_evidence_start.json; read here so the
+# flip gate, dashboard and checkpoint all agree on the boundary.
+
+def evidence_start_path():
+    root = getattr(config, "DATA_DIR", None) or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "data")
+    return os.path.join(str(root), "v2_evidence_start.json")
+
+
+def evidence_start():
+    """(ts, iso) of shadow evidence start, or (None, None)."""
+    try:
+        with open(evidence_start_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+        ts = float(data.get("ts") or 0) or None
+        return ts, data.get("iso")
+    except Exception:
+        return None, None
+
+
+def count_v2_errors(rows, since_ts=None):
+    """Decision-log error rows in the v2/shadow path."""
+    n = 0
+    for r in rows or []:
+        if r.get("decision") != "error":
+            continue
+        if since_ts is not None and float(r.get("ts") or 0) < since_ts:
+            continue
+        n += 1
+    return n
+
+
+def log_v2_error(state, where, exc=None):
+    """Record a v2/shadow-path exception: traceback to the
+    decision log (counted by the flip gate), kept on state, and
+    printed. Nothing in this path fails silently any more."""
+    tb = "".join(traceback.format_exception(
+        type(exc), exc, exc.__traceback__)) if exc is not None \
+        else traceback.format_exc()
+    try:
+        state.errors.append("%s: %s" % (where, exc))
+        if len(state.errors) > 100:
+            state.errors = state.errors[-100:]
+    except Exception:
+        pass
+    try:
+        print("  V2 ERROR (%s): %s\n%s" % (where, exc, tb[-1500:]),
+              flush=True)
+    except Exception:
+        pass
+    try:
+        from core import practice_decision_log as _pdl
+
+        _pdl.append_decision({
+            "decision": "error",
+            "stage": "v2_error",
+            "lane": "practice_v2",
+            "gate": None,
+            "reason": "%s: %s\n%s" % (where, exc, tb[-1800:]),
+            "app_running": True,
+        })
+    except Exception:
+        pass
+    return tb
+
+
+def v2_shadow_status(rows, now=None):
+    """Pure status over decision-log rows (dashboard/checkpoint)."""
+    now = time.time() if now is None else float(now)
+    ev_ts, ev_iso = evidence_start()
+    day_start = now - (now % 86400)
+    evaluated_bars = set()
+    unique_signals = set()
+    errors_today = 0
+    last_bar = None
+    for r in rows or []:
+        lane = str(r.get("lane") or "")
+        if lane not in ("practice_v2_shadow", "practice_v2",
+                        "practice_v2_heartbeat"):
+            continue
+        bt = r.get("bar_time")
+        if bt is not None:
+            try:
+                bt_i = int(bt)
+            except Exception:
+                bt_i = None
+            if bt_i is not None:
+                if bt_i >= day_start:
+                    evaluated_bars.add(bt_i)
+                if last_bar is None or bt_i > last_bar:
+                    last_bar = bt_i
+        if lane in ("practice_v2_shadow", "practice_v2"):
+            sid = r.get("signal_id")
+            if sid:
+                if ev_ts is None or float(r.get("ts") or 0) >= ev_ts:
+                    unique_signals.add(sid)
+    if ev_ts is not None:
+        errors_today = count_v2_errors(rows, since_ts=ev_ts)
+    return {
+        "evidence_start_ts": ev_ts,
+        "evidence_start_iso": ev_iso,
+        "last_evaluated_bar": last_bar,
+        "bars_evaluated_today": len(evaluated_bars),
+        "unique_signals": len(unique_signals),
+        "errors_since_evidence_start": errors_today,
+    }
+
+
+def watchdog_due(last_eval_at, now=None, market_open=True,
+                 armed=True, connected=True):
+    """Silent-failure watchdog predicate (>2h without evaluating
+    an M5 bar while market open, armed and MT5 connected)."""
+    now = time.time() if now is None else float(now)
+    if not (market_open and armed and connected):
+        return False
+    if not last_eval_at:
+        return False
+    return (now - float(last_eval_at)) > 7200.0
 
 
 class V2State:
@@ -26,6 +153,11 @@ class V2State:
         self.shadow_net_avg_r = None
         self.shadow_floor_ci = None
         self.heartbeat = {}
+        self.last_eval_at = 0.0
+        self.last_eval_bar = None
+        self.evals_today = 0
+        self.evals_day = None
+        self.watchdog_fired_at = 0.0
 
     def note_shadow_outcomes(self, outcomes):
         """outcomes: [{r_net_after_costs, day}] resolved only.
@@ -51,6 +183,86 @@ class V2State:
             self.shadow_net_avg_r = None
             self.shadow_floor_ci = None
         return self.shadow_net_avg_r
+
+    def note_v2_bar(self, block, verdict, bar_time, route_armed):
+        """Record one evaluated M5 bar: update heartbeat bucket +
+        eval timestamps, and return the decision-log rows to
+        append (shadow row always; heartbeat aggregate row every
+        12th evaluation of its hour bucket). Extracted from the
+        scanner inline block so tests drive the identical path."""
+        bar_time = int(bar_time)
+        now = time.time()
+        day = time.strftime("%Y-%m-%d", time.gmtime(bar_time))
+        if self.evals_day != day:
+            self.evals_day = day
+            self.evals_today = 0
+        self.evals_today += 1
+        self.last_eval_at = now
+        self.last_eval_bar = bar_time
+
+        hb_key = time.strftime("%Y-%m-%d %H", time.gmtime(bar_time))
+        bucket = self.heartbeat.setdefault(hb_key, {
+            "m5_evaluated": 0, "triggers": {}, "removed": {},
+            "eligible": 0, "last_bar": bar_time})
+        bucket["m5_evaluated"] += 1
+        bucket["last_bar"] = max(bucket["last_bar"], bar_time)
+        trig = (block or {}).get("trigger") or "none"
+        bucket["triggers"][trig] = bucket["triggers"].get(trig, 0) + 1
+        if verdict.get("eligible"):
+            bucket["eligible"] += 1
+        else:
+            stage_n = str(verdict.get("stage") or "?")
+            bucket["removed"][stage_n] = (
+                bucket["removed"].get(stage_n, 0) + 1)
+
+        live_blocked = not verdict.get("eligible")
+        rows = [{
+            "bar_time": bar_time,
+            "signal_id": "practice_v2|%d|%s|%s" % (
+                bar_time, trig,
+                (block or {}).get("direction") or "?"),
+            "decision": ("opened" if verdict.get("eligible")
+                         else "blocked"),
+            "stage": verdict.get("stage"),
+            "gate": None,
+            "reason": str(verdict.get("reason") or "")[:400],
+            "lane": ("practice_v2_shadow"
+                     if not getattr(config, "PRACTICE_V2_LIVE_ENABLED",
+                                    False)
+                     else "practice_v2"),
+            "grade": verdict.get("grade"),
+            "live_blocked": bool(live_blocked),
+            "blocking_cap": (None if verdict.get("eligible")
+                             else verdict.get("stage")),
+            "config_snapshot": {
+                "logic": getattr(config, "LIVE_LOGIC_VERSION", ""),
+                "shared_max_open": getattr(
+                    config, "PRACTICE_SHARED_MAX_OPEN", 3),
+                "shared_max_daily": getattr(
+                    config, "PRACTICE_SHARED_MAX_DAILY_TRADES", 10),
+                "shared_risk_pct": getattr(
+                    config, "PRACTICE_SHARED_MAX_OPEN_RISK_PCT", 2.0),
+                "shared_loss_usd": getattr(
+                    config, "PRACTICE_SHARED_DAILY_LOSS_CAP_USD", -25.0),
+            },
+            "app_running": True,
+            "route_armed": bool(route_armed),
+            "mt5_connected": True,
+        }]
+        if bucket["m5_evaluated"] % 12 == 0:
+            rows.append({
+                "bar_time": bar_time,
+                "decision": "heartbeat",
+                "stage": "aggregate",
+                "gate": None,
+                "reason": "v2 detector heartbeat %s: %s" % (
+                    hb_key, str(bucket)[:300]),
+                "lane": "practice_v2_heartbeat",
+                "app_running": True,
+                "route_armed": bool(route_armed),
+                "mt5_connected": True,
+            })
+        return rows
 
     def note_close(self, net, at=None):
         at = time.time() if at is None else float(at)
