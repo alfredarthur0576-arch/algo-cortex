@@ -1678,8 +1678,41 @@ class Scanner:
                     _bbar = _bblock.get("bar_time")
                     _missed_bar = getattr(
                         self, "_practice_missed_bar", None)
+                    _in_planned_pause = False
+                    try:
+                        from core.practice_decision_log import (
+                            is_planned_pause as _is_pp)
+
+                        _in_planned_pause = _is_pp(int(_bbar) + 3600)
+                    except Exception:
+                        _in_planned_pause = False
                     if _bbar is not None and int(_bbar) != _missed_bar:
                         self._practice_missed_bar = int(_bbar)
+                        if _in_planned_pause:
+                            try:
+                                from core import (
+                                    practice_decision_log as _pdl_pp)
+
+                                _pdl_pp.append_decision({
+                                    "bar_time": int(_bbar),
+                                    "decision": "missed",
+                                    "stage": "planned_pause",
+                                    "gate": "PRACTICE_INFRASTRUCTURE",
+                                    "reason": (
+                                        "planned internet pause "
+                                        "(owner data bundle off "
+                                        "04:10-10:00 UTC) - excluded "
+                                        "from coverage failures, "
+                                        "missed-decision alerts and "
+                                        "shadow sample"),
+                                    "app_running": True,
+                                    "route_armed": bool(route_armed),
+                                    "mt5_connected": False,
+                                })
+                            except Exception:
+                                pass
+                            _bbar = None
+                    if _bbar is not None:
                         _reason_wd = (
                             "Practice Mode missed H1 decision at %s: "
                             "MT5/route snapshot unavailable (%s). "

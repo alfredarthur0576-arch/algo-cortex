@@ -25,6 +25,22 @@ trigger/variant CI includes 0 except pullback-M15.
 Live shadow rate check pending first full London+NY
 session (replay: 8.2 eligible/day).
 
+## 2026-12-16 — planned internet pause accounting (2026-12-16 04:10–10:00 UTC)
+
+Owner data bundle off 04:10–10:00 UTC today (Africa/Accra
+= UTC); PC stays on, MT5 will disconnect. Recorded in
+data/reliability/outages.jsonl as kind
+planned_internet_pause (start/end rows) and in coverage:
+planned closes excluded from expected/missed, missed-
+decision rows inside the window labelled planned_pause
+with alerts suppressed (staged scanner change - deploys
+only after owner resume confirmation, flat only). Shadow
+sample excludes the window. 04:06 read-only position
+check scheduled (aut_27cade089001rWplMQkaca63nR) so the
+owner can close by hand before cutting data. Nothing
+deployed in the 03:30→resume window; route state left
+exactly as found (ARMED, flat at staging time).
+
 ## 2026-12-16 — safety-floor gate + detector heartbeat deployed flat
 
 Scanner gate now computes shadow_resolved/shadow_net_avg_r

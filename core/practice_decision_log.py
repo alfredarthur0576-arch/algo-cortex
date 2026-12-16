@@ -40,6 +40,21 @@ def append_decision(row):
         return False
 
 
+PLANNED_PAUSE = {
+    "date": "2026-12-16",
+    "start_ts": 1797384600.0,   # 2026-12-16 04:10 UTC
+    "end_ts": 1797405600.0,     # 2026-12-16 10:00 UTC
+    "label": "planned internet pause (owner data bundle off)",
+}
+
+
+def is_planned_pause(ts):
+    try:
+        return PLANNED_PAUSE["start_ts"] <= float(ts) < PLANNED_PAUSE["end_ts"]
+    except Exception:
+        return False
+
+
 def coverage_today(now=None, rows=None):
     """Decisions covered today vs expected H1 closes (UTC)."""
     now = time.time() if now is None else float(now)
@@ -63,9 +78,16 @@ def coverage_today(now=None, rows=None):
             by_bar[bar] = row
     covered = []
     missed = []
+    planned = []
     for close_ts in expected:
         bar_time = close_ts - 3600
         row = by_bar.get(bar_time)
+        if is_planned_pause(bar_time):
+            planned.append({
+                "close": close_ts,
+                "reason": PLANNED_PAUSE["label"],
+            })
+            continue
         if row is not None:
             covered.append({
                 "close": close_ts, "decision": row.get("decision"),
@@ -80,7 +102,9 @@ def coverage_today(now=None, rows=None):
             })
     return {
         "date": time.strftime("%Y-%m-%d", time.gmtime(day_start)),
-        "expected": len(expected),
+        "expected": len(expected) - len(planned),
+        "expected_total": len(expected),
+        "planned_pause": planned,
         "covered": len(covered),
         "missed": missed,
         "decisions": covered,
