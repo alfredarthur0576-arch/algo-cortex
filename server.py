@@ -3154,10 +3154,53 @@ def _chart_overlay(canonical, timeframe):
     except Exception:
         pass
 
+    # Entry-model perception (Stage 1, display only): PDH/PDL always,
+    # nearest scored levels, still-valid FVGs. Closed bars only.
+    _perception = None
+    try:
+        from analysis import perception as _perception_mod
+
+        _span_p = 900
+        try:
+            from data.history import bar_span as _bar_span_p
+
+            _span_p = _bar_span_p(timeframe) or 900
+        except Exception:
+            pass
+        _closed_bars = [b for b in bars
+                        if int(b["time"]) + _span_p <= time.time()]
+        if _closed_bars:
+            _snap = _perception_mod.perception_snapshot(
+                {timeframe: _closed_bars, "D1": daily},
+                chart_tf=timeframe, span_seconds=_span_p)
+            if _snap.get("available"):
+                _perception = {
+                    "pdh": (_snap.get("pdh") or {}).get("price"),
+                    "pdl": (_snap.get("pdl") or {}).get("price"),
+                    "nearest": {
+                        side: [{
+                            "price": l["price"], "score": l.get("score"),
+                            "kind": l.get("kind"),
+                            "session": l.get("session"),
+                        } for l in (_snap.get("nearest") or {}).get(side) or []]
+                        for side in ("above", "below")
+                    },
+                    "fvgs": [{
+                        "top": z["top"], "bottom": z["bottom"],
+                        "direction": z["direction"],
+                        "mitigated": z["mitigated"],
+                        "formed_index": z["formed_index"],
+                    } for z in (_snap.get("fvgs") or [])],
+                    "kill_zone_now": _snap.get("kill_zone_now"),
+                }
+    except Exception:
+        _perception = None
+
     return {
         "ok": True,
         "canonical": canonical,
         "timeframe": timeframe,
+        "perception": _perception,
         "bars": len(bars),
         "first_time": times[0] if times else None,
         "last_time": times[-1] if times else None,

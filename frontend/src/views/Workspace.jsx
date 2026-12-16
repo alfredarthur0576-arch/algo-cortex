@@ -1,4 +1,4 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { api, num, money, ago } from '../api.js';
 import { usePoll, useFetch } from '../hooks.jsx';
 import LiveChart from '../components/LiveChart.jsx';
@@ -21,7 +21,26 @@ import {
  */
 export default function Workspace({ selected, onSelect, toast, reload }) {
   const [timeframe, setTimeframe] = useState('M15');
-  const [showLevels, setShowLevels] = useState(true);
+  // Levels toggle: remembered per browser; ON by default for the
+  // owner (Stage 1 preregistration B), stored once toggled.
+  const [showLevels, setShowLevels] = useState(() => {
+    try {
+      const v = localStorage.getItem('mig-show-levels');
+      return v === null ? true : v === '1';
+    } catch {
+      return true;
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('mig-show-levels', showLevels ? '1' : '0');
+    } catch {}
+  }, [showLevels]);
+  useEffect(() => {
+    const onToggle = () => setShowLevels((v) => !v);
+    window.addEventListener('toggle-levels', onToggle);
+    return () => window.removeEventListener('toggle-levels', onToggle);
+  }, []);
   const [busy, setBusy] = useState(null);
 
   const list = useFetch(api.instruments, []);

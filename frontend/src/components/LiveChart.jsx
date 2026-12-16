@@ -560,6 +560,56 @@ export default function LiveChart({
         ctx.font = '10px ui-monospace, monospace';
       }
 
+      // Entry-model perception (Stage 1): FVG bands, PDH/PDL always,
+      // nearest scored levels. All detector-derived, closed bars.
+      if (showLevels && overlays.perception) {
+        const perc = overlays.perception;
+        for (const z of perc.fvgs || []) {
+          const fi = gIndex(z.formed_index);
+          if (fi >= count) continue;
+          const topY = y(z.top);
+          const botY = y(z.bottom);
+          ctx.fillStyle = z.direction === 'BULLISH'
+            ? palette.bull : palette.bear;
+          ctx.globalAlpha = z.mitigated ? 0.05 : 0.12;
+          ctx.fillRect(
+            Math.max(padLeft, x(Math.max(fi, 0))),
+            Math.min(topY, botY),
+            padLeft + plotW - Math.max(padLeft, x(Math.max(fi, 0))),
+            Math.abs(botY - topY));
+          ctx.globalAlpha = 1;
+        }
+        const drawPercLine = (price, colour, label, dash) => {
+          if (price == null) return;
+          const ly = Math.round(y(price)) + 0.5;
+          if (ly < padTop || ly > padTop + plotH) return;
+          ctx.strokeStyle = colour;
+          ctx.lineWidth = 1;
+          ctx.setLineDash(dash || []);
+          ctx.beginPath();
+          ctx.moveTo(padLeft, ly);
+          ctx.lineTo(padLeft + plotW, ly);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.fillStyle = colour;
+          ctx.textAlign = 'right';
+          ctx.font = '9px ui-monospace, monospace';
+          ctx.fillText(
+            label, padLeft + plotW - 4, ly - 4);
+          ctx.font = '10px ui-monospace, monospace';
+        };
+        drawPercLine(perc.pdh, palette.resistance, 'PDH', [6, 3]);
+        drawPercLine(perc.pdl, palette.support, 'PDL', [6, 3]);
+        for (const side of ['above', 'below']) {
+          for (const lv of (perc.nearest || {})[side] || []) {
+            drawPercLine(
+              lv.price,
+              side === 'above' ? palette.resistance : palette.support,
+              `${num(lv.price, digits)} ·${lv.score ?? '—'}`, []);
+          }
+        }
+      }
+
       // Closed trades: entry -> exit segment with markers.
       for (const trade of closedTrades || []) {
         const ei = gIndex(trade.entry_index ?? -1);
