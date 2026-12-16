@@ -413,6 +413,36 @@ def build_signal(analysis, plan_block):
     }
 
 
+def exit_geometry_shadow_record(ticket, plan_block):
+    """Forward shadow logging for the exit-geometry lab
+    (preregistered docs/EXIT_GEOMETRY_PLAN.md): the X0-X4
+    initial SL/TP per variant for one new hourly fill.
+    Logging only - no orders, no behaviour change."""
+    block = plan_block or {}
+    entry = float(block.get("entry") or 0)
+    atr = float(block.get("atr") or 0)
+    direction = str(block.get("direction") or "").upper()
+    sign = 1.0 if direction == "BUY" else -1.0
+    def lv(mult):
+        return round(entry + sign * mult * atr, 5)
+    return {
+        "ticket": int(ticket),
+        "canonical": "XAUUSD",
+        "direction": direction,
+        "entry": entry,
+        "atr_h1": atr,
+        "variants": {
+            "X0": {"stop": lv(-1.5), "target": lv(2.0)},
+            "X1": {"stop": lv(-1.5), "target": lv(2.0)},
+            "X2": {"stop": lv(-1.5), "target": lv(2.0),
+                   "time_stop_h": 3},
+            "X3": {"stop": lv(-1.0), "target": lv(2.0)},
+            "X4": {"stop": lv(-1.5), "target": lv(4.5),
+                   "be_at_r": 0.5, "trail_atr_mult": 1.5},
+        },
+    }
+
+
 def execute(route, analysis, opened, broker_positions, now=None):
     """
     Evaluate, then (only when eligible) route.may_open() +

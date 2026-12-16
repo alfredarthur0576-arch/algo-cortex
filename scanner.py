@@ -2121,6 +2121,29 @@ class Scanner:
                             route, _pxau_analysis, _opened_records,
                             _ppositions_all)
 
+                        # Exit-geometry shadow logging (Part C):
+                        # record X0-X4 parameters on every new
+                        # hourly fill. Logging only, no orders.
+                        if _presult.get("opened"):
+                            try:
+                                from execution.practice_lane import (
+                                    exit_geometry_shadow_record
+                                    as _eg_record)
+
+                                _eg_outcome = _presult.get("outcome") or {}
+                                _eg_ticket = _eg_outcome.get("ticket")
+                                if _eg_ticket:
+                                    from execution import (
+                                        audit as _eg_audit)
+
+                                    _eg_audit.record(
+                                        "exit_geometry_shadow",
+                                        extra=_eg_record(
+                                            _eg_ticket,
+                                            _presult.get("plan") or {}))
+                            except Exception:
+                                pass
+
                         _pdecision = self._decisions.get("XAUUSD")
                         if isinstance(_pdecision, dict):
                             _pdecision["practice"] = {
