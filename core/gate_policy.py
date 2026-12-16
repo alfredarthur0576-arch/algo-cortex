@@ -185,6 +185,13 @@ GATE_CLASSES = {
     # money a single order can lose if the stop is hit. It fails closed
     # when the balance, contract size or quote is unreadable.
     "MAX_STOP_RISK": SAFETY,
+    # Risk-guard phase 1 per-trade cap on the $2,000 VIRTUAL basis
+    # (1.5% = $30): an order whose broker stop risks more is refused
+    # outright with the exact dollars/percent named. SAFETY on its
+    # merits (a money ceiling, not a market opinion); it sits beside
+    # MAX_STOP_RISK, which caps against the real balance, and the
+    # virtual cap is the tighter of the two at any plausible balance.
+    "MAX_STOP_RISK_VIRTUAL": SAFETY,
     # One setup, one position. Not an opinion about the market: a
     # duplicate is a second copy of a position that already exists, so
     # the account's risk is doubled without its consent and the second

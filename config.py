@@ -996,7 +996,7 @@ STRATEGY_VERSION_TAG = "c3_donchian_goldbtc_fwd1"
 # strategy version above). Bump on every live logic change and
 # record date + reason in docs/CHANGELOG.md. Shown in alerts
 # and on the dashboard.
-LIVE_LOGIC_VERSION = "practice-6-v2shadow"
+LIVE_LOGIC_VERSION = "practice-7-riskguard"
 
 # ---- Strategy mode per symbol (Master Brief Item 2) ----
 #
@@ -1177,6 +1177,27 @@ PRACTICE_SHARED_MAX_OPEN = 3
 PRACTICE_SHARED_MAX_DAILY_TRADES = 10
 PRACTICE_SHARED_MAX_OPEN_RISK_PCT = 2.0
 PRACTICE_SHARED_DAILY_LOSS_CAP_USD = -25.0
+
+# ---- Risk guard phase 1 (owner instruction 2026-12-16) ----
+# Stop protection and risk visibility ONLY (no strategy, signal
+# or exit-rule changes): execution/risk_guard.py.
+#   * Emergency stop guard: any open position on the account
+#     (any magic, manual included) with NO broker SL gets one at
+#     RISK_GUARD_EMERGENCY_STOP_ATR_MULT x ATR14(H1) from the
+#     current price, profit-direction only, never widened/removed.
+#   * Post-fill verification in the MT5 backend: after every
+#     fill the broker-held SL+TP are read back; one retry, then
+#     the position is closed immediately and alerted.
+#   * Per-order risk card logged with every order (stop risk in
+#     $ and % of the $2,000 virtual basis, combined open risk,
+#     shared-cap room).
+#   * Hard per-trade max loss: refuse any new order whose broker
+#     stop risk exceeds RISK_GUARD_MAX_STOP_RISK_PCT_VIRTUAL %
+#     of the $2,000 virtual basis ($30.00 at 1.5%). Binds counted.
+RISK_GUARD_ENABLED = True
+RISK_GUARD_EMERGENCY_STOP_ATR_MULT = 1.5
+RISK_GUARD_MAX_STOP_RISK_PCT_VIRTUAL = 1.5
+RISK_GUARD_POST_FILL_VERIFY_ENABLED = True
 LIVE_LOGIC_VERSION_OVERRIDE = ""
 
 # Telegram alerts. Token/chat id come from the environment or

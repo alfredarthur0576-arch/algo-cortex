@@ -1832,6 +1832,74 @@ class MT5Route:
                 "MAX_STOP_RISK", signal, checks,
             )
 
+        # Risk guard phase 1: per-order risk card + HARD per-trade
+        # max loss on the $2,000 VIRTUAL basis (1.5% = $30.00).
+        # The card is audit-logged with every order; a bind refuses
+        # the order with the exact dollars/percent and is counted.
+        _risk_card = None
+        try:
+            from execution import risk_guard as _rg
+            from execution.practice_shared import shared_caps as _sc
+
+            _shared_counts = {}
+            try:
+                _broker_now = self._read_positions(self._binding())
+                _opened_now = []
+                try:
+                    _opened_now = self.ledger.state.get("opened") or []
+                except Exception:
+                    _opened_now = []
+                _ok_sc, _why_sc, _shared_counts = _sc(
+                    _opened_now, _broker_now, realised_today=0.0)
+            except Exception:
+                _shared_counts = {}
+
+            _risk_card = _rg.build_risk_card(
+                canonical, direction, lots, reference, stop_loss,
+                take_profit, contract=contract,
+                shared_counts=_shared_counts)
+            _rg.record_card(_risk_card)
+            self._last_risk_card = _risk_card
+
+            if not _risk_card.get("allowed"):
+                _binds = _rg.record_refusal(_risk_card)
+                try:
+                    audit.record(
+                        "risk_guard_refused",
+                        extra={
+                            "canonical": canonical,
+                            "direction": direction,
+                            "lots": lots,
+                            "risk_card": _risk_card,
+                            "binds_total": _binds,
+                            "reason": _risk_card.get("refusal_reason"),
+                        })
+                except Exception:
+                    pass
+                return self._refusal(
+                    _risk_card.get("refusal_reason")
+                    or "RISK GUARD: per-trade max loss exceeded.",
+                    "MAX_STOP_RISK_VIRTUAL", signal, checks,
+                )
+
+            try:
+                audit.record(
+                    "risk_card",
+                    extra={
+                        "canonical": canonical,
+                        "direction": direction,
+                        "lots": lots,
+                        "risk_card": _risk_card,
+                    })
+            except Exception:
+                pass
+        except Exception:
+            # The card is visibility; the cap check above already
+            # ran inside the try. An internal card error must never
+            # wedge entries silently - MAX_STOP_RISK (real-balance)
+            # and the shared lane caps still bound this order.
+            _risk_card = None
+
         # Tiered drawdown guard (reliability layer; thresholds
         # preregistered in docs/GATES.md). Consulted here, immediately
         # before sending, and ONLY here: it can pause or halve NEW
@@ -2044,6 +2112,7 @@ class MT5Route:
                     (signal or {}).get("strategy_version")
                     or getattr(config, "STRATEGY_VERSION_TAG", None)),
                 "first_order_hold": first_hold,
+                "risk_card": _risk_card,
             },
         )
 
@@ -2145,6 +2214,7 @@ class MT5Route:
             "setup_id": setup_id,
             "first_order_hold": first_hold,
             "first_order": first_order,
+            "risk_card": _risk_card,
             "halted": bool(self.ledger.state.get("halted")),
             "signal": signal,
             "signal_id": signal_id,
@@ -2227,6 +2297,37 @@ class MT5Route:
                 "ticket": int(ticket) if result.ok else None,
                 "venue": VENUE,
             }
+
+    def emergency_stop_sweep(self, positions, atr_by_canonical):
+        """
+        Risk guard phase 1: every open position on the account -
+        any magic, manual included - that has NO broker SL gets
+        one at 1.5xATR14(H1) from the current price via the
+        backend's modify_stop (profit-direction only, never
+        widened/removed, demo-proved, read-back verified).
+        Positions already carrying a stop are never touched.
+        Every action is audit-logged; the guard alerts itself.
+        """
+        from execution import risk_guard
+
+        def _modify(ticket, stop, reason):
+            return self.backend.modify_stop(
+                int(ticket), float(stop), reason=reason)
+
+        actions = risk_guard.sweep_emergency_stops(
+            positions, atr_by_canonical, modify_fn=_modify,
+            canonical_of=lambda p: canonical_for_broker_symbol(
+                p.get("symbol")) or p.get("canonical"))
+
+        for action in actions:
+            if action.get("skipped"):
+                continue
+            try:
+                audit.record("risk_guard_emergency_stop",
+                             extra=dict(action))
+            except Exception:
+                pass
+        return actions
 
     def close_any(self, ticket, reason="OPERATOR CLOSE"):
         """

@@ -451,6 +451,17 @@ export default function App() {
               : `MT5 SEND BLOCKED — ${sync.data.mt5_send.reason_short || 'see sync message'}`}
           </span>
         )}
+        {sync.data?.risk_guard_banner && (
+          <span
+            className="pill"
+            style={{
+              border: '1px solid #ff6b6b',
+              color: '#ff6b6b',
+            }}
+          >
+            {sync.data.risk_guard_banner}
+          </span>
+        )}
         {['orange', 'red'].includes(
           reliability.data?.drawdown_guard?.tier || ''
         ) && (

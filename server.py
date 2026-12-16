@@ -1501,6 +1501,29 @@ def _sync_status():
         "reason": _reason,
     }
 
+    # Risk guard phase 1 visibility: last per-order risk card,
+    # per-trade-cap bind count, and a banner while an emergency
+    # stop placement is recent (1 hour).
+    try:
+        from execution import risk_guard as _rg_status
+
+        _rg = _rg_status.status()
+    except Exception:
+        _rg = {}
+    _rg_banner = None
+    _last_em = (_rg or {}).get("last_emergency") or {}
+    if _last_em and (time.time() - float(_last_em.get("at") or 0)) < 3600:
+        _rg_banner = (
+            "EMERGENCY STOP: ticket %s (%s %s, magic %s) had no "
+            "broker stop; risk guard placed SL %s at %s UTC."
+            % (_last_em.get("ticket"), _last_em.get("direction"),
+               _last_em.get("symbol"), _last_em.get("magic"),
+               _last_em.get("new_stop"),
+               time.strftime("%H:%M:%SZ",
+                             time.gmtime(float(_last_em.get("at") or 0)))))
+    base["risk_guard"] = _rg
+    base["risk_guard_banner"] = _rg_banner
+
     if problems:
         return {**base, "state": "red",
                 "message": "Sync mismatch: " + "; ".join(problems),

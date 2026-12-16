@@ -1754,6 +1754,87 @@ class Scanner:
                 except Exception:
                     pass
 
+            # ---- Risk guard phase 1: emergency stop sweep -----
+            # EVERY open position on the account (any magic,
+            # manual included) that has no broker SL gets one at
+            # 1.5xATR14(H1) from the current price. Positions with
+            # a stop are never touched. Runs before the exit
+            # managers so protection precedes profit-taking.
+            if snapshot:
+                try:
+                    _rg_positions = (
+                        snapshot.get("all_positions")
+                        or snapshot.get("positions")
+                        or ((snapshot.get("bot_positions") or [])
+                            + (snapshot.get("unexpected_positions")
+                               or [])))
+                    if _rg_positions:
+                        _atr_map = {}
+                        for _canon, _entry in (results or {}).items():
+                            try:
+                                _analysis = (
+                                    (_entry or {}).get("analysis")
+                                    if isinstance(_entry, dict)
+                                    else None)
+                                if not isinstance(_analysis, dict):
+                                    _analysis = _entry or {}
+                                _h1b = ((_analysis.get("timeframes")
+                                         or {}).get("H1") or {})
+                                _v = (((_h1b.get("indicators") or {})
+                                       .get("atr") or {}).get("value"))
+                                if _v:
+                                    _atr_map[str(_canon).upper()] = float(_v)
+                            except Exception:
+                                pass
+                        # Fallback for symbols the analysis pass did
+                        # not cover (e.g. BTCUSDz manual positions):
+                        # ATR14(H1) from the on-disk H1 history.
+                        try:
+                            from execution.mt5_autopilot import (
+                                canonical_for_broker_symbol as _canon_for)
+                        except Exception:
+                            _canon_for = lambda s: s      # noqa: E731
+                        for _pos in _rg_positions:
+                            _canon = None
+                            try:
+                                _canon = _canon_for(
+                                    (_pos or {}).get("symbol"))
+                            except Exception:
+                                _canon = None
+                            _canon = str(
+                                _canon or (_pos or {}).get("canonical")
+                                or "").upper()
+                            if _canon and _canon not in _atr_map:
+                                try:
+                                    from data import history as _hist
+                                    from indicators import atr as _atr_fn
+
+                                    _rows = (_hist.read_rows(
+                                        _canon, "H1") or [])[-80:]
+                                    _series = _atr_fn(_rows, 14) or []
+                                    _vals = [x for x in _series
+                                             if x is not None]
+                                    if _vals:
+                                        _atr_map[_canon] = float(_vals[-1])
+                                except Exception:
+                                    pass
+                        _rgactions = route.emergency_stop_sweep(
+                            _rg_positions, _atr_map)
+                        for _raction in _rgactions:
+                            print(
+                                "  RISK GUARD emergency stop ticket "
+                                "%s (%s %s magic %s): %s -> %s ok=%s"
+                                % (_raction.get("ticket"),
+                                   _raction.get("direction"),
+                                   _raction.get("symbol"),
+                                   _raction.get("magic"),
+                                   _raction.get("old_stop"),
+                                   _raction.get("new_stop"),
+                                   _raction.get("ok")), flush=True)
+                except Exception:
+                    # The emergency guard must never stop the scanner.
+                    pass
+
             # ---- Exit manager (basket profit-exit rule) ----------
             #
             # One book: EVERY position on the account is evaluated -

@@ -196,6 +196,22 @@ class TelegramAlerter:
         body = "\n".join(str(x) for x in (lines or []))
         return self._head("Daily summary") + ("\n" + body if body else "")
 
+    def fmt_emergency_stop(self, ticket=None, symbol=None,
+                           direction=None, magic=None, stop=None,
+                           atr_h1=None, ok=True):
+        lines = [
+            self._head(
+                "EMERGENCY STOP PLACED" if ok
+                else "EMERGENCY STOP FAILED"),
+            "Ticket %s (%s %s, magic %s) had NO broker stop."
+            % (ticket, direction or "?", symbol or "?", magic),
+        ]
+        if stop:
+            lines.append(
+                "Broker SL placed at %s (1.5xATR14(H1)=%s from "
+                "current price)." % (stop, atr_h1))
+        return "\n".join(lines)
+
     def fmt_heartbeat_incident(self, message):
         return "\n".join([
             self._head("Health alert"),
@@ -224,6 +240,9 @@ class TelegramAlerter:
 
     def alert_health(self, message):
         return self.send(self.fmt_heartbeat_incident(message))
+
+    def alert_emergency_stop(self, **kw):
+        return self.send(self.fmt_emergency_stop(**kw))
 
 
 class TelegramCommandPoller:

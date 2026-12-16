@@ -5,6 +5,45 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-16 — risk guard phase 1 (practice-7-riskguard)
+
+Owner instruction after the 02:24:22 incident. Stop protection
+and risk visibility ONLY - no strategy, signal or exit-rule
+changes. New execution/risk_guard.py:
+(1) emergency stop sweep over ALL account positions (any magic,
+manual 0 included): a position with no broker SL gets one at
+1.5xATR14(H1) from current price via backend modify_stop
+(profit-direction only, never widened/removed, demo-proved,
+read-back verified); positioned-with-stop untouched; every
+action audit-logged (risk_guard_emergency_stop) + Telegram
+alert attempted + dashboard banner (sync-status
+risk_guard_banner, 1h) + pill. Scanner sweep runs each armed
+pass before the exit managers; ATR from analysis H1 block,
+history fallback per symbol.
+(2) post-fill verification in MT5Backend (_post_fill_guard,
+both confirmed and reconciled fills): broker SL+TP read back;
+one SLTP retry preserving held legs; unverifiable -> position
+closed immediately (post_fill_closed audit + alert), fill not
+reported kept.
+(3) per-order risk card (route.open): stop distance $, risk $
+and % of $2,000 virtual, combined open risk incl. proposed,
+shared-cap room; audit-logged (risk_card) with every order,
+attached to route_filled + return, last card in sync-status.
+(4) hard per-trade max loss: stop risk > 1.5% of $2,000 virtual
+($30.00) refused MAX_STOP_RISK_VIRTUAL (gate_policy SAFETY)
+with exact reason; binds counted persistently
+(data/risk_guard_state.json) + audited (risk_guard_refused).
+Today's 5 MiG orders ($23.70-$25.69) all pass; none refused.
+Tests: test_risk_guard 15/15 (fake broker: magic-0 covered,
+stopped positions untouched, cap boundary $30.00/$30.01,
+post-fill repair/keep/close). Neighbours: mt5_modify 4/4,
+practice 61/61, autopilot 267/268 (1 pre-existing scanner
+source-scan failure at HEAD: mt5_account string from the
+Dec-15 watchdog import), execution 203/204 (1 pre-existing
+paper/mt5 position-shape key failure; neither shape touched).
+Phase 2 items explicitly NOT built (weekly equity caps, loss
+streak pause, news/weekend carry rules).
+
 ## 2026-12-16 — amendment (3) safety floor + extended replay (exploratory)
 
 Dated amendment in PRACTICE_V2.md BEFORE live shadow

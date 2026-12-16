@@ -1044,6 +1044,165 @@ class MT5Backend:
 
         return mt5
 
+    # ---- post-fill SL/TP verification (risk guard phase 1) -----
+
+    def _read_position(self, mt5, ticket):
+        try:
+            for found in (mt5.positions_get() or []):
+                if int(getattr(found, "ticket", -1)) == int(ticket):
+                    return found
+        except Exception:
+            return None
+        return None
+
+    def _post_fill_guard(self, mt5, request, symbol, ticket):
+        """
+        Read back the filled position and confirm the broker holds
+        BOTH an SL and a TP. Returns (keep, position_dict|None,
+        detail). On a missing leg: one retry applying the intended
+        SL/TP (any leg the broker already holds is preserved,
+        never widened), demo-proved at the send site, then a
+        read-back poll. The caller closes immediately when keep
+        is False - a position this bot opened never stays open
+        without a broker stop.
+        """
+        if not getattr(config, "RISK_GUARD_POST_FILL_VERIFY_ENABLED",
+                       True):
+            return True, None, "post-fill verification disabled"
+
+        position = None
+        deadline = time.time() + 2.0
+        while position is None and time.time() < deadline:
+            position = self._read_position(mt5, ticket)
+            if position is None:
+                time.sleep(0.2)
+
+        if position is None:
+            # Already stopped out before the read? _confirm_fill
+            # accepts that path (deal-only confirmation); a
+            # position that no longer exists needs no protection.
+            try:
+                deals = mt5.history_deals_get(
+                    position=int(ticket)) or []
+
+            except Exception:
+                deals = []
+            exits = [d for d in deals
+                     if int(getattr(d, "entry", 0) or 0) == 1]
+            if exits:
+                return True, None, (
+                    "position already exited at the broker before "
+                    "verification; nothing to protect")
+            return False, None, (
+                "position %d not readable after fill" % int(ticket))
+
+        current_sl = float(getattr(position, "sl", 0) or 0)
+        current_tp = float(getattr(position, "tp", 0) or 0)
+
+        if current_sl > 0 and current_tp > 0:
+            return True, _as_dict(position), (
+                "broker holds SL %s / TP %s"
+                % (current_sl, current_tp))
+
+        want_sl = current_sl if current_sl > 0 \
+            else float(request.stop_loss or 0)
+        want_tp = current_tp if current_tp > 0 \
+            else float(request.take_profit or 0)
+
+        is_buy = str(request.direction or "").upper() == "BUY"
+        try:
+            tick = mt5.symbol_info_tick(symbol)
+        except Exception:
+            tick = None
+        if tick is not None:
+            reference = float(tick.ask if is_buy else tick.bid)
+            if is_buy and (want_sl >= reference or want_tp <= reference):
+                return False, _as_dict(position), (
+                    "intended SL/TP (%s/%s) on the wrong side of "
+                    "the market (%s); refusing to keep the position"
+                    % (want_sl, want_tp, reference))
+            if not is_buy and (want_sl <= reference
+                               or want_tp >= reference):
+                return False, _as_dict(position), (
+                    "intended SL/TP (%s/%s) on the wrong side of "
+                    "the market (%s); refusing to keep the position"
+                    % (want_sl, want_tp, reference))
+
+        try:
+            mt5_account.verify_demo_at_send()
+        except LiveTradingBlocked as blocked:
+            return False, _as_dict(position), (
+                "demo proof failed before SLTP retry: %s"
+                % blocked.reason)
+
+        try:
+            sent = mt5.order_send({
+                "action": int(getattr(mt5, "TRADE_ACTION_SLTP", 2)),
+                "position": int(ticket),
+                "symbol": symbol,
+                "sl": float(want_sl),
+                "tp": float(want_tp),
+                "magic": int(getattr(position, "magic", 0) or 0),
+            })
+        except Exception as error:
+            sent = None
+            detail_send = "SLTP retry raised: %s" % error
+        else:
+            detail_send = "SLTP retry sent (retcode %s)" % (
+                getattr(sent, "retcode", "?"),)
+
+        try:
+            info = mt5.symbol_info(symbol)
+            point = float(getattr(info, "point", 0) or 0) or 0.001
+        except Exception:
+            point = 0.001
+
+        verified = False
+        fresh = None
+        deadline = time.time() + 3.0
+        while time.time() < deadline and not verified:
+            found = self._read_position(mt5, ticket)
+            if found is not None:
+                fresh = _as_dict(found)
+                verified = (
+                    abs(float(found.sl or 0) - want_sl) <= point
+                    and abs(float(found.tp or 0) - want_tp) <= point)
+            if not verified:
+                time.sleep(0.2)
+
+        if verified:
+            return True, fresh, (
+                "broker held no complete SL/TP after fill; retry "
+                "applied the intended SL %s / TP %s and read-back "
+                "verifies (%s)" % (want_sl, want_tp, detail_send))
+        return False, fresh, (
+            "broker does not hold SL %s / TP %s after fill and one "
+            "retry did not verify (%s)" % (want_sl, want_tp, detail_send))
+
+    def _post_fill_close(self, ticket, detail):
+        """Close a freshly filled position that failed SL/TP
+        verification, audit it, and alert (best effort)."""
+        audit.record("post_fill_unverified", extra={
+            "ticket": int(ticket), "detail": detail})
+        result = self._close(int(ticket),
+                             reason="POST-FILL NO SL/TP (risk guard)")
+        audit.record("post_fill_closed", result=result, extra={
+            "ticket": int(ticket), "detail": detail,
+            "close_ok": bool(getattr(result, "ok", False))})
+        try:
+            from core.alerts import TelegramAlerter
+
+            TelegramAlerter().send(
+                "POST-FILL STOP VERIFICATION FAILED - ticket %d "
+                "was filled without a complete broker SL/TP "
+                "(%s) and has been CLOSED immediately "
+                "(close ok=%s)."
+                % (int(ticket), detail,
+                   bool(getattr(result, "ok", False))))
+        except Exception:
+            pass
+        return result
+
     # ---- availability ------------------------------------------
 
     def available(self):
@@ -1309,6 +1468,47 @@ class MT5Backend:
                     confirmed_ticket = int(
                         position.get("ticket") or ticket)
 
+                    # Risk guard phase 1: read back the broker-held
+                    # SL/TP before this fill is reported as kept.
+                    # One retry, then close immediately + alert.
+                    _keep, _fresh, _detail = self._post_fill_guard(
+                        mt5, request, symbol, confirmed_ticket)
+
+                    if not _keep:
+                        self._post_fill_close(confirmed_ticket, _detail)
+                        intents.resolve(
+                            intent_id, ticket=confirmed_ticket,
+                            detail="post-fill SL/TP guard: %s" % _detail)
+                        return OrderResult(
+                            ok=False,
+                            backend=self.name,
+                            ticket=confirmed_ticket,
+                            broker_symbol=symbol,
+                            direction=request.direction,
+                            lots=float(volume or request.lots),
+                            entry=price_open,
+                            stop_loss=request.stop_loss,
+                            take_profit=request.take_profit,
+                            retcode=retcode,
+                            retcode_comment=comment,
+                            reason=(
+                                "POST-FILL STOP GUARD: the broker "
+                                "did not hold a complete SL/TP on "
+                                "ticket %d (%s). The position was "
+                                "closed immediately; nothing is "
+                                "kept open unprotected."
+                                % (confirmed_ticket, _detail)),
+                            account=account.label(),
+                            raw=dict(data, report=report,
+                                     post_fill_detail=_detail),
+                        )
+
+                    if _fresh:
+                        position = _fresh
+                        volume = position.get("volume", volume)
+                        price_open = position.get(
+                            "price_open", price_open)
+
                     result = OrderResult(
                         ok=True,
                         backend=self.name,
@@ -1559,6 +1759,47 @@ class MT5Backend:
                 or ticket
                 or 0
             )
+
+            # Risk guard phase 1 applies here too: a reconciled
+            # fill is kept only if the broker holds SL+TP (one
+            # retry, then close immediately + alert).
+            _keep, _fresh, _detail = self._post_fill_guard(
+                mt5, request, symbol, resolved_ticket)
+
+            if not _keep:
+                self._post_fill_close(resolved_ticket, _detail)
+                intents.resolve(
+                    intent_id, ticket=resolved_ticket or None,
+                    detail="post-fill SL/TP guard: %s" % _detail)
+                return OrderResult(
+                    ok=False,
+                    backend=self.name,
+                    ticket=resolved_ticket or None,
+                    broker_symbol=symbol,
+                    direction=request.direction,
+                    lots=float(
+                        position.get("volume")
+                        or deal.get("volume")
+                        or request.lots
+                    ),
+                    entry=position.get("price_open"),
+                    stop_loss=request.stop_loss,
+                    take_profit=request.take_profit,
+                    retcode=retcode,
+                    retcode_comment=retcode_comment,
+                    reason=(
+                        "POST-FILL STOP GUARD: the reconciled fill "
+                        "on ticket %d did not hold a complete "
+                        "broker SL/TP (%s). The position was "
+                        "closed immediately."
+                        % (resolved_ticket, _detail)),
+                    account=account.label(),
+                    raw=dict(raw or {}, reconciled=found,
+                             post_fill_detail=_detail),
+                )
+
+            if _fresh:
+                position = _fresh
 
             result = OrderResult(
                 ok=True,
