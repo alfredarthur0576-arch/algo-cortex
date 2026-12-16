@@ -1063,3 +1063,34 @@ BTCUSD H4+D1 Binance (2017+) with broker-window validation runs.
 No parameter is fitted; 55/20, 200, 50/20/5 and fractal-5 are the
 preregistered values. Neighbour checks (Â±20%) only for a candidate
 that first passes on base parameters.
+
+## 2026-12-16 — Entry-model Stage 2 ablation L0-L5 (dev only, holdout untouched)
+
+Preregistered in docs/ENTRY_MODEL_PLAN.md (E), run after owner
+approval of the Stage 1 report. Tool: tools/entry_ablation.py.
+Walk-forward over development M15 (94,365 bars / 1,244 days,
+2022-09-19..2026-09-17); locked holdout (2026-09-17..12-16)
+excluded by construction. Costs $0.20 spread + $0.11 commission
+per 0.01; fills next open + 0.05xATR adverse; seed 20261216,
+5,000 day-cluster bootstraps.
+
+| rung | signals/day | cap refusals | avgR net [95% CI] | net $ | maxDD %virt |
+|---|---|---|---|---|---|
+| L0 sweep | 2.879 | 156 | -0.286 [-0.368,-0.203] | -3,275.92 | 170.5 |
+| L1 +MSS | 0.988 | 772 | -0.188 [-0.391,+0.031] | +52.34 | 34.5 |
+| L2 +FVG | 0.565 | 413 | -0.417 [-0.639,-0.173] | -738.62 | 41.4 |
+| L3 +OTE | 0.057 | 0 | +0.133 [-0.532,+0.857] | -44.84 | 7.4 |
+| L4 +HTF | 0.006 | 0 | -1.066 [-1.097,-1.045] | -42.51 | 2.1 |
+| L5 +KZ | 0.000 | 0 | no signals | 0.00 | 0.0 |
+
+Paired deltas vs previous rung (Holm across 5): L1 +0.652
+[+0.356,+0.979] p_holm 0.000 -> KEPT (mechanically; L1 avgR
+itself is still negative). L2 +0.045 [-0.232,+0.326] p 1.0 ->
+not kept. L3 +0.081 [-0.001,+0.262] p 0.479 -> not kept.
+L4 -1.200 (diff-of-means) p_holm 0.154 -> not kept (negative).
+L5 no signals -> not kept. Per the keep-rule, the failed L2
+rung bars L3-L5 from promotion. Months-to-evidence at
+Delta 0.10R (paired sigma): L1 ~397, L2 ~3,219, L3 ~254 -
+promotion evidence is NOT feasible at these signal rates and
+sigmas. Chase-skip never triggered (0 in all rungs). Not
+promoted; no live shadow started. Holdout untouched.
