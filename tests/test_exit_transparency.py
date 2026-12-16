@@ -81,8 +81,8 @@ rows = [row_enriched, {
              "reason": "broker stop loss"},
 }]
 report = build_report(rows, [], m1_bars=[])
-check("bucket averages computed per exit bucket",
-      report["bucket_avg_usd"].get("single giveback") == 1.14
+check("bucket averages computed per exit bucket (deal-derived nets)",
+      report["bucket_avg_usd"].get("single giveback") == 1.03
       and report["bucket_avg_usd"].get("broker SL") == -20.0,
       str(report["bucket_avg_usd"]))
 

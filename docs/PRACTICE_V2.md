@@ -336,6 +336,24 @@ Recorded before examining any practice_v2 shadow results
    (version, params, caps) stored with each signal/trade;
    duplicate-record detection on (signal_id, ticket).
 
+## Dated amendment 2026-12-16 (2) — auto-enable gate
+
+Recorded BEFORE examining any shadow results (0 signals
+logged at amendment time). v2 may flip ACTIVE only if
+ALL hold: (a) ≥20 UNIQUE eligible signal IDs logged
+(both stop variants share one signal, counted once);
+(b) ≥20 of those have RESOLVED shadow outcomes;
+(c) all invariants held (never-add-to-loser, risk
+never-increases, never-widen — tested + live audit);
+(d) zero errors. Zero signals can never satisfy
+"invariants held". Otherwise shadow continues and the
+daily report states distance to each condition. The
+hourly lane keeps trading unchanged meanwhile. Detector
+replay over Dec–2026 M5 data is EXPLORATORY ONLY: its
+period is marked used/excluded from promotion evidence,
+and no threshold may change from it without a new
+dated amendment + fresh out-of-sample period.
+
 ## Open decisions for owner confirmation
 
 1. Initial stop/target **1.5×/3.0×ATR(M15)** (RR 2.0) —

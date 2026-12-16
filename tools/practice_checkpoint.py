@@ -85,13 +85,20 @@ def classify_exit(row):
     return "other"
 
 
+def _primary_net(row):
+    """Deal-derived net when available, else stored exit net."""
+    dc = row.get("_deal_costs") or {}
+    if dc.get("net") is not None:
+        return float(dc["net"])
+    return float((row.get("exit") or {}).get("net") or 0)
+
+
 def _r_of(row):
     exit_row = row.get("exit") or {}
-    if exit_row.get("r") is not None:
-        return float(exit_row["r"])
+    # R always from the primary (deal-derived) net.
     entry = float(row.get("entry_price") or 0)
     stop = float(row.get("stop") or 0)
-    net = exit_row.get("net")
+    net = _primary_net(row)
     if entry > 0 and stop > 0 and net is not None:
         risk_usd = (abs(entry - stop) * _contract(row.get("symbol"))
                     * float(row.get("lots") or 0.01))
@@ -213,7 +220,9 @@ def delay_study(rows, m1_bars):
 
 
 def stats_for(rows):
-    nets = [float((r.get("exit") or {}).get("net") or 0) for r in rows]
+    nets = [_primary_net(r) for r in rows]
+    stored_nets = [float((r.get("exit") or {}).get("net") or 0)
+                   for r in rows]
     wins = [n for n in nets if n > 0]
     losses = [n for n in nets if n < 0]
     rs = [v for v in (_r_of(r) for r in rows) if v is not None]
@@ -253,6 +262,9 @@ def stats_for(rows):
         "profit_factor": pf,
         "avg_r": (round(statistics.fmean(rs), 3) if rs else None),
         "total_net_usd": round(sum(nets), 2),
+        "total_stored_net_usd": round(sum(stored_nets), 2),
+        "stored_net_delta_usd": round(
+            sum(stored_nets) - sum(nets), 2),
         "breakeven_win_rate_pct": breakeven,
         "exit_buckets": buckets,
         "mae_r": {"p10": _percentile(mae_r, 10),
@@ -359,8 +371,7 @@ def compare(rows, bars):
             sims.append((row, sim))
     resolved = [(r, s) for r, s in sims if s.get("resolved")]
     actual_net = round(sum(
-        float((r.get("exit") or {}).get("net") or 0)
-        for r, _s in resolved), 2)
+        _primary_net(r) for r, _s in resolved), 2)
     sim_net = round(sum(s["net"] for _r, s in resolved), 2)
     actual_rs = [v for v in (_r_of(r) for r, _s in resolved)
                  if v is not None]
@@ -613,11 +624,13 @@ def load_rows():
 
 
 def load_deal_costs(tickets):
-    """Read-only MT5 deal history: per-ticket commission/swap sums.
+    """Read-only MT5 deal history: per-ticket SIGNED sums.
 
-    Returns {ticket: {commission, swap, deals}} or {} when MT5
-    is unavailable. Never substitutes zeros for missing data -
-    callers flag absence explicitly."""
+    net = sum(profit + commission + swap + fee) over ALL deals
+    of the position id. Commission/swap are signed (costs
+    negative) and are NEVER subtracted again or abs-valued
+    for the net. Returns {} when MT5 unavailable; callers
+    flag absence explicitly, never zero-fill."""
     out = {}
     try:
         import datetime as _dt
@@ -635,59 +648,67 @@ def load_deal_costs(tickets):
         pid = int(getattr(d, "position_id", 0) or 0)
         if pid not in tickets:
             continue
-        acc = out.setdefault(pid, {"commission": 0.0, "swap": 0.0,
-                                   "deals": 0})
+        fee = float(getattr(d, "fee", 0) or 0)
+        acc = out.setdefault(pid, {
+            "commission": 0.0, "swap": 0.0, "fee": 0.0,
+            "profit_sum": 0.0, "net": 0.0, "deals": 0})
         acc["commission"] += float(getattr(d, "commission", 0) or 0)
         acc["swap"] += float(getattr(d, "swap", 0) or 0)
+        acc["fee"] += fee
+        acc["profit_sum"] += float(getattr(d, "profit", 0) or 0)
+        acc["net"] = round(acc["profit_sum"] + acc["commission"]
+                           + acc["swap"] + acc["fee"], 2)
         acc["deals"] += 1
     return out
 
 
 def cost_stack(row):
-    """Gross derivation without double-counting spread.
+    """Deal-derived net + gross, spread added back exactly once.
 
-    broker_net already embeds spread (fills at bid/ask) and,
-    for MT5 position profit, excludes commission (charged
-    per deal separately). gross = net + spread_est
-    + |commission| + |swap|. Missing inputs are FLAGGED,
-    never treated as zero."""
-    net = float((row.get("exit") or {}).get("net") or 0)
+    net (primary) = sum over deals of (profit + commission +
+    swap + fee), all signed — commission/swap are already
+    negative costs inside that sum and are NEVER subtracted
+    again. gross (price-only) = deal_profit_sum + spread_est
+    (spread added back once). Missing deal data is FLAGGED,
+    never zero-filled. The stored review-row net (exit-deal
+    profit only) is kept as a cross-check field only."""
+    stored_net = float((row.get("exit") or {}).get("net") or 0)
     lots = float(row.get("lots") or 0.01)
     pts = row.get("_spread_points")
     spread_est = (float(pts) * 0.001
                   * _contract(row.get("symbol")) * lots) \
         if pts is not None else None
     dc = row.get("_deal_costs") or {}
-    # MT5 commission/swap are negative numbers (costs).
-    commission_actual = dc.get("commission")
-    swap_actual = dc.get("swap")
-    commission_table = -(_commission_per_lot(row.get("symbol")) * lots)
     flags = []
     if pts is None:
         flags.append("spread_missing")
-    if commission_actual is None:
-        flags.append("commission_missing_using_table")
-        commission_use = commission_table
+    if dc.get("net") is None:
+        flags.append("deal_history_missing")
+        net = None
+        profit_sum = None
     else:
-        commission_use = float(commission_actual)
-    if swap_actual is None:
-        flags.append("swap_missing_treated_0_flagged")
-        swap_use = 0.0
-    else:
-        swap_use = float(swap_actual)
+        net = round(float(dc["net"]), 2)
+        profit_sum = round(float(dc.get("profit_sum") or 0), 2)
     gross = None
-    if spread_est is not None:
-        gross = round(net + spread_est
-                      - commission_use - swap_use, 2)
+    if profit_sum is not None and spread_est is not None:
+        gross = round(profit_sum + spread_est, 2)
     return {
-        "broker_net_usd": round(net, 2),
+        "net_usd": net,
+        "stored_net_usd": round(stored_net, 2),
+        "stored_net_delta_usd": (
+            round(stored_net - net, 2) if net is not None else None),
         "spread_est_usd": (round(spread_est, 2)
                            if spread_est is not None else None),
-        "commission_usd": round(abs(commission_use), 2),
-        "commission_source": ("deal_history"
-                              if commission_actual is not None
-                              else "config_table"),
-        "swap_usd": round(abs(swap_use), 2),
+        "commission_usd": (
+            round(abs(float(dc["commission"])), 2)
+            if dc.get("commission") is not None else None),
+        "swap_usd": (
+            round(abs(float(dc["swap"])), 2)
+            if dc.get("swap") is not None else None),
+        "fee_usd": (
+            round(abs(float(dc.get("fee") or 0)), 2)
+            if dc else None),
+        "profit_sum_usd": profit_sum,
         "gross_usd": gross,
         "flags": flags,
     }
@@ -695,10 +716,12 @@ def cost_stack(row):
 
 def cost_summary(rows):
     stacks = [cost_stack(r) for r in rows]
-    commission = sum(s["commission_usd"] for s in stacks)
+    commission = sum(s["commission_usd"] or 0 for s in stacks
+                     if s["commission_usd"] is not None)
     spread = sum(s["spread_est_usd"] or 0 for s in stacks
                  if s["spread_est_usd"] is not None)
-    swap = sum(s["swap_usd"] for s in stacks)
+    swap = sum(s["swap_usd"] or 0 for s in stacks
+               if s["swap_usd"] is not None)
     gross_sum = sum(s["gross_usd"] for s in stacks
                     if s["gross_usd"] is not None)
     flagged = sum(1 for s in stacks if s["flags"])
@@ -815,7 +838,7 @@ def build_report(rows, bars, m1_bars=None):
     _bucket_avgs = {}
     for _r in rows or []:
         _bucket_avgs.setdefault(classify_exit(_r), []).append(
-            float((_r.get("exit") or {}).get("net") or 0))
+            _primary_net(_r))
     comparison = compare(rows, bars) if rows else None
     delays = delay_study(rows, m1_bars) if m1_bars else {}
     trade_records = []
@@ -848,9 +871,9 @@ def build_report(rows, bars, m1_bars=None):
         _bucket_slip.setdefault(sc["bucket"], []).append(sc)
     bucket_slippage = {}
     for bucket, items in _bucket_slip.items():
-        wins = [float((r.get("exit") or {}).get("net") or 0)
+        wins = [_primary_net(r)
                 for r in rows if classify_exit(r) == bucket
-                and float((r.get("exit") or {}).get("net") or 0) > 0]
+                and _primary_net(r) > 0]
         avg_win = (sum(wins) / len(wins)) if wins else 0.0
         signed = [float(s["slippage_usd"] or 0) for s in items]
         signed_total = round(sum(signed), 2)
@@ -909,9 +932,7 @@ def build_report(rows, bars, m1_bars=None):
         "_rows": rows,
         "costs": cost_summary(rows),
         "net_after_actual_commission_usd": round(sum(
-            float((r.get("exit") or {}).get("net") or 0)
-            + float((r.get("_deal_costs") or {}).get("commission") or 0)
-            for r in rows), 2),
+            _primary_net(r) for r in rows), 2),
         "comparison_plain_1p5_2p0": comparison,
         "verdict": verdict,
         "delay_study_m1": delays,

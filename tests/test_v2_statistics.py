@@ -54,12 +54,14 @@ check("power weeks helper",
 
 row = {
     "symbol": "XAUUSD", "lots": 0.01, "_spread_points": 20,
-    "_deal_costs": {"commission": -0.11, "swap": 0.0},
+    "_deal_costs": {"commission": -0.11, "swap": 0.0, "fee": 0.0,
+                    "profit_sum": 2.5, "net": 2.39, "deals": 2},
     "exit": {"net": 2.5},
 }
 stack = cost_stack(row)
-check("gross = net + spread + |commission| + |swap| (no double count)",
-      stack["gross_usd"] == round(2.5 + 0.02 + 0.11, 2)
+check("gross = profit_sum + spread once (commission already in net)",
+      stack["gross_usd"] == round(2.5 + 0.02, 2)
+      and stack["net_usd"] == 2.39
       and stack["spread_est_usd"] == 0.02, str(stack))
 row_missing = {"symbol": "XAUUSD", "lots": 0.01, "exit": {"net": 1.0}}
 stack2 = cost_stack(row_missing)

@@ -2045,14 +2045,32 @@ class Scanner:
                                     "mt5_connected": True,
                                 })
                                 _v2state.shadow_signals += 1
-                                # Auto-enable gate.
+                                # Auto-enable gate (amendment
+                                # 2026-12-16 (2)): >=20 UNIQUE
+                                # eligible signal IDs AND >=20
+                                # resolved shadow outcomes AND
+                                # invariants held AND zero errors.
+                                # Zero signals never satisfies it.
+                                _v2_ids = getattr(
+                                    _v2state, "shadow_signal_ids", None)
+                                if _v2_ids is None:
+                                    _v2state.shadow_signal_ids = _v2_ids = set()
+                                _sig_id_now = (
+                                    "practice_v2|%d|%s|%s" % (
+                                        int(_v2bar),
+                                        _pblock_v2.get("trigger") or "?",
+                                        _pblock_v2.get("direction") or "?"))
+                                _v2_ids.add(_sig_id_now)
+                                _v2_resolved = int(getattr(
+                                    _v2state, "shadow_resolved", 0) or 0)
                                 if (not getattr(
                                         config,
                                         "PRACTICE_V2_LIVE_ENABLED",
                                         False)
                                         and not _v2state.errors
-                                        and _v2state.shadow_signals
-                                        >= 30):
+                                        and len(_v2_ids) >= 20
+                                        and _v2_resolved >= 20
+                                        and _v2state.shadow_signals > 0):
                                     config.PRACTICE_V2_LIVE_ENABLED = True
                                     _flip_msg = (
                                         "PRACTICE_V2 ACTIVE (demo "

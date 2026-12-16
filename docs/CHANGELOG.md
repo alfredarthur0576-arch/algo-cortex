@@ -5,6 +5,29 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-16 — cost reconciliation + stricter auto-enable + exploratory replay
+
+Raw deal fields (675588711/669316629/675426744) confirm:
+entry commission -$0.11, exit $0, swap/fee $0; signed sums
++$1.03/+$1.44/+$7.92 vs stored exit-only nets $1.14/$1.55/
+$8.03. Past checkpoint nets excluded commission
+($0.11/trade). Checkpoint PRIMARY net is now deal-derived
+signed sum (profit+commission+swap+fee over ALL deals);
+gross = profit_sum + spread once; missing data flagged,
+never zero-filled. Regression fixture from ticket
+675588711 fails on sign flip/double-count. Auto-enable
+amendment (dated, before results): >=20 UNIQUE eligible
+IDs + >=20 resolved + invariants + zero errors; zero
+signals never qualifies. Exploratory 60d M5 replay
+(11,558 bars, past-only percentiles): 632 signals
+(10.5/day; 494 eligible = 8.2/day >> assumed 2/day),
+pullback 318 / sweep 270 / breakout 44; filters removed
+minute0 28, spike 81, dead 16, break 13 (triggered bars).
+Outcomes (24h M5 path): M15 variant avgR -0.189
+(SL359/TP133), H1 variant -0.125 (SL318/TP131) - both
+negative here; NO detector change made from this.
+Replay period marked used/excluded from promotion.
+
 ## 2026-12-16 — addendum build: measured commission, cost stack, paired/Holm/bootstrap/power, shadow-every-eligible
 
 Route untouched (ARMED, green throughout; deploy flat
