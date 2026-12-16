@@ -109,8 +109,11 @@ def v2_shadow_status(rows, now=None):
                 if last_bar is None or bt_i > last_bar:
                     last_bar = bt_i
         if lane in ("practice_v2_shadow", "practice_v2"):
+            # Unique-signal counting is ELIGIBLE-only (amendment
+            # (2)): every evaluated bar is logged, but only
+            # eligible ("opened" shadow decision) signals count.
             sid = r.get("signal_id")
-            if sid:
+            if sid and r.get("decision") == "opened":
                 if ev_ts is None or float(r.get("ts") or 0) >= ev_ts:
                     unique_signals.add(sid)
     if ev_ts is not None:
