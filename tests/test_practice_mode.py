@@ -404,24 +404,24 @@ check("fast-basket rule never closes at a net loss",
 # Basket rule: 3+ positions, $1.00 per 0.01 target / $0.70 accept.
 _mgr_b = _fresh_mgr("basket")
 _closes.clear()
-_mgr_b.evaluate([_buy(9201, 0.84), _buy(9202, 0.83),
-                 _buy(9203, 0.83)], _modify, _close, atr_h1=20.0,
+_mgr_b.evaluate([_buy(9201, 0.95), _buy(9202, 0.94),
+                 _buy(9203, 0.94)], _modify, _close, atr_h1=20.0,
                 now=NOW)
-check("basket at peak $2.50 (below $3.00 target) does not close",
+check("basket at peak (net of $0.11 commission) does not close",
       _closes == [], str(_closes))
-_mgr_b.evaluate([_buy(9201, 0.74), _buy(9202, 0.73),
-                 _buy(9203, 0.73)], _modify, _close, atr_h1=20.0,
+_mgr_b.evaluate([_buy(9201, 0.85), _buy(9202, 0.84),
+                 _buy(9203, 0.84)], _modify, _close, atr_h1=20.0,
                 now=NOW + 60)
-check("basket trailing-accept closes all 3 at $2.20 (>= $2.10)",
+check("basket trailing-accept closes all 3 (nets now net of $0.11 measured commission)",
       sorted(t for t, _ in _closes) == [9201, 9202, 9203],
       str(_closes))
 
 _mgr_b2 = _fresh_mgr("basket2")
 _closes.clear()
-_mgr_b2.evaluate([_buy(9301, 1.10), _buy(9302, 1.10),
-                  _buy(9303, 1.10)], _modify, _close, atr_h1=20.0,
+_mgr_b2.evaluate([_buy(9301, 1.21), _buy(9302, 1.21),
+                  _buy(9303, 1.21)], _modify, _close, atr_h1=20.0,
                  now=NOW)
-check("basket closes at net >= $1.00 per 0.01 lot ($3.30 total)",
+check("basket closes at net >= $1.00 per 0.01 lot net of measured commission",
       sorted(t for t, _ in _closes) == [9301, 9302, 9303],
       str(_closes))
 

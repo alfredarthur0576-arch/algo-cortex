@@ -1988,8 +1988,21 @@ class Scanner:
                                     _v2bar) != (
                                     int(_v2done) if _v2done else None):
                                 self._practice_v2_last_bar = int(_v2bar)
+                                # Every eligible signal logged with
+                                # live_blocked/blocking_cap so the
+                                # all-eligible vs would-take split is
+                                # auditable (selection bias visible).
+                                _live_blocked = not _v2verdict.get(
+                                    "eligible")
+                                _blocking_cap = (
+                                    None if _v2verdict.get("eligible")
+                                    else _v2verdict.get("stage"))
                                 _pv2log.append_decision({
                                     "bar_time": int(_v2bar),
+                                    "signal_id": "practice_v2|%d|%s|%s" % (
+                                        int(_v2bar),
+                                        _pblock_v2.get("trigger") or "?",
+                                        _pblock_v2.get("direction") or "?"),
                                     "decision": (
                                         "opened" if _v2verdict.get(
                                             "eligible") else "blocked"),
@@ -2004,6 +2017,29 @@ class Scanner:
                                                   False)
                                     else "practice_v2",
                                     "grade": _v2verdict.get("grade"),
+                                    "live_blocked": bool(_live_blocked),
+                                    "blocking_cap": _blocking_cap,
+                                    "config_snapshot": {
+                                        "logic": getattr(
+                                            config, "LIVE_LOGIC_VERSION",
+                                            ""),
+                                        "shared_max_open": getattr(
+                                            config,
+                                            "PRACTICE_SHARED_MAX_OPEN",
+                                            3),
+                                        "shared_max_daily": getattr(
+                                            config,
+                                            "PRACTICE_SHARED_MAX_DAILY_TRADES",
+                                            10),
+                                        "shared_risk_pct": getattr(
+                                            config,
+                                            "PRACTICE_SHARED_MAX_OPEN_RISK_PCT",
+                                            2.0),
+                                        "shared_loss_usd": getattr(
+                                            config,
+                                            "PRACTICE_SHARED_DAILY_LOSS_CAP_USD",
+                                            -25.0),
+                                    },
                                     "app_running": True,
                                     "route_armed": bool(route_armed),
                                     "mt5_connected": True,
@@ -2019,7 +2055,8 @@ class Scanner:
                                         >= 30):
                                     config.PRACTICE_V2_LIVE_ENABLED = True
                                     _flip_msg = (
-                                        "PRACTICE_V2 LIVE ENABLED "
+                                        "PRACTICE_V2 ACTIVE (demo "
+                                        "account, not real money) "
                                         "at %s (shadow gate passed: "
                                         "%d signals, invariants "
                                         "held, zero errors)"

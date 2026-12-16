@@ -1546,10 +1546,12 @@ MANUAL_DEMO_MAGIC = 777002
 # Commission per lot (USD), per canonical, MEASURED from demo deals
 # (data/cost_samples.csv): BTCUSDz charged $0.09 on the entry deal of
 # a 0.01-lot round trip and $0.00 on exit = $9.00/lot round trip.
-# XAUUSD has no fills yet (market closed at first sampling); its
-# zero is still an assumption pending weekday samples.
+# XAUUSDz MEASURED 2026-12-16 from MT5 deal history (14 deals):
+# -$0.11 on EVERY 0.01-lot entry deal, $0.00 on exits, swap $0.00
+# = $11.00/lot round trip. Corrects the earlier $0 assumption;
+# past checkpoint nets excluded $0.11/trade (see CHANGELOG).
 COMMISSION_PER_LOT_USD = {
-    "XAUUSD": 0.0,
+    "XAUUSD": 11.0,
     "BTCUSD": 9.0,
 }
 

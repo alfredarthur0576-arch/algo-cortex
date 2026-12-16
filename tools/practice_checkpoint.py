@@ -612,28 +612,205 @@ def load_rows():
     return rows
 
 
-def cost_summary(rows):
-    total_commission = 0.0
-    total_spread_est = 0.0
-    for row in rows:
-        lots = float(row.get("lots") or 0.01)
-        total_commission += _commission_per_lot(
-            row.get("symbol")) * lots
-        pts = row.get("_spread_points")
-        if pts is not None:
-            total_spread_est += (float(pts) * 0.001
-                                 * _contract(row.get("symbol")) * lots)
+def load_deal_costs(tickets):
+    """Read-only MT5 deal history: per-ticket commission/swap sums.
+
+    Returns {ticket: {commission, swap, deals}} or {} when MT5
+    is unavailable. Never substitutes zeros for missing data -
+    callers flag absence explicitly."""
+    out = {}
+    try:
+        import datetime as _dt
+
+        import MetaTrader5 as _mt5
+
+        _mt5.initialize()
+        frm = _dt.datetime(2026, 12, 1, tzinfo=_dt.timezone.utc)
+        to = _dt.datetime.now(_dt.timezone.utc)
+        deals = _mt5.history_deals_get(frm, to) or []
+        _mt5.shutdown()
+    except Exception:
+        return out
+    for d in deals:
+        pid = int(getattr(d, "position_id", 0) or 0)
+        if pid not in tickets:
+            continue
+        acc = out.setdefault(pid, {"commission": 0.0, "swap": 0.0,
+                                   "deals": 0})
+        acc["commission"] += float(getattr(d, "commission", 0) or 0)
+        acc["swap"] += float(getattr(d, "swap", 0) or 0)
+        acc["deals"] += 1
+    return out
+
+
+def cost_stack(row):
+    """Gross derivation without double-counting spread.
+
+    broker_net already embeds spread (fills at bid/ask) and,
+    for MT5 position profit, excludes commission (charged
+    per deal separately). gross = net + spread_est
+    + |commission| + |swap|. Missing inputs are FLAGGED,
+    never treated as zero."""
+    net = float((row.get("exit") or {}).get("net") or 0)
+    lots = float(row.get("lots") or 0.01)
+    pts = row.get("_spread_points")
+    spread_est = (float(pts) * 0.001
+                  * _contract(row.get("symbol")) * lots) \
+        if pts is not None else None
+    dc = row.get("_deal_costs") or {}
+    # MT5 commission/swap are negative numbers (costs).
+    commission_actual = dc.get("commission")
+    swap_actual = dc.get("swap")
+    commission_table = -(_commission_per_lot(row.get("symbol")) * lots)
+    flags = []
+    if pts is None:
+        flags.append("spread_missing")
+    if commission_actual is None:
+        flags.append("commission_missing_using_table")
+        commission_use = commission_table
+    else:
+        commission_use = float(commission_actual)
+    if swap_actual is None:
+        flags.append("swap_missing_treated_0_flagged")
+        swap_use = 0.0
+    else:
+        swap_use = float(swap_actual)
+    gross = None
+    if spread_est is not None:
+        gross = round(net + spread_est
+                      - commission_use - swap_use, 2)
     return {
-        "commission_usd": round(total_commission, 2),
-        "spread_estimate_usd": round(total_spread_est, 2),
-        "note": ("broker net is swap-inclusive; commission above is "
-                 "the measured per-lot table (XAU $0). Spread "
-                 "estimate is the entry spread cost already "
-                 "inside fill prices, shown for transparency."),
+        "broker_net_usd": round(net, 2),
+        "spread_est_usd": (round(spread_est, 2)
+                           if spread_est is not None else None),
+        "commission_usd": round(abs(commission_use), 2),
+        "commission_source": ("deal_history"
+                              if commission_actual is not None
+                              else "config_table"),
+        "swap_usd": round(abs(swap_use), 2),
+        "gross_usd": gross,
+        "flags": flags,
     }
 
 
+def cost_summary(rows):
+    stacks = [cost_stack(r) for r in rows]
+    commission = sum(s["commission_usd"] for s in stacks)
+    spread = sum(s["spread_est_usd"] or 0 for s in stacks
+                 if s["spread_est_usd"] is not None)
+    swap = sum(s["swap_usd"] for s in stacks)
+    gross_sum = sum(s["gross_usd"] for s in stacks
+                    if s["gross_usd"] is not None)
+    flagged = sum(1 for s in stacks if s["flags"])
+    return {
+        "commission_usd": round(commission, 2),
+        "spread_estimate_usd": round(spread, 2),
+        "swap_usd": round(swap, 2),
+        "gross_usd": round(gross_sum, 2),
+        "flagged_rows": flagged,
+        "note": ("gross = broker_net + spread_est + |commission| "
+                 "+ |swap| (spread already inside fills, added "
+                 "back once - never double-counted). Missing "
+                 "inputs are flagged, not zero-filled."),
+    }
+
+
+def holm_adjust(pvalues):
+    """Holm-Bonferroni adjusted p-values (dict in -> dict out)."""
+    items = sorted((pvalues or {}).items(), key=lambda kv: kv[1])
+    m = len(items)
+    out = {}
+    running = 0.0
+    for i, (key, p) in enumerate(items):
+        adj = min(1.0, (m - i) * float(p))
+        running = max(running, adj)
+        out[key] = round(min(1.0, running), 6)
+    return out
+
+
+def _norm_cdf(z):
+    import math
+
+    return 0.5 * (1.0 + math.erf(z / math.sqrt(2.0)))
+
+
+def paired_variant_stats(pairs, seed=20261216, n_boot=5000):
+    """Paired variant comparison with day-cluster bootstrap.
+
+    pairs: [{day, r_a, r_b}] identical-signal outcomes.
+    Returns mean diff (a-b), bootstrap CI, naive p, sigma,
+    and power n for delta 0.10R / 0.05R at measured sigma."""
+    import math
+    import random
+
+    diffs = [float(p["r_a"]) - float(p["r_b"]) for p in pairs
+             if p.get("r_a") is not None and p.get("r_b") is not None]
+    if len(diffs) < 3:
+        return {"n": len(diffs), "mean_diff_r": None,
+                "ci95": None, "p_naive": None, "sigma_diff_r": None,
+                "power": {"delta_0_10R": None, "delta_0_05R": None}}
+    mean_d = sum(diffs) / len(diffs)
+    var = (sum((x - mean_d) ** 2 for x in diffs)
+           / max(1, len(diffs) - 1))
+    sigma = math.sqrt(var)
+    # naive paired t p (normal approx)
+    if sigma > 0:
+        z = mean_d / (sigma / math.sqrt(len(diffs)))
+        p_naive = 2 * (1 - _norm_cdf(abs(z)))
+    else:
+        p_naive = 1.0
+    # day-cluster bootstrap
+    by_day = {}
+    for p in pairs:
+        if p.get("r_a") is None or p.get("r_b") is None:
+            continue
+        by_day.setdefault(str(p.get("day") or "?"), []).append(
+            float(p["r_a"]) - float(p["r_b"]))
+    days = list(by_day)
+    rng = random.Random(seed)
+    boot = []
+    for _ in range(int(n_boot)):
+        picked = [rng.choice(days) for _ in days]
+        vals = [d for day in picked for d in by_day[day]]
+        boot.append(sum(vals) / len(vals))
+    boot.sort()
+    ci = [round(boot[int(0.025 * len(boot))], 4),
+          round(boot[min(len(boot) - 1, int(0.975 * len(boot)))], 4)]
+
+    def _n_needed(delta):
+        if sigma <= 0 or delta <= 0:
+            return None
+        return int(math.ceil(((1.96 + 0.84) * sigma / delta) ** 2))
+
+    # Weeks at measured rates are filled by caller.
+    return {
+        "n": len(diffs),
+        "mean_diff_r": round(mean_d, 4),
+        "ci95_day_cluster": ci,
+        "p_naive": round(p_naive, 6),
+        "sigma_diff_r": round(sigma, 4),
+        "power": {"delta_0_10R": _n_needed(0.10),
+                  "delta_0_05R": _n_needed(0.05)},
+    }
+
+
+def power_weeks(n_needed, signals_per_day):
+    if n_needed is None or not signals_per_day:
+        return None
+    return round(n_needed / float(signals_per_day) / 5.0, 2)
+
+
 def build_report(rows, bars, m1_bars=None):
+    # Attach actual per-deal commission/swap (read-only MT5).
+    try:
+        _tickets = {int(r.get("ticket") or 0) for r in (rows or [])}
+        _deal_costs = load_deal_costs(_tickets)
+        for _r in rows or []:
+            _dc = _deal_costs.get(int(_r.get("ticket") or 0))
+            if _dc is not None:
+                _r["_deal_costs"] = _dc
+    except Exception:
+        pass
     stats = stats_for(rows)
     _bucket_avgs = {}
     for _r in rows or []:
@@ -731,6 +908,10 @@ def build_report(rows, bars, m1_bars=None):
         },
         "_rows": rows,
         "costs": cost_summary(rows),
+        "net_after_actual_commission_usd": round(sum(
+            float((r.get("exit") or {}).get("net") or 0)
+            + float((r.get("_deal_costs") or {}).get("commission") or 0)
+            for r in rows), 2),
         "comparison_plain_1p5_2p0": comparison,
         "verdict": verdict,
         "delay_study_m1": delays,

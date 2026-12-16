@@ -297,6 +297,45 @@ variant often would not. Not applied: Friday weekend
 flatten remains the only forced flatten. Revisit at the
 30-trade checkpoint with live gap data.
 
+## Dated amendment 2026-12-16 — evaluation criteria (BEFORE results)
+
+Recorded before examining any practice_v2 shadow results
+(none logged yet at amendment time). Owner-approved.
+
+1. **Primary comparison (paired, identical signals):**
+   v2 variant (a) 1.5×/3.0×ATR(M15) vs (b) 1.5×/3.0×
+   ATR(H1) on the *same* shadow signals. Primary metric:
+   mean paired ΔR (a−b). Secondary: stop-out share,
+   net after actual costs (spread inside fills +
+   per-deal commission + swap + signed slippage).
+2. **Family for correction:** {variant comparison} ×
+   {3 triggers} × {grades B, A} as tested — Holm–Bonferroni
+   across the declared family at α=0.05. No criterion
+   added after seeing results without a new amendment.
+3. **Uncertainty:** day-cluster block bootstrap (blocks =
+   UTC days, 5,000 resamples, seed 20261216) for ΔR CIs.
+4. **Power:** σ(ΔR) measured from paired shadow
+   differences (never assumed). Promotion threshold
+   **ΔR = 0.10R (≈$2.60 at a $26 stop)**; also report
+   n/weeks for 0.05R. Weeks use *measured* signal rates
+   (eligible signals/day and closed trades/day, both
+   lanes separately). Formula: n = ((z.975+z.80)·σ/δ)²,
+   two-sided α=0.05, power 0.80.
+5. **Cost accounting:** broker net embeds spread;
+   gross = net + spread_est + |commission| + |swap|
+   (components shown separately, never zero-filled when
+   missing — flagged). XAUUSDz measured commission:
+   −$0.11 per 0.01 lot on entry deals (2026-12-14/15
+   deal history), swap $0.00 — config corrected to
+   $11.00/lot; past checkpoint nets excluded it and are
+   recomputed.
+6. **Selection transparency:** every eligible v2 signal
+   logged with `live_blocked`/`blocking_cap`; results
+   reported (a) all-eligible and (b) live-would-take-only.
+7. **Identity:** stable signal/setup IDs; config snapshot
+   (version, params, caps) stored with each signal/trade;
+   duplicate-record detection on (signal_id, ticket).
+
 ## Open decisions for owner confirmation
 
 1. Initial stop/target **1.5×/3.0×ATR(M15)** (RR 2.0) —

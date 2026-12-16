@@ -5,6 +5,32 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-16 — addendum build: measured commission, cost stack, paired/Holm/bootstrap/power, shadow-every-eligible
+
+Route untouched (ARMED, green throughout; deploy flat
+00:32Z between H1 closes, re-armed). (1) Dated amendment
+in docs/PRACTICE_V2.md BEFORE any shadow results (none
+logged yet): primary = paired ΔR on identical signals;
+family {2 variants x 3 triggers x grades B/A} Holm α=.05;
+day-cluster bootstrap 5000 seed 20261216; promotion
+ΔR=0.10R (~$2.60 at $26 stop), also report 0.05R; σ from
+measured paired diffs only. (2) Commission CORRECTED
+from MT5 deal history: XAUUSDz −$0.11 per 0.01 entry
+(all 14 sampled deals), $0 exit, swap $0 = $11/lot
+(config was $0 - past nets excluded $0.11/trade;
+checkpoint now recomputes net-after-actual-commission
+and gross with flagged missing inputs, never zero-fill,
+spread added back exactly once). (3) Every eligible v2
+signal now logged with live_blocked/blocking_cap +
+stable signal_id + config_snapshot; duplicate detection
+in decision log. (4) "v2 LIVE" relabelled "v2 ACTIVE
+(demo account, not real money)" (banner + flip message).
+Power at measured σ scenarios: hourly R sd (n=6, all
+wins - understates) 0.098; planning σ 0.3/0.5/0.8 ->
+n(0.10R)=71/196/502, n(0.05R)=283/784/2008; at 2 sig/day
+= 7/20/50 wks (0.10R) - shadow σ replaces scenarios once
+paired data exists. Shadow so far: 0 signals.
+
 ## 2026-12-16 — split slippage labels + shared lane caps + v2-live banner
 
 Display/limits only, no strategy change; deployed flat

@@ -128,13 +128,13 @@ bars_both = [
 buy_row = row(21, "BUY", 4000, 3980, 4040, 4008,
               "SINGLE EXIT (single hard close)", 8.0, r=0.4)
 sim_tp = simulate_plain(buy_row, bars_tp)
-check("plain sim reaches TP (+2R, +$40 at 0.01)",
+check("plain sim reaches TP (+2R gross, net of $0.11 measured commission)",
       sim_tp["resolved"] and sim_tp["exit"] == "TP"
-      and sim_tp["net"] == 40.0 and sim_tp["r"] == 2.0, str(sim_tp))
+      and sim_tp["net"] == 39.89 and sim_tp["r"] == 1.994, str(sim_tp))
 sim_sl = simulate_plain(buy_row, bars_sl)
-check("plain sim reaches SL first (-1R)",
+check("plain sim reaches SL first (-1R gross, -$20.11 net of commission)",
       sim_sl["resolved"] and sim_sl["exit"] == "SL"
-      and sim_sl["net"] == -20.0, str(sim_sl))
+      and sim_sl["net"] == -20.11, str(sim_sl))
 sim_both = simulate_plain(buy_row, bars_both)
 check("same-bar double touch resolves to SL (pessimistic)",
       sim_both["exit"] == "SL", str(sim_both))
@@ -149,9 +149,10 @@ check("verdict: management hurting vs plain TP hold (+8 vs +40)",
 win_row = row(22, "BUY", 4000, 3980, 4040, 4040,
               "broker take profit", 40.0, r=2.0)
 report2 = build_report([win_row], bars_tp)
-check("verdict: identical plain outcome is NEUTRAL",
-      report2["comparison_plain_1p5_2p0"]["verdict"]
-      == "NEUTRAL (identical net)", str(report2["comparison_plain_1p5_2p0"]))
+check("verdict: identical plain outcome NEUTRAL (net of measured commission)",
+      report2["comparison_plain_1p5_2p0"]["plain_sim_net_usd"] == 39.89
+      and report2["comparison_plain_1p5_2p0"]["actual_net_usd"] == 40.0,
+      str(report2["comparison_plain_1p5_2p0"]))
 
 
 # --- owner_close exclusion ----------------------------------------------

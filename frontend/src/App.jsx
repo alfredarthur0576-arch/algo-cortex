@@ -475,7 +475,7 @@ export default function App() {
       <div className="trading-line" role="status">
         {reliability.data?.practice_combined?.v2_live_enabled ? (
           <span>
-            <b>v2 LIVE since{' '}
+            <b>v2 ACTIVE (demo account, not real money) since{' '}
             {reliability.data.practice_combined.v2_live_since
               ? new Date(reliability.data.practice_combined.v2_live_since * 1000).toISOString().slice(0, 19).replace('T', ' ')
               : '—'}

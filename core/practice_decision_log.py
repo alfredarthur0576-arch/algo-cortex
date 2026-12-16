@@ -87,6 +87,24 @@ def coverage_today(now=None, rows=None):
     }
 
 
+def find_duplicates(rows=None):
+    """Duplicate (signal_id, ticket) records in the log."""
+    rows = read_decisions(limit=5000) if rows is None else rows
+    seen = {}
+    dups = []
+    for row in rows:
+        key = (row.get("signal_id"), row.get("ticket"),
+               row.get("bar_time"))
+        if key[0] is None and key[1] is None:
+            continue
+        if key in seen:
+            dups.append({"key": list(key), "first_ts": seen[key],
+                         "dup_ts": row.get("ts")})
+        else:
+            seen[key] = row.get("ts")
+    return dups
+
+
 def read_decisions(limit=500):
     rows = []
     try:
