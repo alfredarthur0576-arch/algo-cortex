@@ -5,6 +5,34 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-16 — net-after-costs reporting audit (reporting only, no live change)
+
+Owner directive: judge on realised net after spread,
+commission, swap, slippage; never gross; tiny samples
+prove nothing; no rule changes without consistent
+out-of-sample net improvement within existing risk rules.
+Findings: MiG chat had no frequency/risk-seeking logic
+(read-only reporter + gated manual orders) but its
+report/week lines said bare "net" without stating costs;
+checkpoint bucket slippage used ABSOLUTE values, which
+mislabelled favourable fills as costs. Fixes (reporting
+text + checkpoint math only; no strategy, gate, lot, SL/TP
+or risk change; no deploy needed for the tool):
+slippage convention trigger_net - actual_net everywhere
+(positive=cost, negative=favourable); bucket rows now
+show n, signed total/avg, abs avg (separate field),
+favourable/unfavourable/zero counts, avg delay, avg
+realised win, signed+abs % of avg win. Live giveback
+bucket: signed +$0.11 total (avg $0.037, 2.75% of avg
+win) vs abs avg $0.103 (7.67%) - the old absolute-only
+number overstated cost by hiding the favourable fill.
+MiG report/week wording now states net-after-costs +
+tiny-sample caution. Current sample: 4 software closes
+(1 favourable, 1 zero, 2 costs) - explicitly too small
+for any conclusion. Evidence needed before any behaviour
+change: >=30 closed per lane, walk-forward/OOS net
+expectancy with realistic costs, drawdown within rules.
+
 ## 2026-12-15 — slippage measurement (tool only, no live change, no deploy)
 
 Checkpoint gains per-trade software-close measurements

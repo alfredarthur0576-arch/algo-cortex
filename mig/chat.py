@@ -703,7 +703,9 @@ def _week_reply(status):
 
     return (
         "Last 7 days (paper book): %s closed, %s win(s), %s loss(es), "
-        "net %s."
+        "net after costs %s. Judged on realised net after spread, "
+        "commission, swap and slippage — never gross — and small "
+        "samples prove nothing; more trades never justify more risk."
         % (week.get("closed", 0), week.get("wins", 0),
            week.get("losses", 0), _num(week.get("net"))))
 
@@ -849,11 +851,15 @@ def _report_reply(status):
         head = "0 closed, no result yet"
 
     return (
-        "Session report since %s: %s. Open: %s, floating %s. "
+        "Session report since %s: %s (net is realised after spread, "
+        "commission, swap and slippage; %s closed is a tiny sample "
+        "unless the count is large — no rule changes on tiny "
+        "samples). Open: %s, floating %s. "
         "Balance %s, equity %s. %s scan(s) this process, %s opened."
         % (
             report.get("since") or "the process started",
             head,
+            closed,
             report.get("open", 0),
             _num(report.get("floating")),
             _num(report.get("balance")),

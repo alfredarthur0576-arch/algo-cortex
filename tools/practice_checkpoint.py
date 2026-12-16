@@ -659,7 +659,10 @@ def build_report(rows, bars, m1_bars=None):
                 "ticket": row.get("ticket"),
                 "bucket": classify_exit(row), **meas,
             })
-    # Bucket slippage as % of bucket average win + trigger-price net.
+    # Bucket slippage: SIGNED convention trigger_net - actual_net
+    # (positive = fill cost profit; negative = fill was better
+    # than the trigger evaluation). Absolute values are reported
+    # separately and never labelled as a cost.
     _bucket_slip = {}
     for sc in soft_closes:
         _bucket_slip.setdefault(sc["bucket"], []).append(sc)
@@ -669,15 +672,26 @@ def build_report(rows, bars, m1_bars=None):
                 for r in rows if classify_exit(r) == bucket
                 and float((r.get("exit") or {}).get("net") or 0) > 0]
         avg_win = (sum(wins) / len(wins)) if wins else 0.0
-        avg_slip = (sum(abs(s["slippage_usd"] or 0) for s in items)
-                    / len(items))
+        signed = [float(s["slippage_usd"] or 0) for s in items]
+        signed_total = round(sum(signed), 2)
+        signed_avg = round(sum(signed) / len(signed), 3)
+        abs_avg = round(sum(abs(x) for x in signed) / len(signed), 3)
         bucket_slippage[bucket] = {
             "n": len(items),
-            "avg_slippage_usd": round(avg_slip, 3),
-            "avg_slippage_pct_of_avg_win": (
-                round(avg_slip / avg_win * 100.0, 2) if avg_win else None),
+            "signed_total_usd": signed_total,
+            "signed_avg_usd": signed_avg,
+            "avg_abs_slippage_usd": abs_avg,
+            "favourable_fills": sum(1 for x in signed if x < 0),
+            "unfavourable_fills": sum(1 for x in signed if x > 0),
+            "zero_fills": sum(1 for x in signed if x == 0),
+            "signed_pct_of_avg_win": (
+                round(signed_avg / avg_win * 100.0, 2) if avg_win else None),
+            "abs_pct_of_avg_win": (
+                round(abs_avg / avg_win * 100.0, 2) if avg_win else None),
             "avg_delay_s": round(
                 sum(s["delay_s"] or 0 for s in items) / len(items), 3),
+            "avg_realised_win_usd": round(avg_win, 2) if wins else None,
+            "convention": "slippage = trigger_net - actual_net; positive=cost, negative=favourable",
         }
     net_at_trigger = round(sum(
         s["trigger_net_usd"] or 0 for s in soft_closes), 2)
@@ -806,8 +820,18 @@ def _print(report):
               % (sc["ticket"], sc["bucket"], sc["delay_s"],
                  sc["trigger_net_usd"], sc["actual_net_usd"],
                  sc["slippage_usd"], sc["slippage_r"]))
-    print("Bucket slippage (pct of bucket avg win): %s"
-          % json.dumps(report.get("bucket_slippage") or {}))
+    print("Bucket slippage (signed trigger-actual; +=cost, -=favourable):")
+    for _b, _bs in sorted((report.get("bucket_slippage") or {}).items()):
+        print("  %-24s n=%s signed_total $%s signed_avg $%s "
+              "abs_avg $%s fav=%s unfav=%s zero=%s delay=%ss "
+              "avg_win $%s signed %%win %s abs %%win %s"
+              % (_b, _bs.get("n"), _bs.get("signed_total_usd"),
+                 _bs.get("signed_avg_usd"), _bs.get("avg_abs_slippage_usd"),
+                 _bs.get("favourable_fills"), _bs.get("unfavourable_fills"),
+                 _bs.get("zero_fills"), _bs.get("avg_delay_s"),
+                 _bs.get("avg_realised_win_usd"),
+                 _bs.get("signed_pct_of_avg_win"),
+                 _bs.get("abs_pct_of_avg_win")))
     print("Net if exits filled at trigger price: $%s vs actual "
           "(software closes) $%s"
           % (report.get("net_at_trigger_price_usd"),
