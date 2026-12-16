@@ -275,9 +275,10 @@ opened3 = [{"ticket": 101 + i, "strategy_version": "practice",
 open_positions = [{"ticket": 101 + i} for i in range(3)]
 capped = practice_lane.evaluate(ANALYSIS, opened3, open_positions,
                                 now=NOW)
-check("3 open practice positions hit the open cap",
+check("3 open practice positions hit the (shared) open cap",
       capped.get("eligible") is False
-      and capped.get("stage") == "open_cap", str(capped))
+      and capped.get("stage") in ("open_cap", "shared_cap"),
+      str(capped))
 
 hour_open = [{"ticket": 201, "strategy_version": "practice",
               "opened_at": NOW - 60}]  # same UTC clock hour as NOW
@@ -295,9 +296,10 @@ day_open = [{"ticket": 300 + i, "strategy_version": "practice",
 _next_hour = day_start + 36000 + 1830
 day_result = practice_lane.evaluate(ANALYSIS, day_open, [],
                                     now=_next_hour)
-check("10 practice trades today hit the daily cap",
+check("10 practice trades today hit the (shared) daily cap",
       day_result.get("eligible") is False
-      and day_result.get("stage") == "daily_cap", str(day_result))
+      and day_result.get("stage") in ("daily_cap", "shared_cap"),
+      str(day_result))
 
 config.PRACTICE_PARAMS_CONFIRMED = _saved_conf
 

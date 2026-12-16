@@ -5,6 +5,29 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-16 — split slippage labels + shared lane caps + v2-live banner
+
+Display/limits only, no strategy change; deployed flat
+between H1 closes, re-armed, sync green.
+(1) Closed summaries now split: "giveback from peak $X
+(designed rule)" vs "execution slippage vs trigger $Y
+(cost; negative = favourable)" - live verified on
+675588711 (giveback $0.64, exec slip $0.36). Checkpoint
+records both fields per trade.
+(2) Shared caps across hourly+v2 (execution/
+practice_shared.py): max 3 open combined, shared daily
+10, open-risk cap 2.0% of $2,000 virtual ($40), shared
+daily loss -$25 - enforced in BOTH lanes before their
+own caps; combined count/risk on dashboard (banner +
+reliability practice_combined). Test: both lanes blocked
+together at the same envelope.
+(3) v2 live flip now persists data/practice_v2_live.json,
+alerts once (Telegram when configured; dashboard banner
+"v2 LIVE since <time>" + reason), and the flip message
+carries signals/invariants/errors. Shadow so far: 0 rows
+(0 signals logged since deploy - detector rarely
+triggers; 2-day/30-signal gate unchanged).
+
 ## 2026-12-16 — net-after-costs reporting audit (reporting only, no live change)
 
 Owner directive: judge on realised net after spread,

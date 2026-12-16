@@ -2018,13 +2018,48 @@ class Scanner:
                                         and _v2state.shadow_signals
                                         >= 30):
                                     config.PRACTICE_V2_LIVE_ENABLED = True
-                                    print(
-                                        "  PRACTICE_V2 LIVE ENABLED "
-                                        "(shadow gate passed: %d "
-                                        "signals, invariants held, "
-                                        "zero errors)"
-                                        % _v2state.shadow_signals,
-                                        flush=True)
+                                    _flip_msg = (
+                                        "PRACTICE_V2 LIVE ENABLED "
+                                        "at %s (shadow gate passed: "
+                                        "%d signals, invariants "
+                                        "held, zero errors)"
+                                        % (time.strftime(
+                                            "%Y-%m-%d %H:%M:%SZ",
+                                            time.gmtime()),
+                                           _v2state.shadow_signals))
+                                    print("  " + _flip_msg, flush=True)
+                                    try:
+                                        import json as _json_flip
+                                        import os as _os_flip
+
+                                        _flip_path = _os_flip.path.join(
+                                            str(getattr(
+                                                config, "DATA_DIR",
+                                                "data")),
+                                            "practice_v2_live.json")
+                                        _os_flip.makedirs(
+                                            _os_flip.path.dirname(
+                                                _flip_path),
+                                            exist_ok=True)
+                                        with open(_flip_path, "w",
+                                                  encoding="utf-8") as _fh:
+                                            _json_flip.dump({
+                                                "live_since": time.time(),
+                                                "shadow_signals": (
+                                                    _v2state.shadow_signals),
+                                                "errors": 0,
+                                                "message": _flip_msg,
+                                            }, _fh)
+                                    except Exception:
+                                        pass
+                                    try:
+                                        from core.reliability import (
+                                            get_reliability)
+
+                                        get_reliability(
+                                        ).alerter.alert_health(_flip_msg)
+                                    except Exception:
+                                        pass
                             if (_v2verdict.get("eligible")
                                     and getattr(
                                         config,

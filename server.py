@@ -1244,15 +1244,22 @@ def _exit_summary_for(row, audit_reason=None, peak_usd=None):
     net = float(((row or {}).get("exit") or {}).get("net") or 0)
     who = "broker" if bucket in ("broker TP", "broker SL") else "MiG"
     if bucket == "single giveback":
-        peak_txt = ("peak +%s, " % ("$%.2f" % float(peak_usd))
-                    if peak_usd is not None else "")
+        if peak_usd is not None:
+            giveback = round(float(peak_usd) * 0.30, 2)
+            exec_slip = round(float(peak_usd) * 0.70 - net, 2)
+            return (
+                "closed by MiG: single trailing giveback, "
+                "peak +$%.2f, closed at %s; giveback from peak "
+                "$%.2f (designed rule); execution slippage vs "
+                "trigger $%.2f (cost; negative = favourable)"
+                % (float(peak_usd),
+                   ("+$%.2f" % net) if net >= 0
+                   else ("-$%.2f" % abs(net)),
+                   giveback, exec_slip))
         return (
-            "closed by MiG: single trailing giveback, %sclosed "
-            "at %s%s" % (peak_txt, ("+$%.2f" % net) if net >= 0
-                        else ("-$%.2f" % abs(net)),
-                        "" if peak_usd is None else
-                        ", slippage $%.2f" % max(
-                            0.0, float(peak_usd) - net)))
+            "closed by MiG: single trailing giveback, closed "
+            "at %s" % (("+$%.2f" % net) if net >= 0
+                      else ("-$%.2f" % abs(net))))
     labels = {
         "broker TP": "closed by broker: take-profit backstop hit",
         "broker SL": "closed by broker: stop-loss backstop hit",
@@ -2485,6 +2492,52 @@ def _reliability_payload():
             _read_outages(), days=7)
     except Exception as error:
         payload["uptime"] = {"error": str(error)}
+
+    try:
+        from execution.practice_shared import shared_caps as _shared_rel
+
+        _opened_rel = []
+        try:
+            from execution.mt5_autopilot import get_route as _get_route_rel
+
+            _opened_rel = (
+                _get_route_rel().ledger.state.get("opened") or [])
+        except Exception:
+            _opened_rel = []
+        _book_rel = _mt5_readonly_book()
+        _pos_rel = (_book_rel.get("positions") or []) \
+            if _book_rel.get("ok") else []
+        _ok_rel, _why_rel, _counts_rel = _shared_rel(
+            _opened_rel, _pos_rel)
+        payload["practice_combined"] = {
+            "counts": _counts_rel,
+            "allowed": bool(_ok_rel),
+            "reason": _why_rel,
+            "v2_live_since": None,
+            "v2_live_message": None,
+        }
+        try:
+            import json as _json_v2live
+            import os as _os_v2live
+
+            _flip_p = _os_v2live.path.join(
+                str(getattr(config, "DATA_DIR", "data")),
+                "practice_v2_live.json")
+            if _os_v2live.path.exists(_flip_p):
+                with open(_flip_p, encoding="utf-8") as _fh:
+                    _flip_data = _json_v2live.load(_fh)
+                payload["practice_combined"]["v2_live_since"] = (
+                    _flip_data.get("live_since"))
+                payload["practice_combined"]["v2_live_message"] = (
+                    _flip_data.get("message"))
+                payload["practice_combined"]["v2_shadow_signals"] = (
+                    _flip_data.get("shadow_signals"))
+        except Exception:
+            pass
+        payload["practice_combined"]["v2_live_enabled"] = bool(
+            getattr(config, "PRACTICE_V2_LIVE_ENABLED", False))
+    except Exception as error:
+        payload["practice_combined"] = {"error": str(error)}
 
     try:
         from core import practice_decision_log as _pdl3

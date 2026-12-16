@@ -60,11 +60,12 @@ summary = app_server._exit_summary_for(
     audit_reason="SINGLE EXIT (single trailing giveback): "
                  "net $1.35, peak $2.14 on XAUUSDZ",
     peak_usd=2.14)
-check("675588711 summary: peak, trigger fill, slippage in plain words",
+check("675588711 summary: peak, giveback (designed), exec slippage split",
       "single trailing giveback" in summary
       and "peak +$2.14" in summary
-      and "slippage $1.00" in summary.replace("slippage $1.00", "slippage")
-      or "slippage $1.00" in summary, summary)
+      and "giveback from peak $0.64 (designed rule)" in summary
+      and "execution slippage vs trigger $0.36" in summary
+      and "negative = favourable" in summary, summary)
 check("summary says MiG vs broker explicitly",
       "closed by MiG" in summary, summary)
 

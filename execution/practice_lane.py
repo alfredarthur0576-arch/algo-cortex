@@ -199,6 +199,22 @@ def evaluate(analysis, opened, broker_positions, now=None):
                     "to tighten inside the H1-close window."
                     % (pips, cap, group))}
 
+    # 5b. Shared caps across lanes (hourly + v2 combined).
+    try:
+        from execution.practice_shared import shared_caps as _shared
+
+        _ok_shared, _why_shared, _shared_counts = _shared(
+            opened, broker_positions,
+            realised_today=float(
+                analysis.get("_shared_realised_today") or 0.0),
+            now=now)
+        counts.update(_shared_counts)
+        if not _ok_shared:
+            return {**base, "stage": "shared_cap",
+                    "reason": _why_shared}
+    except Exception:
+        pass
+
     # 6. Practice caps: open count, clock-hour, daily.
     max_open = int(getattr(config, "PRACTICE_MAX_OPEN", 3))
     if counts["open"] >= max_open:

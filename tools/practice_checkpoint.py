@@ -438,6 +438,9 @@ def trigger_fill_measure(row, audit_events):
         "peak_usd": peak,
         "actual_net_usd": actual_net,
         "slippage_usd": slip,
+        "giveback_from_peak_usd": (
+            round(float(peak) * 0.30, 2) if peak is not None else None),
+        "execution_slippage_vs_trigger_usd": slip,
         "slippage_r": (round(slip / risk_usd, 4)
                        if slip is not None and risk_usd else None),
         "trigger_price_implied_net_usd": trig_net,

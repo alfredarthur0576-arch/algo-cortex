@@ -173,6 +173,20 @@ def evaluate_v2(analysis, opened, broker_positions, now=None,
                       "Fix: resumes next UTC day."
                       % (realised, realised / VIRTUAL_BASIS * 100))
 
+    # Shared caps across lanes (hourly + v2 combined).
+    try:
+        from execution.practice_shared import shared_caps as _shared_v2
+
+        _ok_s2, _why_s2, _counts_s2 = _shared_v2(
+            opened, broker_positions,
+            realised_today=float(
+                analysis.get("_shared_realised_today")
+                or realised), now=now)
+        if not _ok_s2:
+            return refuse("shared_cap", _why_s2)
+    except Exception:
+        pass
+
     max_open = int(getattr(config, "PRACTICE_V2_MAX_OPEN", 3))
     open_now = [p for p in (broker_positions or [])
                 if int(p.get("ticket") or 0) in {

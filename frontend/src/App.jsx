@@ -473,6 +473,19 @@ export default function App() {
         )}
       </div>
       <div className="trading-line" role="status">
+        {reliability.data?.practice_combined?.v2_live_enabled ? (
+          <span>
+            <b>v2 LIVE since{' '}
+            {reliability.data.practice_combined.v2_live_since
+              ? new Date(reliability.data.practice_combined.v2_live_since * 1000).toISOString().slice(0, 19).replace('T', ' ')
+              : '—'}
+            </b>
+            {' '}· combined practice open{' '}
+            {reliability.data.practice_combined.counts?.open ?? '—'}/
+            {reliability.data.practice_combined.counts?.max_open ?? 3}
+            {' · '}
+          </span>
+        ) : null}
         {tradingLine}
         {reliability.data?.market_session && reliability.data.market_session.open === false ? (
           <span>
