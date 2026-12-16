@@ -842,12 +842,17 @@ def owner_close_summary():
             continue
         reason = str(((r.get("exit") or {}).get("reason") or "")).lower()
         if r.get("tag") == "owner_close" or "owner_close" in reason:
+            _src = str(r.get("source") or "")
             out.append({
                 "ticket": r.get("ticket"),
                 "symbol": r.get("symbol"),
                 "direction": r.get("direction"),
                 "net": (r.get("exit") or {}).get("net"),
                 "time": (r.get("exit") or {}).get("time"),
+                "origin": ("MiG-opened (hourly lane)"
+                           if _src == "bot" else
+                           "manual (terminal)" if _src == "manual"
+                           else _src or "unknown"),
             })
     return {
         "count": len(out),
@@ -888,6 +893,96 @@ def v2_shadow_summary():
                  "(reliability practice_v2_shadow); evidence "
                  "starts at the detector-fix deployment"),
     }
+
+
+def _view_stats(view_rows):
+    nets = [_primary_net(r) for r in view_rows]
+    wins = [x for x in nets if x > 0]
+    losses = [x for x in nets if x < 0]
+    return {
+        "n": len(view_rows),
+        "wins": len(wins), "losses": len(losses),
+        "avg_win_usd": round(sum(wins) / len(wins), 2) if wins else None,
+        "avg_loss_usd": (round(sum(losses) / len(losses), 2)
+                         if losses else None),
+        "net_usd": round(sum(nets), 2),
+    }
+
+
+def three_views(lane_rows):
+    """Three-view table (2026-12-16 reporting fix):
+    (a) lane-resolved only; (b) + MiG-opened owner closes at
+    realised P&L; (c) all-in account incl. manual tickets.
+    Nets are deal-derived where deals are readable."""
+    root = getattr(config, "DATA_DIR", None) or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "data")
+    try:
+        with open(os.path.join(str(root), "trade_reviews.json"),
+                  encoding="utf-8") as fh:
+            reviews = json.load(fh)
+    except Exception:
+        reviews = []
+    reviews = [r for r in reviews
+               if isinstance(r, dict) and r.get("status") == "closed"]
+
+    def _is_owner_close(r):
+        reason = str(((r.get("exit") or {}).get("reason") or "")).lower()
+        return r.get("tag") == "owner_close" or "owner_close" in reason
+
+    bot_owner = [r for r in reviews
+                 if _is_owner_close(r) and r.get("source") == "bot"]
+    all_closed = list(reviews)
+    view_b = list(lane_rows) + bot_owner
+    _lane_keys = {r.get("key") for r in lane_rows}
+    view_c = list(lane_rows) + [r for r in all_closed
+                                if r.get("key") not in _lane_keys]
+    # attach deal costs once for every ticket in B/C extras
+    extra_tickets = {int(r.get("ticket") or 0)
+                     for r in view_b + view_c if r.get("ticket")}
+    try:
+        costs = load_deal_costs(extra_tickets)
+    except Exception:
+        costs = {}
+    for r in view_b + view_c:
+        dc = costs.get(int(r.get("ticket") or 0))
+        if dc:
+            r["_deal_costs"] = dc
+    views = {
+        "a_lane_only": _view_stats(list(lane_rows)),
+        "b_plus_mig_owner_closes": _view_stats(view_b),
+        "c_all_in_account": _view_stats(view_c),
+        "owner_close_origins": [
+            {"ticket": r.get("ticket"),
+             "origin": ("MiG-opened (hourly lane)"
+                        if r.get("source") == "bot" else
+                        "manual (terminal)"
+                        if r.get("source") == "manual"
+                        else str(r.get("source") or "unknown"))}
+            for r in reviews if _is_owner_close(r)],
+    }
+    # stop-out equivalence (view A basis)
+    stop_usds = []
+    for r in lane_rows:
+        entry = float(r.get("entry_price") or 0)
+        stop = float(r.get("stop") or 0)
+        if entry > 0 and stop > 0:
+            stop_usds.append(abs(entry - stop)
+                             * _contract(r.get("symbol"))
+                             * float(r.get("lots") or 0.01))
+    avg_stop = (round(sum(stop_usds) / len(stop_usds), 2)
+                if stop_usds else None)
+    avg_win = views["a_lane_only"]["avg_win_usd"]
+    views["stopout_line"] = {
+        "avg_stop_usd": avg_stop,
+        "one_stopout_equals_avg_wins": (
+            round(avg_stop / avg_win, 2)
+            if avg_stop and avg_win else None),
+        "net_so_far_in_stopouts": (
+            round(views["a_lane_only"]["net_usd"] / avg_stop, 2)
+            if avg_stop else None),
+    }
+    return views
 
 
 def build_report(rows, bars, m1_bars=None):
@@ -1011,6 +1106,7 @@ def build_report(rows, bars, m1_bars=None):
         "ratchet_replay_m1": ratchet,
         "owner_close": owner_close_summary(),
         "v2_shadow": v2_shadow_summary(),
+        "views": three_views(rows),
         "cadence_note": (
             "Scanner loop 3s tick / ~60s heavy passes "
             "(SCAN_INTERVAL_SECONDS=3, "
@@ -1138,6 +1234,31 @@ def _print(report):
               "account P&L): %d trade(s), net $%.2f %s"
               % (_oc["count"], _oc["net_total_usd"],
                  [(o["ticket"], o["net"]) for o in _oc["trades"]]))
+    _views = report.get("views") or {}
+    if _views:
+        print("Three views (net after commission/swap/slippage):")
+        for _vk, _vl in (
+                ("a_lane_only", "(a) lane-resolved only"),
+                ("b_plus_mig_owner_closes",
+                 "(b) + MiG-opened owner closes"),
+                ("c_all_in_account", "(c) all-in account incl. manual")):
+            _vs = _views.get(_vk) or {}
+            print("  %-32s n=%s W=%s L=%s avgW $%s avgL $%s net $%s"
+                  % (_vl, _vs.get("n"), _vs.get("wins"),
+                     _vs.get("losses"), _vs.get("avg_win_usd"),
+                     _vs.get("avg_loss_usd"), _vs.get("net_usd")))
+        _sl = _views.get("stopout_line") or {}
+        if _sl.get("avg_stop_usd"):
+            print("One average stop-out = $%s = %s average wins; "
+                  "net so far = %s stop-outs"
+                  % (_sl.get("avg_stop_usd"),
+                     _sl.get("one_stopout_equals_avg_wins"),
+                     _sl.get("net_so_far_in_stopouts")))
+        _origins = _views.get("owner_close_origins") or []
+        if _origins:
+            print("owner_close origins: %s" % ", ".join(
+                "%s=%s" % (o.get("ticket"), o.get("origin"))
+                for o in _origins))
     _v2s = report.get("v2_shadow") or {}
     print("v2 shadow: unique %s/20, bars evaluated today %s, "
           "errors since evidence start %s; evidence start = %s "

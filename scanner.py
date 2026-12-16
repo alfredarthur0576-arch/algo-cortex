@@ -2241,9 +2241,14 @@ class Scanner:
                                                             _item["block"].get(
                                                                 "stop_m15") or 0))
                                                     * 100.0 * 0.01))
+                                            from execution.practice_v2_manager \
+                                                import session_of_bar as _sess_of_bar
+
                                             _resolved_now.append({
                                                 "r": round(_r_net, 4),
-                                                "day": _item["day"]})
+                                                "day": _item["day"],
+                                                "session": _sess_of_bar(
+                                                    (_item.get("block") or {}).get("bar_time") or 0)})
                                         else:
                                             _still.append(_item)
                                     _v2state.shadow_pending = _still
@@ -2299,12 +2304,30 @@ class Scanner:
                                         "scanner v2 flip-gate error count",
                                         _v2gate_err)
                                     _v2_errors_n = 999999
+                                # Amendment (4) diversity: >=10
+                                # trading days, >=3 sessions, no
+                                # day >25% of resolved.
+                                try:
+                                    from execution.practice_v2_manager \
+                                        import diversity_ok as _v2_diversity_ok
+
+                                    _v2_div_ok, _v2_div_stats = (
+                                        _v2_diversity_ok(_all_res))
+                                except Exception as _v2div_err:
+                                    from execution.practice_v2_manager \
+                                        import log_v2_error as _v2_log_err5
+
+                                    _v2_log_err5(_v2state,
+                                                 "scanner v2 diversity gate",
+                                                 _v2div_err)
+                                    _v2_div_ok, _v2_div_stats = False, {}
                                 if (not getattr(
                                         config,
                                         "PRACTICE_V2_LIVE_ENABLED",
                                         False)
                                         and _v2_errors_n == 0
                                         and not _v2state.errors
+                                        and _v2_div_ok
                                         and len(_v2_ids) >= 20
                                         and _v2_resolved >= 20
                                         and _v2state.shadow_signals > 0
@@ -2341,6 +2364,7 @@ class Scanner:
                                                 "shadow_signals": (
                                                     _v2state.shadow_signals),
                                                 "errors": int(_v2_errors_n),
+                                                "diversity": _v2_div_stats,
                                                 "message": _flip_msg,
                                             }, _fh)
                                     except Exception:

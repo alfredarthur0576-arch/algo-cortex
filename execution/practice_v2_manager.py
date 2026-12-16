@@ -128,6 +128,37 @@ def v2_shadow_status(rows, now=None):
     }
 
 
+def session_of_bar(bar_time):
+    """Asia/London/NY by signal-bar UTC hour (amendment (4) windows;
+    evening bars count toward days but toward no named session)."""
+    h = time.gmtime(float(bar_time)).tm_hour
+    if h < 7:
+        return "asia"
+    if h < 13:
+        return "london"
+    if h < 19:
+        return "newyork"
+    return "evening"
+
+
+def diversity_ok(outcomes):
+    """Amendment (4) evidence-diversity gate (2026-12-16): resolved
+    signals span >=10 distinct trading days, >=3 distinct sessions
+    (Asia/London/NY), and no single day contributes >25%."""
+    rows = list(outcomes or [])
+    days = {o.get("day") for o in rows if o.get("day")}
+    sessions = {o.get("session") for o in rows
+                if o.get("session") in ("asia", "london", "newyork")}
+    counts = {}
+    for o in rows:
+        if o.get("day"):
+            counts[o["day"]] = counts.get(o["day"], 0) + 1
+    max_share = (max(counts.values()) / len(rows)) if rows and counts else 1.0
+    ok = bool(len(days) >= 10 and len(sessions) >= 3 and max_share <= 0.25)
+    return ok, {"days": len(days), "sessions": sorted(sessions),
+                "max_day_share": round(max_share, 4), "n": len(rows)}
+
+
 def watchdog_due(last_eval_at, now=None, market_open=True,
                  armed=True, connected=True):
     """Silent-failure watchdog predicate (>2h without evaluating

@@ -1094,3 +1094,20 @@ Delta 0.10R (paired sigma): L1 ~397, L2 ~3,219, L3 ~254 -
 promotion evidence is NOT feasible at these signal rates and
 sigmas. Chase-skip never triggered (0 in all rungs). Not
 promoted; no live shadow started. Holdout untouched.
+
+## 2026-12-16 — Challenger (e) sweep/MSS/FVG/OTE: PARKED
+
+Owner decision recorded 2026-12-16 (urgent preregistration/
+reporting fixes). The Stage 2 ablation (dev data only, see
+the 2026-12-16 ablation entry) found: +MSS kept mechanically
+(paired +0.652R, Holm p=0) but its own avgR still negative;
++FVG, +OTE, +HTF, +kill-zone not kept; L5 zero signals.
+Expected months to evidence at Delta 0.10R are decades-to-
+centuries at observed signal rates and paired sigmas -
+promotion evidence is infeasible as specified. Challenger (e)
+is therefore PARKED: no live shadow, no promotion path on
+this configuration. The locked holdout (2026-09-17..12-16,
+sha256 in docs/ENTRY_MODEL_PLAN.md) remains untouched and
+unexamined. Any new entry concept requires a NEW
+preregistration and a fresh out-of-sample plan; no parameter
+tuning on the development period used here.
