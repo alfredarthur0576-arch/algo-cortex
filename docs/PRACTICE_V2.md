@@ -371,6 +371,31 @@ shadow continues and the daily report states why
 or risk change follows from the replay without a new
 version + amendment + fresh out-of-sample period.
 
+## Dated amendment 2026-12-16 (4) — evidence diversity requirement
+
+Recorded at **2026-12-16T11:19:39Z**, BEFORE any v2 shadow
+signal had resolved and before any v2 outcome was examined.
+Proof record at amendment time: resolved = **0** (reliability
+practice_v2_shadow.resolved; evidence start 2026-12-16T09:04:39Z,
+the detector-fix deployment). LIVE_ENABLED=False confirmed at
+amendment time and stays False until the owner explicitly
+changes it.
+
+In addition to amendments (2) and (3) (>=20 unique eligible
+signals, >=20 resolved, invariants held, zero errors, shadow
+net avg R after costs >= 0 with day-cluster CI), v2 may flip
+to ACTIVE only if the resolved signals also satisfy ALL of:
+(a) span at least **10 distinct trading days**;
+(b) span at least **3 distinct sessions** (Asia / London / NY,
+by signal bar time: Asia 00:00-06:59Z, London 07:00-12:59Z,
+NY 13:00-18:59Z; evening-bar signals count toward days but
+toward none of the three named sessions);
+(c) **no single day contributes more than 25%** of resolved
+signals.
+Rationale: 20 signals from one or two days would be one market
+episode counted twenty times; the floor in amendment (3)
+must be earned across days and sessions, not within one.
+
 ## Hypothesis registry (untested — no changes from these)
 
 - **H-2026-12-16-SELL:** "SELL outperformed BUY in the
