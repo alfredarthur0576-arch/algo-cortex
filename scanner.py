@@ -758,6 +758,13 @@ class Scanner:
                     "_candles_by_timeframe", None)
 
                 if _raw_candles:
+                    # Stash for the v2 shadow resolver (the
+                    # analysis dict itself carries no candles;
+                    # without this, resolution starved silently).
+                    _stash = getattr(self, "_last_raw_candles", None)
+                    if _stash is None:
+                        self._last_raw_candles = _stash = {}
+                    _stash[canonical] = _raw_candles
                     self._archive_candles(canonical, _raw_candles)
 
             signal = signal_engine.build_signal_plan(analysis)
@@ -2241,10 +2248,50 @@ class Scanner:
                                                 "%Y-%m-%d",
                                                 time.gmtime(int(_v2bar))),
                                         })
-                                    _m5_now = (
-                                        (_pxau_analysis.get(
-                                            "timeframes") or {}
-                                         ).get("M5") or {}).get("candles") or []
+                                    from execution.practice_v2_manager \
+                                        import m5_bars_for_resolve as _m5_for_resolve
+
+                                    _raw_now = (
+                                        getattr(self, "_last_raw_candles", {})
+                                        or {}).get("XAUUSD")
+                                    _m5_cache = getattr(
+                                        self, "_v2_m5_cache", None)
+                                    if (_raw_now is None
+                                            or not (_raw_now.get("M5") or [])):
+                                        _now_c = time.time()
+                                        if (_m5_cache is not None
+                                                and _now_c - _m5_cache[0] < 300):
+                                            _raw_now = {"M5": _m5_cache[1]}
+                                        else:
+                                            def _hist_loader():
+                                                from data import history as _hist_mod
+
+                                                return _hist_mod.read_rows(
+                                                    "XAUUSD", "M5") or []
+
+                                            _hist_bars = _m5_for_resolve(
+                                                None, loader=_hist_loader)
+                                            self._v2_m5_cache = (
+                                                _now_c, _hist_bars)
+                                            _raw_now = {"M5": _hist_bars}
+                                    _m5_now = _m5_for_resolve(_raw_now)
+                                    if _pend and not _m5_now:
+                                        _nb_at = float(getattr(
+                                            _v2state, "_nobars_logged_at", 0)
+                                            or 0)
+                                        if time.time() - _nb_at > 3600:
+                                            _v2state._nobars_logged_at = (
+                                                time.time())
+                                            from execution.practice_v2_manager \
+                                                import log_v2_error as _v2_log_err6
+
+                                            _v2_log_err6(
+                                                _v2state,
+                                                "scanner v2 resolver: no M5 bars available",
+                                                RuntimeError(
+                                                    "shadow resolution "
+                                                    "starved: raw candles "
+                                                    "and history both empty"))
                                     _resolved_now = []
                                     _still = []
                                     for _item in _pend:

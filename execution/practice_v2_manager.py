@@ -159,6 +159,28 @@ def diversity_ok(outcomes):
                 "max_day_share": round(max_share, 4), "n": len(rows)}
 
 
+def m5_bars_for_resolve(raw_candles_by_tf=None, loader=None):
+    """M5 bars for shadow-outcome resolution.
+
+    BUG (found 2026-12-16 "continue" sweep): the scanner read
+    analysis["timeframes"]["M5"]["candles"], a key
+    analyse_timeframe never emits - and the scanner pops
+    _candles_by_timeframe after archiving - so resolution always
+    saw [] and no shadow signal could ever resolve. Correct
+    sources in order: (1) the raw candles stashed by the scanner
+    before popping, (2) the history store via loader()."""
+    bars = ((raw_candles_by_tf or {}).get("M5") or [])
+    if bars:
+        return list(bars)
+    if loader is not None:
+        try:
+            rows = loader() or []
+            return list(rows[-2000:])
+        except Exception:
+            return []
+    return []
+
+
 def watchdog_due(last_eval_at, now=None, market_open=True,
                  armed=True, connected=True):
     """Silent-failure watchdog predicate (>2h without evaluating
