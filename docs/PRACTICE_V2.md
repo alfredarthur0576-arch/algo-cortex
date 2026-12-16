@@ -354,6 +354,23 @@ period is marked used/excluded from promotion evidence,
 and no threshold may change from it without a new
 dated amendment + fresh out-of-sample period.
 
+## Dated amendment 2026-12-16 (3) — net-R safety floor
+
+Recorded BEFORE examining live shadow results (0 logged
+at amendment time). In addition to amendment (2)
+(>=20 unique eligible + >=20 resolved + invariants +
+zero errors), v2 may flip ACTIVE only if the shadow
+**net average R after costs** (spread, commission
+$11/lot measured, swap) of the *selected* stop variant
+is **>= 0**, with the day-cluster bootstrap CI reported
+alongside. The exploratory 60-day replay (marked used,
+excluded from promotion) motivated this floor: both
+variants averaged negative there. If the floor fails,
+shadow continues and the daily report states why
+(unique X/20, resolved Y/20, floor status). No detector
+or risk change follows from the replay without a new
+version + amendment + fresh out-of-sample period.
+
 ## Open decisions for owner confirmation
 
 1. Initial stop/target **1.5×/3.0×ATR(M15)** (RR 2.0) —

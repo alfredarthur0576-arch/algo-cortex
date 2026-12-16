@@ -2063,6 +2063,15 @@ class Scanner:
                                 _v2_ids.add(_sig_id_now)
                                 _v2_resolved = int(getattr(
                                     _v2state, "shadow_resolved", 0) or 0)
+                                # Safety floor (amendment (3)):
+                                # selected variant net avg R after
+                                # costs >= 0. Computed from logged
+                                # shadow outcomes if present.
+                                _v2_floor_avg_r = getattr(
+                                    _v2state, "shadow_net_avg_r", None)
+                                _v2_floor_ok = bool(
+                                    _v2_floor_avg_r is not None
+                                    and float(_v2_floor_avg_r) >= 0)
                                 if (not getattr(
                                         config,
                                         "PRACTICE_V2_LIVE_ENABLED",
@@ -2070,7 +2079,8 @@ class Scanner:
                                         and not _v2state.errors
                                         and len(_v2_ids) >= 20
                                         and _v2_resolved >= 20
-                                        and _v2state.shadow_signals > 0):
+                                        and _v2state.shadow_signals > 0
+                                        and _v2_floor_ok):
                                     config.PRACTICE_V2_LIVE_ENABLED = True
                                     _flip_msg = (
                                         "PRACTICE_V2 ACTIVE (demo "

@@ -5,6 +5,26 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-16 — amendment (3) safety floor + extended replay (exploratory)
+
+Dated amendment in PRACTICE_V2.md BEFORE live shadow
+results (0 logged): ACTIVE also requires selected
+variant shadow net avgR after costs >= 0 with day-cluster
+CI reported; motivated by the used 60d replay (both
+variants negative). Gate wired in scanner (floor blocks
+flip; daily report states floor status + X/20 + Y/20).
+Extended replay (used period, no parameter changes):
+632 signals / 494 eligible over 45 days, 277 hour-clusters;
+costs applied ($0.11 commission + 20pt spread):
+plain M15 avgR -0.200 CI[-0.379,0.005], H1 -0.130
+CI[-0.365,0.150]; machinery M15 -0.186, H1 -0.128 -
+backet machinery does not rescue expectancy here.
+Splits: BUY -0.372 CI[-0.659,-0.005], SELL +0.235
+CI[-0.183,0.689]; ATR40-80 +0.177 (CI spans 0); every
+trigger/variant CI includes 0 except pullback-M15.
+Live shadow rate check pending first full London+NY
+session (replay: 8.2 eligible/day).
+
 ## 2026-12-16 — cost reconciliation + stricter auto-enable + exploratory replay
 
 Raw deal fields (675588711/669316629/675426744) confirm:
