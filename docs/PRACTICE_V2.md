@@ -371,6 +371,17 @@ shadow continues and the daily report states why
 or risk change follows from the replay without a new
 version + amendment + fresh out-of-sample period.
 
+## Hypothesis registry (untested — no changes from these)
+
+- **H-2026-12-16-SELL:** "SELL outperformed BUY in the
+  replay window (gold downtrend regime)." Source: replay
+  BUY avgR −0.372 CI[−0.659,−0.005] vs SELL +0.235
+  CI[−0.183,0.689] (H1 variant, exploratory, used period).
+  Status: UNTESTED hypothesis. Any test needs a new
+  preregistered version, a dated amendment *before*
+  testing, and a fresh out-of-sample period. No v2 change
+  follows from it.
+
 ## Open decisions for owner confirmation
 
 1. Initial stop/target **1.5×/3.0×ATR(M15)** (RR 2.0) —

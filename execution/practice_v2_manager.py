@@ -21,6 +21,36 @@ class V2State:
         self.errors = []
         self.shadow_signals = 0
         self.shadow_started_day = None
+        self.shadow_signal_ids = set()
+        self.shadow_resolved = 0
+        self.shadow_net_avg_r = None
+        self.shadow_floor_ci = None
+        self.heartbeat = {}
+
+    def note_shadow_outcomes(self, outcomes):
+        """outcomes: [{r_net_after_costs, day}] resolved only.
+        Updates resolved count + floor avgR (+ day-cluster CI
+        via checkpoint helper when available)."""
+        rows = [o for o in (outcomes or [])
+                if o.get("r") is not None]
+        self.shadow_resolved = len(rows)
+        if rows:
+            self.shadow_net_avg_r = round(
+                sum(float(o["r"]) for o in rows) / len(rows), 4)
+            try:
+                from tools.practice_checkpoint import (
+                    paired_variant_stats as _pvs)
+
+                _st = _pvs([{"day": o.get("day"),
+                             "r_a": float(o["r"]), "r_b": 0.0}
+                            for o in rows])
+                self.shadow_floor_ci = _st.get("ci95_day_cluster")
+            except Exception:
+                self.shadow_floor_ci = None
+        else:
+            self.shadow_net_avg_r = None
+            self.shadow_floor_ci = None
+        return self.shadow_net_avg_r
 
     def note_close(self, net, at=None):
         at = time.time() if at is None else float(at)

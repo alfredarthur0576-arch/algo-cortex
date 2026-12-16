@@ -25,6 +25,24 @@ trigger/variant CI includes 0 except pullback-M15.
 Live shadow rate check pending first full London+NY
 session (replay: 8.2 eligible/day).
 
+## 2026-12-16 — safety-floor gate + detector heartbeat deployed flat
+
+Scanner gate now computes shadow_resolved/shadow_net_avg_r
+from logged shadow outcomes (costs incl.) instead of
+never-set fields; flip requires >=20 unique + >=20
+resolved + net avgR>=0 (day-cluster CI reported) +
+invariants + zero errors. Fixture proof test_v2_gate
+5/5 BEFORE deploy (negative floor blocks, short counts
+block, zero never flips, all-pass opens, errors block).
+Hourly detector heartbeat aggregates (M5 evaluated,
+triggers, removals, eligible, last bar) to the decision
+log - hourly roll-ups only. Deployed flat 02:24Z (waited
+for positions to close; never restarted with open
+positions), preflight + re-arm, sync green, flat.
+Hypothesis H-2026-12-16-SELL registered untested.
+Coverage to deploy: overnight only, 0 London/NY bars;
+live-vs-replay diagnosis pending first full session.
+
 ## 2026-12-16 — cost reconciliation + stricter auto-enable + exploratory replay
 
 Raw deal fields (675588711/669316629/675426744) confirm:

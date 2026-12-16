@@ -2044,6 +2044,57 @@ class Scanner:
                                     "route_armed": bool(route_armed),
                                     "mt5_connected": True,
                                 })
+                                # Detector heartbeat (hourly
+                                # aggregates only - logging, no
+                                # signal change).
+                                try:
+                                    _hb = _v2state.heartbeat
+                                    _hb_key = time.strftime(
+                                        "%Y-%m-%d %H",
+                                        time.gmtime(int(_v2bar)))
+                                    _hb_bucket = _hb.setdefault(
+                                        _hb_key, {
+                                            "m5_evaluated": 0,
+                                            "triggers": {},
+                                            "removed": {},
+                                            "eligible": 0,
+                                            "last_bar": int(_v2bar),
+                                        })
+                                    _hb_bucket["m5_evaluated"] += 1
+                                    _hb_bucket["last_bar"] = max(
+                                        _hb_bucket["last_bar"],
+                                        int(_v2bar))
+                                    _trig_n = _pblock_v2.get("trigger") or "none"
+                                    _hb_bucket["triggers"][_trig_n] = (
+                                        _hb_bucket["triggers"].get(
+                                            _trig_n, 0) + 1)
+                                    if _v2verdict.get("eligible"):
+                                        _hb_bucket["eligible"] += 1
+                                    else:
+                                        _stage_n = str(
+                                            _v2verdict.get("stage") or "?")
+                                        _hb_bucket["removed"][_stage_n] = (
+                                            _hb_bucket["removed"].get(
+                                                _stage_n, 0) + 1)
+                                    if _hb_bucket["m5_evaluated"] % 12 == 0:
+                                        _pv2log.append_decision({
+                                            "bar_time": int(_v2bar),
+                                            "decision": "heartbeat",
+                                            "stage": "aggregate",
+                                            "gate": None,
+                                            "reason": (
+                                                "v2 detector heartbeat "
+                                                "%s: %s" % (
+                                                    _hb_key,
+                                                    str(_hb_bucket)[:300])),
+                                            "lane": "practice_v2_heartbeat",
+                                            "app_running": True,
+                                            "route_armed": bool(
+                                                route_armed),
+                                            "mt5_connected": True,
+                                        })
+                                except Exception:
+                                    pass
                                 _v2state.shadow_signals += 1
                                 # Auto-enable gate (amendment
                                 # 2026-12-16 (2)): >=20 UNIQUE
@@ -2061,6 +2112,59 @@ class Scanner:
                                         _pblock_v2.get("trigger") or "?",
                                         _pblock_v2.get("direction") or "?"))
                                 _v2_ids.add(_sig_id_now)
+                                # Resolve pending shadow outcomes
+                                # on later bars (costs incl.) and
+                                # refresh the safety floor.
+                                try:
+                                    _pend = getattr(
+                                        _v2state, "shadow_pending", None)
+                                    if _pend is None:
+                                        _v2state.shadow_pending = _pend = []
+                                    if _v2verdict.get("eligible"):
+                                        _pend.append({
+                                            "signal_id": _sig_id_now,
+                                            "block": _pblock_v2,
+                                            "day": time.strftime(
+                                                "%Y-%m-%d",
+                                                time.gmtime(int(_v2bar))),
+                                        })
+                                    _m5_now = (
+                                        (_pxau_analysis.get(
+                                            "timeframes") or {}
+                                         ).get("M5") or {}).get("candles") or []
+                                    _resolved_now = []
+                                    _still = []
+                                    for _item in _pend:
+                                        _o = _pv2.shadow_outcome(
+                                            _item["block"], "m15",
+                                            _m5_now, span_seconds=300)
+                                        if _o and _o.get("exit") != "unresolved" \
+                                                and _o.get("r") is not None:
+                                            # costs: commission $11/lot
+                                            _r_net = float(_o["r"]) - (
+                                                0.11 / max(
+                                                    1e-9,
+                                                    abs(float(
+                                                        _item["block"].get(
+                                                            "entry") or 0)
+                                                        - float(
+                                                            _item["block"].get(
+                                                                "stop_m15") or 0))
+                                                    * 100.0 * 0.01))
+                                            _resolved_now.append({
+                                                "r": round(_r_net, 4),
+                                                "day": _item["day"]})
+                                        else:
+                                            _still.append(_item)
+                                    _v2state.shadow_pending = _still
+                                    _all_res = list(getattr(
+                                        _v2state, "shadow_outcomes", []) or [])
+                                    _all_res.extend(_resolved_now)
+                                    _v2state.shadow_outcomes = _all_res
+                                    _v2state.note_shadow_outcomes(
+                                        _all_res)
+                                except Exception:
+                                    pass
                                 _v2_resolved = int(getattr(
                                     _v2state, "shadow_resolved", 0) or 0)
                                 # Safety floor (amendment (3)):
