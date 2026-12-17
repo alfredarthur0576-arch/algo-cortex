@@ -1037,6 +1037,7 @@ def daily_cap_summary():
         trades = None
     pauses_today = 0
     pauses_total = 0
+    refused_today = []
     try:
         from core import practice_decision_log as _pdl
 
@@ -1046,6 +1047,10 @@ def daily_cap_summary():
                 pauses_total += 1
                 if float(r.get("ts") or 0) >= day_start:
                     pauses_today += 1
+            if (r.get("stage") in ("shared_cap", "daily_cap")
+                    and float(r.get("ts") or 0) >= day_start):
+                refused_today.append(time.strftime(
+                    "%H:%M", time.gmtime(float(r.get("ts") or 0))))
     except Exception:
         pass
     return {
@@ -1053,6 +1058,8 @@ def daily_cap_summary():
         "cap": int(getattr(config, "PRACTICE_SHARED_MAX_DAILY_TRADES", 17)),
         "loss_pauses_today": pauses_today,
         "loss_pauses_total": pauses_total,
+        "refused_by_cap_today": len(refused_today),
+        "refused_by_cap_hours": refused_today,
     }
 
 
@@ -1337,9 +1344,22 @@ def _print(report):
                 for o in _origins))
     _dcap = report.get("daily_cap") or {}
     print("Daily cap: trades today %s / %s; daily-loss-stop pauses "
-          "today %s (total %s)"
+          "today %s (total %s); refused by daily cap today %s (%s)"
           % (_dcap.get("trades_today"), _dcap.get("cap"),
-             _dcap.get("loss_pauses_today"), _dcap.get("loss_pauses_total")))
+             _dcap.get("loss_pauses_today"), _dcap.get("loss_pauses_total"),
+             _dcap.get("refused_by_cap_today"),
+             ", ".join(_dcap.get("refused_by_cap_hours") or [])))
+    _hcap_ts = float(getattr(config, "PRACTICE_HOURLY_CAP17_FROM_TS", 0) or 0)
+    if _hcap_ts:
+        _hb = [r for r in report.get("_rows") or []
+               if float(r.get("entry_time") or 0) < _hcap_ts]
+        _ha = [r for r in report.get("_rows") or []
+               if float(r.get("entry_time") or 0) >= _hcap_ts]
+        print("Hourly-cap split (own daily cap 10 -> 17 at %s): "
+              "before n=%d net $%.2f | after n=%d net $%.2f"
+              % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(_hcap_ts)),
+                 len(_hb), sum(_primary_net(r) for r in _hb),
+                 len(_ha), sum(_primary_net(r) for r in _ha)))
     _cap_ts = float(getattr(config, "PRACTICE_SHARED_CAP17_FROM_TS", 0) or 0)
     if _cap_ts:
         _before = [r for r in report.get("_rows") or []

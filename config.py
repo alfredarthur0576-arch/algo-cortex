@@ -996,7 +996,7 @@ STRATEGY_VERSION_TAG = "c3_donchian_goldbtc_fwd1"
 # strategy version above). Bump on every live logic change and
 # record date + reason in docs/CHANGELOG.md. Shown in alerts
 # and on the dashboard.
-LIVE_LOGIC_VERSION = "practice-10-sharedcap17"
+LIVE_LOGIC_VERSION = "practice-11-hourlycap17"
 
 # ---- Strategy mode per symbol (Master Brief Item 2) ----
 #
@@ -1137,7 +1137,10 @@ PRACTICE_NEUTRAL_FALLBACK = True
 PRACTICE_ENTRY_WINDOW_SECONDS = 300
 PRACTICE_MAX_OPEN = 3
 PRACTICE_MAX_PER_CLOCK_HOUR = 1
-PRACTICE_MAX_DAILY_TRADES = 10
+PRACTICE_MAX_DAILY_TRADES = 17
+# Hourly-cap change point (amendment 2026-12-17T09:19:16Z):
+# checkpoint splits lane results before/after this timestamp.
+PRACTICE_HOURLY_CAP17_FROM_TS = 1797499156.0
 PRACTICE_BE_BUFFER_USD = 2.50
 PRACTICE_TRAIL_ATR_MULT = 1.5
 # Fast-basket exit rule scoped to this lane (owner-confirmed

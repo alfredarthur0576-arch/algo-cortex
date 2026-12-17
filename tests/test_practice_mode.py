@@ -289,14 +289,14 @@ check("second order in the same UTC hour hits the hour cap",
 
 day_start = NOW - (NOW % 86400)
 day_open = [{"ticket": 300 + i, "strategy_version": "practice",
-             "opened_at": day_start + 3600 * i} for i in range(10)]
+             "opened_at": day_start + 3600 * i} for i in range(17)]
 # Evaluate in a later UTC hour with no fixture record in it, so
 # the hour cap cannot mask the daily-cap assertion (stage
 # order: hour before daily).
 _next_hour = day_start + 36000 + 1830
 day_result = practice_lane.evaluate(ANALYSIS, day_open, [],
                                     now=_next_hour)
-check("10 practice trades today hit the (shared) daily cap",
+check("17 practice trades today hit the (shared) daily cap",
       day_result.get("eligible") is False
       and day_result.get("stage") in ("daily_cap", "shared_cap"),
       str(day_result))
