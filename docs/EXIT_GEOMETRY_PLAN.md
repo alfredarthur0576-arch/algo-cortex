@@ -71,6 +71,32 @@ Outcomes for forward entries are resolved later by this same
 replay tool on identical signals. Deploy only while flat,
 between H1 decisions.
 
+## Amendment 2026-12-17 — X5 invalidation exit added (before computing)
+
+Owner instruction (reissued loss-diagnosis prompt). X0-X4 above
+are unchanged. One variant is ADDED, preregistered here before
+any X5 result is computed; all six variants are then replayed
+in one run for a consistent Holm family of 5 comparisons
+(X1..X5 vs X0):
+
+- **X5 — invalidation exit.** Disaster stop 1.5xATR(H1) and
+  TP 2.0xATR(H1) as X0; current early profit exit retained
+  (BE+buffer, 1.5xATR trail, giveback/hard-$8, Friday flatten,
+  all as X0). PLUS two close-based invalidation exits at
+  market, evaluated on closed bars only:
+  (i) a CLOSED M15 candle breaks the last confirmed M15 swing
+  (ATR-zigzag 1.0 engine, confirmed swings only) against the
+  trade — long: close below last confirmed M15 swing low;
+  short: close above last confirmed M15 swing high — exit at
+  that M15 bar's close;
+  (ii) the overall H1 bias (analysis overall vote at each H1
+  close) flips to the opposite direction against the trade —
+  long: becomes BEARISH; short: becomes BULLISH (NEUTRAL does
+  not trigger) — exit at the next M1 bar open after that H1
+  close. Entry bias is the overall bias at the entry H1 close.
+Order within a bar: disaster stop / TP checks first (as X0),
+then invalidation at bar close. Everything else identical.
+
 ## Decision rule for the recommendation (Part D)
 
 If exactly one variant shows paired delta vs X0 with Holm-
