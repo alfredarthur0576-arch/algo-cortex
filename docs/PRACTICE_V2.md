@@ -396,6 +396,57 @@ Rationale: 20 signals from one or two days would be one market
 episode counted twenty times; the floor in amendment (3)
 must be earned across days and sessions, not within one.
 
+## Dated amendment 2026-12-16 (5) — resolver alignment + evidence durability
+
+Recorded **2026-12-17T08:14:32Z** (owner instruction, before
+implementation and before any retro-resolution). Proof at
+amendment time: resolved v2 shadow outcomes = **0** (live
+reliability practice_v2_shadow.resolved = 0; no outcome had
+ever resolved — the pre-fix resolver starved, and no eligible
+signal entered pending after the fix deploy). LIVE_ENABLED
+stays False.
+
+Resolver rules (mechanical, identical for every signal):
+(a) **Both stop variants resolved on every signal**: (a)
+1.5x/3.0x ATR(M15) and (b) 1.5x/3.0x ATR(H1). The flip-gate
+floor (amendment (3)) uses the selected variant (a) M15, as
+wired; variant (b) is recorded for the preregistered
+comparison (amendment 2026-12-16 evaluation criteria).
+(b) **Costs deducted exactly as offline**: spread $0.20 +
+commission $0.11 per 0.01 lot + swap ($0.00 measured) from
+every outcome's net.
+(c) **Conservative fills**: if a bar opens beyond the stop or
+target, fill at the open; same-bar double touch = stop first.
+(d) **Time expiry (preregistered choice)**: if neither stop
+nor target is touched within 24 hours of the signal bar, the
+outcome resolves as **"expired" at the last close at or
+before signal+24h**, reported separately everywhere.
+Expired outcomes count as resolved for gate counts and
+diversity (they are complete net-R outcomes) but are always
+broken out separately in reporting.
+
+Durability: pending signals persist to disk and rehydrate on
+startup; the flip gate reads durable log-derived counts
+(unique eligible, resolved per variant, distinct days,
+distinct sessions, max single-day share), never in-memory
+counters alone.
+
+Retro-resolution (stated BEFORE running it): the 13 unique
+eligible signals logged live after the evidence start
+(2026-12-16T09:04:39Z) will be retro-resolved mechanically
+with this updated resolver over stored M5 bars, marked
+"retro-resolved" in the durable log. **They COUNT toward
+the flip gate** (unique, resolved, diversity), because they
+were generated live after the evidence start and the rules
+are mechanical — no discretion in their outcomes. Signals
+appearing only in the exploratory replay never count.
+
+Daily canary: once per UTC day a synthetic, clearly labelled
+test signal (never counted as evidence) is injected through
+detect -> log -> resolve; failure to produce an outcome
+raises banner + alert. Canary status appears in the daily
+report.
+
 ## Hypothesis registry (untested — no changes from these)
 
 - **H-2026-12-16-SELL:** "SELL outperformed BUY in the
