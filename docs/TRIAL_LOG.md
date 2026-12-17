@@ -1119,3 +1119,10 @@ text in docs/CHANGELOG.md). Old cap bound on 1 of 4 days
 (2026-12-16, 10 trades, 8 refusals). Closed lane trades at
 amendment: 15. Checkpoint reports before/after split at the
 amendment timestamp. Hourly own daily cap (10) unchanged.
+
+## 2026-12-17 — Hourly own daily cap 10 -> 17 (owner-approved, staged)
+
+Amendment recorded 2026-12-17T09:19:16Z before deploy
+(CHANGELOG entry has the full text). Reason: cap-10 bound
+2026-12-16 13:45-15:30 NY overlap. Closed lane trades at
+amendment: 15. Deploy staged awaiting owner approval.

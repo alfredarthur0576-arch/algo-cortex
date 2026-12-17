@@ -5,6 +5,28 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-17 — hourly lane own daily cap 10 -> 17 (owner-approved)
+
+Dated amendment, recorded 2026-12-17T09:19:16Z, BEFORE the
+change is deployed (deploy staged, awaiting owner approval
+of the diff). Reason: on 2026-12-16 the cap of 10 bound and
+refused entries from 13:45 to 15:30 (the NY overlap),
+truncating the sample at gold's most active hours. Old
+value: PRACTICE_MAX_DAILY_TRADES = 10. New value: 17.
+Unchanged: 1-new-per-clock-hour limit, 3 combined open
+positions, $40 shared open-risk cap, -$25 shared daily loss
+stop, all stops/exit rules, LIVE_ENABLED=False for v2.
+Closed lane trades at the moment of this amendment: 15.
+The checkpoint splits results before/after this timestamp
+(in addition to the shared-cap split of 2026-12-17T09:12:35Z).
+Truncation record (from the decision-level shadow log):
+2026-12-16 cap-refused H1 decisions with valid inputs were
+the 14:00, 15:00 and 16:00 closes (all BEARISH; hypothetical
+X0 outcomes +$0.93 GIVEBACK, +$9.86 HARD8, +$1.93 managed SL
+— all in the NY-overlap window). Later evening closes that
+day have no valid bar inputs (host asleep; candle store gap)
+and are excluded, not counted as refusals.
+
 ## 2026-12-17 — shared daily trade cap 10 -> 17 (owner-approved)
 
 Dated amendment, recorded 2026-12-17T09:12:35Z, BEFORE the
