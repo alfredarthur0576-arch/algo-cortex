@@ -1111,3 +1111,11 @@ sha256 in docs/ENTRY_MODEL_PLAN.md) remains untouched and
 unexamined. Any new entry concept requires a NEW
 preregistration and a fresh out-of-sample plan; no parameter
 tuning on the development period used here.
+
+## 2026-12-17 — Shared daily trade cap 10 -> 17 (owner-approved)
+
+Amendment recorded 2026-12-17T09:12:35Z before deploy (full
+text in docs/CHANGELOG.md). Old cap bound on 1 of 4 days
+(2026-12-16, 10 trades, 8 refusals). Closed lane trades at
+amendment: 15. Checkpoint reports before/after split at the
+amendment timestamp. Hourly own daily cap (10) unchanged.

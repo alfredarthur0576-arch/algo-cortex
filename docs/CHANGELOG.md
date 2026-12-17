@@ -5,6 +5,36 @@ here. The current tag is `config.LIVE_LOGIC_VERSION`; strategy
 version tags (`config.STRATEGY_VERSION_TAG`) are separate and
 stamp trades/signals.
 
+## 2026-12-17 — shared daily trade cap 10 -> 17 (owner-approved)
+
+Dated amendment, recorded 2026-12-17T09:12:35Z, BEFORE the
+change is deployed. Reason: owner instruction to raise the
+shared (hourly + v2 combined) daily trade cap. Old value:
+PRACTICE_SHARED_MAX_DAILY_TRADES = 10. New value: 17.
+Nothing else changes: hourly 1-new-per-clock-hour limit,
+hourly lane's own daily cap, 3 combined open positions,
+$40 (2%) shared open-risk cap, -$25 shared daily loss stop,
+all stops and exit rules, v2 LIVE_ENABLED=False.
+
+Binding analysis (from logs, at amendment time): practice
+openings per UTC day were Dec-14: 3, Dec-15: 3, Dec-16: 10,
+Dec-17: 1 (so far). The old cap of 10 actually bound on
+exactly one day (2026-12-16, reached at the 13:00 entry;
+8 shared-cap refusals logged 13:45-15:30 that afternoon).
+Closed lane trades at the moment of this amendment: 15.
+Note the hourly lane's own daily cap
+(PRACTICE_MAX_DAILY_TRADES = 10) is unchanged by this
+amendment, so the hourly lane's effective daily maximum
+remains 10 until/unless the owner separately approves
+raising it; the shared cap of 17 binds only the combined
+envelope (relevant once/if v2 goes live, and as headroom).
+
+Reporting: the 30-trade checkpoint will report results
+split into "before" and "after" this change (split at the
+amendment timestamp 2026-12-17T09:12:35Z), and the daily
+report adds trades-today / cap / daily-loss-stop pause
+counts.
+
 ## 2026-12-16 — v2 detector fix + housekeeping (practice-8-v2detectorfix)
 
 Audit find (Prompt 1): observe_practice_v2 never evaluated live
