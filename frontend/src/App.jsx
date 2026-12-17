@@ -475,6 +475,18 @@ export default function App() {
             {sync.data.v2_watchdog_banner}
           </span>
         )}
+        {sync.data?.v2_canary_banner && (
+          <span
+            className="pill"
+            title={sync.data.v2_canary_banner}
+            style={{
+              border: '1px solid #ff6b6b',
+              color: '#ff6b6b',
+            }}
+          >
+            {sync.data.v2_canary_banner}
+          </span>
+        )}
         {sync.data?.risk_guard_banner && (
           <span
             className="pill"

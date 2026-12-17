@@ -880,6 +880,17 @@ def v2_shadow_summary():
         status = _v2ss(rows)
     except Exception:
         status = {}
+    durable = {}
+    canary = {}
+    try:
+        from execution.practice_v2_manager import (
+            durable_counts as _dc_ck,
+            read_canary_state as _rcs_ck)
+
+        durable = _dc_ck()
+        canary = _rcs_ck()
+    except Exception:
+        pass
     return {
         "unique_signals": status.get("unique_signals", 0),
         "unique_needed": 20,
@@ -889,9 +900,18 @@ def v2_shadow_summary():
             "errors_since_evidence_start", 0),
         "evidence_start_iso": status.get("evidence_start_iso"),
         "evidence_start_ts": status.get("evidence_start_ts"),
-        "note": ("resolved/floor read from the live process "
-                 "(reliability practice_v2_shadow); evidence "
-                 "starts at the detector-fix deployment"),
+        "resolved_m15": durable.get("resolved_m15"),
+        "resolved_h1": durable.get("resolved_h1"),
+        "expired_m15": durable.get("expired_m15"),
+        "expired_h1": durable.get("expired_h1"),
+        "retro_m15": durable.get("retro_m15"),
+        "floor_avg_r_m15": durable.get("floor_avg_r_m15"),
+        "days": durable.get("days"),
+        "sessions": durable.get("sessions"),
+        "max_day_share": durable.get("max_day_share"),
+        "canary": canary,
+        "note": ("resolved/floor from the durable shadow log; "
+                 "evidence starts at the detector-fix deployment"),
     }
 
 
@@ -1260,12 +1280,16 @@ def _print(report):
                 "%s=%s" % (o.get("ticket"), o.get("origin"))
                 for o in _origins))
     _v2s = report.get("v2_shadow") or {}
-    print("v2 shadow: unique %s/20, bars evaluated today %s, "
+    print("v2 shadow: unique %s/20, resolved M15 %s (expired %s), "
+          "H1 %s (expired %s), bars evaluated today %s, "
           "errors since evidence start %s; evidence start = %s "
-          "(detector-fix deployment)"
-          % (_v2s.get("unique_signals"), _v2s.get("bars_evaluated_today"),
+          "(detector-fix deployment); canary %s"
+          % (_v2s.get("unique_signals"), _v2s.get("resolved_m15"),
+             _v2s.get("expired_m15"), _v2s.get("resolved_h1"),
+             _v2s.get("expired_h1"), _v2s.get("bars_evaluated_today"),
              _v2s.get("errors_since_evidence_start"),
-             _v2s.get("evidence_start_iso") or "not yet recorded"))
+             _v2s.get("evidence_start_iso") or "not yet recorded",
+             ((_v2s.get("canary") or {}).get("status") or "not run")))
 
 
 def main(argv=None):

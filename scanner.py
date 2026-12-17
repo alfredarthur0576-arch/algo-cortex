@@ -2192,6 +2192,137 @@ class Scanner:
                             _v2verdict = _pv2.evaluate_v2(
                                 _pxau_analysis, _opened_records,
                                 _ppositions_all)
+                            # Daily canary (amendment (5)): once per
+                            # UTC day inject a synthetic labelled
+                            # signal through detect->log->resolve;
+                            # never counted as evidence. Failure to
+                            # produce an outcome -> banner + alert.
+                            try:
+                                from execution.practice_v2_manager \
+                                    import append_shadow_event as _v2_app_canary
+                                from execution.practice_v2_manager \
+                                    import read_canary_state as _v2_rcs
+                                from execution.practice_v2_manager \
+                                    import session_of_bar as _sess_canary
+                                from execution.practice_v2_manager \
+                                    import write_canary_state as _v2_wcs2
+
+                                _canary_today = time.strftime(
+                                    "%Y-%m-%d", time.gmtime())
+                                _cstate = _v2_rcs()
+                                if (_cstate.get("status") == "injected"
+                                        and _cstate.get("date") == _canary_today
+                                        and time.time() - float(
+                                            _cstate.get("injected_at") or 0) > 3600
+                                        and not _cstate.get("alerted")):
+                                    _cstate["alerted"] = True
+                                    _cstate["status"] = "failed"
+                                    _v2_wcs2(_cstate)
+                                    _cmsg = (
+                                        "V2 CANARY FAILED: today's "
+                                        "synthetic test signal (%s) "
+                                        "produced no outcome within "
+                                        "1 hour. The detect->log->"
+                                        "resolve path needs attention."
+                                        % _cstate.get("signal_id"))
+                                    _pv2log.append_decision({
+                                        "decision": "watchdog",
+                                        "stage": "v2_canary_failure",
+                                        "lane": "practice_v2",
+                                        "gate": None,
+                                        "reason": _cmsg,
+                                        "app_running": True,
+                                        "route_armed": bool(route_armed),
+                                        "mt5_connected": True,
+                                    })
+                                    try:
+                                        from core.reliability import (
+                                            get_reliability)
+
+                                        get_reliability(
+                                        ).alerter.alert_health(_cmsg)
+                                    except Exception:
+                                        pass
+                                    print("  " + _cmsg, flush=True)
+                                if _cstate.get("date") != _canary_today:
+                                    _q_can = (_pxau_analysis.get("quote")
+                                              or {})
+                                    _mid_can = float(
+                                        _q_can.get("mid")
+                                        or _q_can.get("bid") or 0)
+                                    _bar_can = _pblock_v2.get("bar_time")
+                                    if _mid_can > 0 and _bar_can is not None:
+                                        _can_block = {
+                                            "ok": True, "name": "canary",
+                                            "stage": "canary",
+                                            "trigger": "canary",
+                                            "direction": "BUY",
+                                            "entry": _mid_can,
+                                            "bar_time": int(_bar_can),
+                                            "atr_m15": 1.0, "atr_h1": 1.0,
+                                            "stop_m15": _mid_can - 0.5,
+                                            "target_m15": _mid_can + 1.0,
+                                            "stop_h1": _mid_can - 0.5,
+                                            "target_h1": _mid_can + 1.0,
+                                            "regime": {},
+                                        }
+                                        _pend_can = getattr(
+                                            _v2state, "shadow_pending", None)
+                                        if _pend_can is None:
+                                            _v2state.shadow_pending = (
+                                                _pend_can := [])
+                                        _csid = "canary|%s" % _canary_today
+                                        _pend_can.append({
+                                            "signal_id": _csid,
+                                            "block": _can_block,
+                                            "day": _canary_today,
+                                            "session": _sess_canary(
+                                                int(_bar_can)),
+                                            "canary": True,
+                                            "done": {},
+                                            "injected_at": time.time(),
+                                        })
+                                        _v2_app_canary({
+                                            "event": "signal",
+                                            "signal_id": _csid,
+                                            "day": _canary_today,
+                                            "session": _sess_canary(
+                                                int(_bar_can)),
+                                            "bar_time": int(_bar_can),
+                                            "ts": time.time(),
+                                            "canary": True,
+                                            "retro": False,
+                                            "block": _can_block,
+                                        })
+                                        _pv2log.append_decision({
+                                            "bar_time": int(_bar_can),
+                                            "signal_id": _csid,
+                                            "decision": "canary",
+                                            "stage": "canary",
+                                            "lane": "practice_v2_canary",
+                                            "gate": None,
+                                            "reason": (
+                                                "Daily canary synthetic "
+                                                "signal injected "
+                                                "(never counted as "
+                                                "evidence)"),
+                                            "app_running": True,
+                                            "route_armed": bool(route_armed),
+                                            "mt5_connected": True,
+                                        })
+                                        _v2_wcs2({
+                                            "date": _canary_today,
+                                            "status": "injected",
+                                            "signal_id": _csid,
+                                            "injected_at": time.time(),
+                                        })
+                            except Exception as _canary_err:
+                                from execution.practice_v2_manager \
+                                    import log_v2_error as _v2_log_canary
+
+                                _v2_log_canary(
+                                    _v2state, "scanner v2 canary",
+                                    _canary_err)
                             _v2bar = _pblock_v2.get("bar_time")
                             _v2done = getattr(
                                 self, "_practice_v2_last_bar", None)
@@ -2232,6 +2363,52 @@ class Scanner:
                                 # toward the 20.
                                 if _v2verdict.get("eligible"):
                                     _v2_ids.add(_sig_id_now)
+                                # Rehydrate durable pending/outcomes
+                                # once per process (amendment (5)):
+                                # restarts never lose shadow evidence.
+                                if not getattr(self, "_v2_rehydrated", False):
+                                    self._v2_rehydrated = True
+                                    try:
+                                        from execution.practice_v2_manager \
+                                            import load_pending as _v2_load_pend
+                                        from execution.practice_v2_manager \
+                                            import load_shadow_evidence as _v2_load_ev
+
+                                        _pend_r = _v2_load_pend()
+                                        if _pend_r and not getattr(
+                                                _v2state, "shadow_pending", None):
+                                            _v2state.shadow_pending = _pend_r
+                                        _ev_r = _v2_load_ev()
+                                        _m15_r = []
+                                        _h1_r = []
+                                        for _o_r in _ev_r["outcomes"]:
+                                            if _o_r.get("canary"):
+                                                continue
+                                            _rec_r = {
+                                                "r": float(_o_r.get("r_net") or 0),
+                                                "day": _o_r.get("day"),
+                                                "session": _o_r.get("session"),
+                                                "expired": bool(_o_r.get("expired")),
+                                            }
+                                            if _o_r.get("variant") == "m15":
+                                                _m15_r.append(_rec_r)
+                                            elif _o_r.get("variant") == "h1":
+                                                _h1_r.append(_rec_r)
+                                        _v2state.shadow_outcomes = _m15_r
+                                        _v2state.shadow_outcomes_h1 = _h1_r
+                                        _v2state.note_shadow_outcomes(_m15_r)
+                                        for _sid_r, _srec_r in (
+                                                _ev_r["signals"] or {}).items():
+                                            if not _srec_r.get("canary"):
+                                                _v2_ids.add(_sid_r)
+                                    except Exception as _rehyd_err:
+                                        from execution.practice_v2_manager \
+                                            import log_v2_error as _v2_log_rehyd
+
+                                        _v2_log_rehyd(
+                                            _v2state,
+                                            "scanner v2 rehydrate",
+                                            _rehyd_err)
                                 # Resolve pending shadow outcomes
                                 # on later bars (costs incl.) and
                                 # refresh the safety floor.
@@ -2241,12 +2418,33 @@ class Scanner:
                                     if _pend is None:
                                         _v2state.shadow_pending = _pend = []
                                     if _v2verdict.get("eligible"):
+                                        from execution.practice_v2_manager \
+                                            import append_shadow_event as _v2_app_ev
+                                        from execution.practice_v2_manager \
+                                            import session_of_bar as _sess_of_bar2
+
+                                        _sess_now = _sess_of_bar2(int(_v2bar))
+                                        _day_now = time.strftime(
+                                            "%Y-%m-%d",
+                                            time.gmtime(int(_v2bar)))
                                         _pend.append({
                                             "signal_id": _sig_id_now,
                                             "block": _pblock_v2,
-                                            "day": time.strftime(
-                                                "%Y-%m-%d",
-                                                time.gmtime(int(_v2bar))),
+                                            "day": _day_now,
+                                            "session": _sess_now,
+                                            "canary": False,
+                                            "done": {},
+                                        })
+                                        _v2_app_ev({
+                                            "event": "signal",
+                                            "signal_id": _sig_id_now,
+                                            "day": _day_now,
+                                            "session": _sess_now,
+                                            "bar_time": int(_v2bar),
+                                            "ts": time.time(),
+                                            "canary": False,
+                                            "retro": False,
+                                            "block": _pblock_v2,
                                         })
                                     from execution.practice_v2_manager \
                                         import m5_bars_for_resolve as _m5_for_resolve
@@ -2295,33 +2493,77 @@ class Scanner:
                                     _resolved_now = []
                                     _still = []
                                     for _item in _pend:
-                                        _o = _pv2.shadow_outcome(
-                                            _item["block"], "m15",
-                                            _m5_now, span_seconds=300)
-                                        if _o and _o.get("exit") != "unresolved" \
-                                                and _o.get("r") is not None:
-                                            # costs: commission $11/lot
-                                            _r_net = float(_o["r"]) - (
-                                                0.11 / max(
-                                                    1e-9,
-                                                    abs(float(
-                                                        _item["block"].get(
-                                                            "entry") or 0)
-                                                        - float(
-                                                            _item["block"].get(
-                                                                "stop_m15") or 0))
-                                                    * 100.0 * 0.01))
-                                            from execution.practice_v2_manager \
-                                                import session_of_bar as _sess_of_bar
+                                        _done = _item.setdefault("done", {})
+                                        for _variant in ("m15", "h1"):
+                                            if _done.get(_variant):
+                                                continue
+                                            _o = _pv2.shadow_outcome(
+                                                _item["block"], _variant,
+                                                _m5_now, span_seconds=300)
+                                            if _o and _o.get("exit_kind") != "unresolved" \
+                                                    and _o.get("r_net") is not None:
+                                                _done[_variant] = True
+                                                _orec = {
+                                                    "r": float(_o["r_net"]),
+                                                    "day": _item.get("day"),
+                                                    "session": _item.get("session"),
+                                                    "expired": bool(_o.get("expired")),
+                                                }
+                                                if _variant == "m15":
+                                                    _resolved_now.append(_orec)
+                                                else:
+                                                    _h1_list = getattr(
+                                                        _v2state,
+                                                        "shadow_outcomes_h1",
+                                                        None)
+                                                    if _h1_list is None:
+                                                        _v2state.shadow_outcomes_h1 = _h1_list = []
+                                                    _h1_list.append(_orec)
+                                                try:
+                                                    from execution.practice_v2_manager \
+                                                        import append_shadow_event as _v2_app_out
 
-                                            _resolved_now.append({
-                                                "r": round(_r_net, 4),
-                                                "day": _item["day"],
-                                                "session": _sess_of_bar(
-                                                    (_item.get("block") or {}).get("bar_time") or 0)})
-                                        else:
+                                                    _v2_app_out({
+                                                        "event": "outcome",
+                                                        "signal_id": _item.get("signal_id"),
+                                                        "variant": _variant,
+                                                        "exit_kind": _o.get("exit_kind"),
+                                                        "expired": bool(_o.get("expired")),
+                                                        "net": _o.get("net"),
+                                                        "r_net": _o.get("r_net"),
+                                                        "day": _item.get("day"),
+                                                        "session": _item.get("session"),
+                                                        "canary": bool(_item.get("canary")),
+                                                        "retro": bool(_item.get("retro")),
+                                                        "resolved_at": time.time(),
+                                                    })
+                                                except Exception:
+                                                    pass
+                                                if _item.get("canary") and _variant == "m15":
+                                                    try:
+                                                        from execution.practice_v2_manager \
+                                                            import write_canary_state as _v2_wcs
+
+                                                        _v2_wcs({
+                                                            "date": _item.get("day"),
+                                                            "status": "ok",
+                                                            "signal_id": _item.get("signal_id"),
+                                                            "injected_at": _item.get("injected_at"),
+                                                            "outcome_at": time.time(),
+                                                            "exit_kind": _o.get("exit_kind"),
+                                                        })
+                                                    except Exception:
+                                                        pass
+                                        if not all(_done.get(_v) for _v in ("m15", "h1")):
                                             _still.append(_item)
                                     _v2state.shadow_pending = _still
+                                    try:
+                                        from execution.practice_v2_manager \
+                                            import save_pending as _v2_save_pend
+
+                                        _v2_save_pend(_still)
+                                    except Exception:
+                                        pass
                                     _all_res = list(getattr(
                                         _v2state, "shadow_outcomes", []) or [])
                                     _all_res.extend(_resolved_now)
@@ -2374,15 +2616,21 @@ class Scanner:
                                         "scanner v2 flip-gate error count",
                                         _v2gate_err)
                                     _v2_errors_n = 999999
-                                # Amendment (4) diversity: >=10
-                                # trading days, >=3 sessions, no
-                                # day >25% of resolved.
+                                # Amendment (4) diversity + durable
+                                # counts (amendment (5)): the gate
+                                # reads the durable shadow log, not
+                                # in-memory counters.
+                                _v2_dc = {}
                                 try:
                                     from execution.practice_v2_manager \
                                         import diversity_ok as _v2_diversity_ok
+                                    from execution.practice_v2_manager \
+                                        import durable_counts as _v2_durable_counts
 
+                                    _v2_dc = _v2_durable_counts()
                                     _v2_div_ok, _v2_div_stats = (
-                                        _v2_diversity_ok(_all_res))
+                                        _v2_diversity_ok(
+                                            _v2_dc.get("m15_outcomes") or []))
                                 except Exception as _v2div_err:
                                     from execution.practice_v2_manager \
                                         import log_v2_error as _v2_log_err5
@@ -2391,6 +2639,10 @@ class Scanner:
                                                  "scanner v2 diversity gate",
                                                  _v2div_err)
                                     _v2_div_ok, _v2_div_stats = False, {}
+                                _v2_dc_floor = _v2_dc.get("floor_avg_r_m15")
+                                _v2_floor_ok_dc = bool(
+                                    _v2_dc_floor is not None
+                                    and float(_v2_dc_floor) >= 0)
                                 if (not getattr(
                                         config,
                                         "PRACTICE_V2_LIVE_ENABLED",
@@ -2398,10 +2650,9 @@ class Scanner:
                                         and _v2_errors_n == 0
                                         and not _v2state.errors
                                         and _v2_div_ok
-                                        and len(_v2_ids) >= 20
-                                        and _v2_resolved >= 20
-                                        and _v2state.shadow_signals > 0
-                                        and _v2_floor_ok):
+                                        and int(_v2_dc.get("unique") or 0) >= 20
+                                        and int(_v2_dc.get("resolved_m15") or 0) >= 20
+                                        and _v2_floor_ok_dc):
                                     config.PRACTICE_V2_LIVE_ENABLED = True
                                     _flip_msg = (
                                         "PRACTICE_V2 ACTIVE (demo "
@@ -2435,6 +2686,8 @@ class Scanner:
                                                     _v2state.shadow_signals),
                                                 "errors": int(_v2_errors_n),
                                                 "diversity": _v2_div_stats,
+                                                "durable_unique": _v2_dc.get("unique"),
+                                                "durable_resolved_m15": _v2_dc.get("resolved_m15"),
                                                 "message": _flip_msg,
                                             }, _fh)
                                     except Exception:

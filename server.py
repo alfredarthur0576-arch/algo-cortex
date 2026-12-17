@@ -1562,6 +1562,22 @@ def _sync_status():
         _v2_banner = None
     base["v2_watchdog_banner"] = _v2_banner
 
+    # Daily canary failure banner (amendment (5)).
+    _canary_banner = None
+    try:
+        from execution.practice_v2_manager import (
+            read_canary_state as _rcs_banner)
+
+        _cs = _rcs_banner()
+        if _cs.get("status") == "failed":
+            _canary_banner = (
+                "V2 CANARY FAILED: today's synthetic test signal "
+                "(%s) produced no outcome. Detect->log->resolve "
+                "path needs attention." % _cs.get("signal_id"))
+    except Exception:
+        _canary_banner = None
+    base["v2_canary_banner"] = _canary_banner
+
     if problems:
         return {**base, "state": "red",
                 "message": "Sync mismatch: " + "; ".join(problems),
@@ -2614,13 +2630,27 @@ def _reliability_payload():
         _v2s["resolved"] = None
         _v2s["floor_avg_r"] = None
         try:
+            from execution.practice_v2_manager import durable_counts as _dc_srv
+            from execution.practice_v2_manager import (
+                read_canary_state as _rcs_srv)
+
+            _dc = _dc_srv()
+            _v2s["durable_unique"] = _dc.get("unique")
+            _v2s["resolved"] = _dc.get("resolved_m15")
+            _v2s["resolved_h1"] = _dc.get("resolved_h1")
+            _v2s["expired_m15"] = _dc.get("expired_m15")
+            _v2s["expired_h1"] = _dc.get("expired_h1")
+            _v2s["floor_avg_r"] = _dc.get("floor_avg_r_m15")
+            _v2s["days"] = _dc.get("days")
+            _v2s["sessions"] = _dc.get("sessions")
+            _v2s["max_day_share"] = _dc.get("max_day_share")
+            _v2s["canary"] = _rcs_srv()
+        except Exception:
+            pass
+        try:
             _v2_state_live = getattr(
                 get_scanner(), "_practice_v2_state", None)
             if _v2_state_live is not None:
-                _v2s["resolved"] = int(getattr(
-                    _v2_state_live, "shadow_resolved", 0) or 0)
-                _v2s["floor_avg_r"] = getattr(
-                    _v2_state_live, "shadow_net_avg_r", None)
                 _v2s["last_eval_at"] = getattr(
                     _v2_state_live, "last_eval_at", None)
         except Exception:

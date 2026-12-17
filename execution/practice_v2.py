@@ -262,10 +262,15 @@ def can_add(earlier_positions, atr_m15, structure_intact,
     return True, "add allowed"
 
 
-def shadow_outcome(block, variant, future_bars, span_seconds=300):
+def shadow_outcome(block, variant, future_bars, span_seconds=300,
+                   costs_usd=0.31, expiry_seconds=86400):
     """Hypothetical outcome of a shadow signal on later bars
-    (M1/M5 shape: time/open/high/low/close). First touch of
-    stop/target; same-bar double touch -> stop first."""
+    (M1/M5 shape: time/open/high/low/close), per amendment (5):
+    both variants resolved identically; gap fills at the open;
+    same-bar double touch = stop first; unresolved after 24h
+    resolves "expired" at the last close at/before expiry.
+    Net deducts spread $0.20 + commission $0.11 (swap $0.00
+    measured) = costs_usd. "net"/"r" are AFTER costs."""
     if not block or not block.get("ok"):
         return None
     entry = float(block.get("entry") or 0)
@@ -280,34 +285,55 @@ def shadow_outcome(block, variant, future_bars, span_seconds=300):
         return None
     risk_usd = abs(entry - stop) * 100.0 * 0.01
     entry_time = float(block.get("bar_time") or 0)
+    deadline = entry_time + float(expiry_seconds)
+
+    def _result(px, kind, gap=False, expired=False):
+        move = (px - entry) if buy else (entry - px)
+        gross = round(move * 100.0 * 0.01, 2)
+        net = round(gross - float(costs_usd), 4)
+        r_net = round(net / risk_usd, 4) if risk_usd else None
+        return {"variant": variant, "exit": kind, "exit_kind": kind,
+                "net": net, "gross_net": gross, "r": r_net,
+                "r_net": r_net, "gap": bool(gap),
+                "expired": bool(expired)}
+
+    prev_close = None
     for bar in future_bars or []:
         bt = float(bar.get("time") or 0)
         if bt + span_seconds <= entry_time:
             continue
-        hi = float(bar.get("high") or 0); lo = float(bar.get("low") or 0)
-        def _net(px):
-            move = (px - entry) if buy else (entry - px)
-            return round(move * 100.0 * 0.01, 2)
+        if bt >= deadline:
+            if prev_close is not None:
+                return _result(prev_close, "expired", expired=True)
+            return {"variant": variant, "exit": "unresolved",
+                    "exit_kind": "unresolved", "net": None, "r": None,
+                    "r_net": None, "gap": False, "expired": False}
+        o = float(bar.get("open") or 0)
+        hi = float(bar.get("high") or 0)
+        lo = float(bar.get("low") or 0)
+        cl = float(bar.get("close") or 0)
         if buy:
+            if o <= stop:
+                return _result(o, "SL", gap=True)
+            if o >= target:
+                return _result(o, "TP", gap=True)
             if lo <= stop:
-                return {"variant": variant, "exit": "SL",
-                        "net": _net(stop),
-                        "r": round(_net(stop) / risk_usd, 3) if risk_usd else None}
+                return _result(stop, "SL")
             if hi >= target:
-                return {"variant": variant, "exit": "TP",
-                        "net": _net(target),
-                        "r": round(_net(target) / risk_usd, 3) if risk_usd else None}
+                return _result(target, "TP")
         else:
+            if o >= stop:
+                return _result(o, "SL", gap=True)
+            if o <= target:
+                return _result(o, "TP", gap=True)
             if hi >= stop:
-                return {"variant": variant, "exit": "SL",
-                        "net": _net(stop),
-                        "r": round(_net(stop) / risk_usd, 3) if risk_usd else None}
+                return _result(stop, "SL")
             if lo <= target:
-                return {"variant": variant, "exit": "TP",
-                        "net": _net(target),
-                        "r": round(_net(target) / risk_usd, 3) if risk_usd else None}
+                return _result(target, "TP")
+        prev_close = cl
     return {"variant": variant, "exit": "unresolved",
-            "net": None, "r": None}
+            "exit_kind": "unresolved", "net": None, "r": None,
+            "r_net": None, "gap": False, "expired": False}
 
 
 def total_risk_ok(positions_after_be):

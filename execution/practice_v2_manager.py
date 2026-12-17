@@ -128,6 +128,143 @@ def v2_shadow_status(rows, now=None):
     }
 
 
+# ---- durable shadow evidence (amendment (5)) -------------------------
+# Pending signals persist to disk and rehydrate on startup; the
+# flip gate reads durable log-derived counts, never in-memory
+# counters alone. Shadow log is append-only JSONL:
+#   {"event":"signal", signal_id, day, session, bar_time, ts,
+#    canary, retro, block:{...}}
+#   {"event":"outcome", signal_id, variant, exit_kind, net,
+#    r_net, day, session, canary, retro, expired, resolved_at}
+
+def _data_root():
+    return getattr(config, "DATA_DIR", None) or os.path.join(
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "data")
+
+
+def shadow_log_path():
+    return os.path.join(str(_data_root()), "practice_v2_shadow_log.jsonl")
+
+
+def pending_path():
+    return os.path.join(str(_data_root()), "practice_v2_pending.json")
+
+
+def canary_state_path():
+    return os.path.join(str(_data_root()), "practice_v2_canary.json")
+
+
+def append_shadow_event(record):
+    try:
+        path = shadow_log_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, default=str) + "\n")
+        return True
+    except Exception:
+        return False
+
+
+def save_pending(items):
+    try:
+        path = pending_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"pending": list(items or [])}, fh, default=str)
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
+def load_pending():
+    try:
+        with open(pending_path(), encoding="utf-8") as fh:
+            data = json.load(fh)
+        rows = data.get("pending") or []
+        return [r for r in rows if isinstance(r, dict)]
+    except Exception:
+        return []
+
+
+def read_canary_state():
+    try:
+        with open(canary_state_path(), encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return {}
+
+
+def write_canary_state(state):
+    try:
+        path = canary_state_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, default=str)
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
+def load_shadow_evidence():
+    """Replay the durable shadow log into signals + outcomes."""
+    signals = {}
+    outcomes = []
+    try:
+        with open(shadow_log_path(), encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                if rec.get("event") == "signal" and rec.get("signal_id"):
+                    signals[rec["signal_id"]] = rec
+                elif rec.get("event") == "outcome":
+                    outcomes.append(rec)
+    except OSError:
+        pass
+    return {"signals": signals, "outcomes": outcomes}
+
+
+def durable_counts(evidence=None):
+    """Gate counts from the durable log (canary excluded)."""
+    ev = evidence if evidence is not None else load_shadow_evidence()
+    signals = {sid: r for sid, r in ev["signals"].items()
+               if not r.get("canary")}
+    outs = [o for o in ev["outcomes"] if not o.get("canary")]
+    m15 = [o for o in outs if o.get("variant") == "m15"]
+    h1 = [o for o in outs if o.get("variant") == "h1"]
+    days = {o.get("day") for o in m15 if o.get("day")}
+    sessions = {o.get("session") for o in m15
+                if o.get("session") in ("asia", "london", "newyork")}
+    counts = {}
+    for o in m15:
+        if o.get("day"):
+            counts[o["day"]] = counts.get(o["day"], 0) + 1
+    max_share = (max(counts.values()) / len(m15)) if m15 and counts else 1.0
+    rs = [float(o["r_net"]) for o in m15 if o.get("r_net") is not None]
+    return {
+        "unique": len(signals),
+        "resolved_m15": len(m15),
+        "resolved_h1": len(h1),
+        "expired_m15": sum(1 for o in m15 if o.get("expired")),
+        "expired_h1": sum(1 for o in h1 if o.get("expired")),
+        "retro_m15": sum(1 for o in m15 if o.get("retro")),
+        "days": len(days),
+        "sessions": sorted(sessions),
+        "max_day_share": round(max_share, 4),
+        "floor_avg_r_m15": (round(sum(rs) / len(rs), 4) if rs else None),
+        "m15_outcomes": m15,
+    }
+
+
 def session_of_bar(bar_time):
     """Asia/London/NY by signal-bar UTC hour (amendment (4) windows;
     evening bars count toward days but toward no named session)."""
@@ -214,6 +351,7 @@ class V2State:
         self.evals_today = 0
         self.evals_day = None
         self.watchdog_fired_at = 0.0
+        self.shadow_outcomes_h1 = []
 
     def note_shadow_outcomes(self, outcomes):
         """outcomes: [{r_net_after_costs, day}] resolved only.

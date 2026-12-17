@@ -106,6 +106,78 @@ check("history-loader fallback also resolves",
 check("raw takes precedence over loader",
       m5_bars_for_resolve({"M5": future}, loader=lambda: []) == future)
 
+# ---- Amendment (5) alignment rules ----------------------------------
+from execution.practice_v2_manager import (
+    append_shadow_event, durable_counts, load_pending,
+    load_shadow_evidence, save_pending)
+
+# Gap at open through stop fills at the open (worse than stop).
+gap_bars = [mkbar(int(block["bar_time"]) + 300, 3690.0, 3695.0, 3680.0, 3690.0)]
+# block stop_m15 = entry - 1.5*atr_m15 (~3698.4); open 3690 is below it.
+o_gap = shadow_outcome(block, "m15", gap_bars, span_seconds=300)
+check("gap-at-open through stop fills at the open (SL, gap)",
+      o_gap is not None and o_gap.get("exit") == "SL"
+      and o_gap.get("gap") is True
+      and abs(o_gap.get("net") - ((3690.0 - 3710.5) * 1.0 - 0.31)) < 0.02,
+      str(o_gap))
+
+# Same-bar double touch -> stop first.
+both_bars = [mkbar(int(block["bar_time"]) + 300, 3710.0, 3800.0, 3600.0, 3710.0)]
+o_both = shadow_outcome(block, "m15", both_bars, span_seconds=300)
+check("same-bar double touch resolves SL first",
+      o_both is not None and o_both.get("exit") == "SL", str(o_both))
+
+# Expiry: 24h of quiet bars -> expired at last close before deadline.
+quiet = []
+t0 = int(block["bar_time"]) + 300
+for i in range(300):
+    quiet.append(mkbar(t0 + i * 300, 3710.5, 3711.0, 3710.0, 3710.5))
+o_exp = shadow_outcome(block, "m15", quiet, span_seconds=300)
+check("24h unresolved -> expired at last close, costs deducted",
+      o_exp is not None and o_exp.get("exit") == "expired"
+      and o_exp.get("expired") is True
+      and abs(o_exp.get("net") - (0.0 - 0.31)) < 0.02, str(o_exp))
+
+# Both variants deduct spread+commission identically.
+o_m15 = shadow_outcome(block, "m15", future, span_seconds=300)
+o_h1 = shadow_outcome(block, "h1", future, span_seconds=300)
+if o_m15 and o_h1:
+    check("both variants resolve with $0.31 deducted (gross-net==0.31)",
+          abs((o_m15["gross_net"] - o_m15["net"]) - 0.31) < 1e-9
+          and abs((o_h1["gross_net"] - o_h1["net"]) - 0.31) < 1e-9,
+          str((o_m15, o_h1)))
+else:
+    check("both variants resolve with $0.31 deducted", False, str((o_m15, o_h1)))
+
+# Persistence + restart rehydration + canary exclusion.
+save_pending([{"signal_id": "s1", "day": "2026-12-16",
+               "session": "asia", "canary": False, "done": {}}])
+append_shadow_event({"event": "signal", "signal_id": "s1",
+                     "day": "2026-12-16", "session": "asia",
+                     "canary": False, "retro": False})
+append_shadow_event({"event": "outcome", "signal_id": "s1",
+                     "variant": "m15", "exit_kind": "TP",
+                     "net": 40.0, "r_net": 1.6, "day": "2026-12-16",
+                     "session": "asia", "canary": False, "retro": False,
+                     "expired": False})
+append_shadow_event({"event": "signal", "signal_id": "canary|2026-12-16",
+                     "day": "2026-12-16", "session": "asia",
+                     "canary": True, "retro": False})
+append_shadow_event({"event": "outcome", "signal_id": "canary|2026-12-16",
+                     "variant": "m15", "exit_kind": "TP", "net": 0.7,
+                     "r_net": 1.4, "day": "2026-12-16", "session": "asia",
+                     "canary": True, "retro": False, "expired": False})
+dc = durable_counts()
+check("durable counts: canary excluded (unique 1, resolved 1)",
+      dc["unique"] == 1 and dc["resolved_m15"] == 1
+      and abs(dc["floor_avg_r_m15"] - 1.6) < 1e-9, str(dc))
+check("pending survives a simulated restart (load_pending)",
+      len(load_pending()) == 1
+      and load_pending()[0]["signal_id"] == "s1")
+ev = load_shadow_evidence()
+check("evidence replay sees signal+outcome events",
+      len(ev["signals"]) == 2 and len(ev["outcomes"]) == 2)
+
 print()
 print("=" * 64)
 print("%d passed, %d failed" % (_results["pass"], _results["fail"]))
