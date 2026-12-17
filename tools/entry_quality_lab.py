@@ -42,6 +42,18 @@ BOOT_N = 5000
 LANE_START = 1797246001.0
 
 
+def outcome_validity(net, risk_usd, first_bar_ts, entry_ts):
+    """Replay hygiene (docs/REPLAY_HYGIENE.md): INVALID if the
+    loss exceeds 1.1x planned stop risk, or the path starts
+    after a store gap at entry. Returns (ok, reason_or_None)."""
+    if net is not None and risk_usd and float(net) < -1.1 * float(risk_usd):
+        return False, "over_stop"
+    if first_bar_ts is not None and entry_ts is not None:
+        if int(first_bar_ts) > int(entry_ts) + 120:
+            return False, "store_gap_at_entry"
+    return True, None
+
+
 def day_of(ts):
     return datetime.datetime.fromtimestamp(int(ts), datetime.timezone.utc).date().isoformat()
 
@@ -57,7 +69,7 @@ def h1_shadow_path():
 
 
 def load_existing():
-    seen_dec, seen_out = set(), set()
+    seen_dec, seen_out = set(), {}
     try:
         with open(h1_shadow_path(), encoding="utf-8") as fh:
             for line in fh:
@@ -71,7 +83,8 @@ def load_existing():
                 if rec.get("event") == "decision":
                     seen_dec.add(rec.get("decision_id"))
                 elif rec.get("event") == "outcome":
-                    seen_out.add((rec.get("decision_id"), rec.get("variant")))
+                    # last event per (decision, variant) wins
+                    seen_out[(rec.get("decision_id"), rec.get("variant"))] = rec
     except OSError:
         pass
     return seen_dec, seen_out
@@ -148,10 +161,14 @@ def main():
     analysis_pkg.fetcher.full_instrument = lambda c, t: holder["b"]
 
     closes = []
+    _h1_times = {int(b["time"]) for b in h1_all}
     _ct = int(LANE_START // 3600) * 3600 + 3600
     _last_h1_close = int(h1_all[-1]["time"]) + 3600 if h1_all else 0
     while _ct <= _last_h1_close:
-        closes.append(_ct)
+        # Replay hygiene rule 2: never fabricate a decision from
+        # a stale slice - the H1 bar for this close must exist.
+        if (_ct - 3600) in _h1_times:
+            closes.append(_ct)
         _ct += 3600
 
     decisions = []
@@ -228,18 +245,23 @@ def main():
         lab.entry_time = float(entry_ts)
         start_idx = bisect.bisect_left(m1_times, int(entry_ts // 60 * 60))
         path = m1_path[start_idx:start_idx + 60 * 24 * 7]
+        first_ts = int(path[0]["time"]) if path else None
         direction = "BUY" if dec["buy"] else "SELL"
         res = lab.simulate(entry_price, direction, dec["atr_h1"], path, "X0")
+        risk = res["dist0"] * 100.0 * 0.01
+        _ok_gap, _why_gap = outcome_validity(None, risk, first_ts, entry_ts)
         if res["exit_kind"] == "unresolved" or res["exit_price"] is None:
             return {"exit_kind": "unresolved", "net": None, "r_net": None,
-                    "initial_stop": bool(res.get("initial_stop"))}
+                    "initial_stop": bool(res.get("initial_stop")),
+                    "valid": _ok_gap, "invalid_reason": _why_gap}
         sign = 1.0 if dec["buy"] else -1.0
         gross = (float(res["exit_price"]) - entry_price) * sign * 100.0 * 0.01
         net = gross - 0.31
-        risk = res["dist0"] * 100.0 * 0.01
+        _ok, _why = outcome_validity(net, risk, first_ts, entry_ts)
         return {"exit_kind": res["exit_kind"], "net": round(net, 4),
                 "r_net": round(net / risk, 4) if risk else None,
-                "initial_stop": bool(res.get("initial_stop"))}
+                "initial_stop": bool(res.get("initial_stop")),
+                "valid": _ok, "invalid_reason": _why}
 
     m15_all = DATA["M15"]
     m15_times = [int(b["time"]) for b in m15_all]
@@ -272,8 +294,14 @@ def main():
             for vname, o in (("baseline", o_base), ("Y1", outcomes["Y1"][did]),
                              ("Y2", outcomes["Y2"][did]),
                              ("Y1Y2", outcomes["Y1Y2"][did])):
-                if (did, vname) in seen_out:
-                    continue
+                _stored = seen_out.get((did, vname))
+                if _stored is not None:
+                    _same = (
+                        _stored.get("exit_kind") == (o.get("exit_kind") if o else "skipped")
+                        and _stored.get("net") == (o.get("net") if o else None)
+                        and _stored.get("valid") == (o.get("valid") if o else None))
+                    if _same:
+                        continue
                 if o is None:
                     append_record({"event": "outcome", "decision_id": did,
                                    "variant": vname, "exit_kind": "skipped",
@@ -284,8 +312,21 @@ def main():
                                    "variant": vname, "exit_kind": o.get("exit_kind"),
                                    "net": o.get("net"), "r_net": o.get("r_net"),
                                    "initial_stop": o.get("initial_stop"),
+                                   "valid": o.get("valid"),
+                                   "invalid_reason": o.get("invalid_reason"),
                                    "day": dec["day"], "buy": buy, "retro": True})
-                seen_out.add((did, vname))
+                seen_out[(did, vname)] = {"exit_kind": (o.get("exit_kind") if o else "skipped"),
+                                          "net": (o.get("net") if o else None),
+                                          "valid": (o.get("valid") if o else None)}
+
+    invalid_outcomes = []
+    for _vn, _mp in outcomes.items():
+        for _did, _o in _mp.items():
+            if _o is not None and _o.get("valid") is False:
+                invalid_outcomes.append({
+                    "decision_id": _did, "variant": _vn,
+                    "reason": _o.get("invalid_reason"),
+                    "net": _o.get("net")})
 
     def stats_for(vname, dec_filter=None):
         rows = []
@@ -293,7 +334,7 @@ def main():
             if dec_filter and not dec_filter(dec):
                 continue
             o = outcomes[vname].get(dec["decision_id"])
-            if o is None:
+            if o is None or o.get("valid") is False:
                 continue
             rows.append((dec, o))
         resolved = [(d, o) for d, o in rows if o.get("r_net") is not None]
@@ -427,6 +468,7 @@ def main():
             comparisons[name]["months_to_evidence"] = (
                 round(n_req / (per_day * 21.0), 1) if per_day else None)
     report["comparisons_vs_baseline"] = comparisons
+    report["invalid_outcomes"] = invalid_outcomes
     report["elapsed_s"] = round(time.time() - t0, 1)
     print(json.dumps(report, indent=1), flush=True)
     if args.json:

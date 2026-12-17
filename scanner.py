@@ -2176,6 +2176,92 @@ class Scanner:
                             except Exception:
                                 pass
 
+                        # Hourly refusal logging (item 2): track the
+                        # latest unopened H1 close; flush a blocked
+                        # decision row at window end or supersede.
+                        try:
+                            _hr_bar = (_presult.get("plan") or {}).get(
+                                "bar_time")
+                            if _hr_bar is not None:
+                                if _presult.get("opened"):
+                                    self._hourly_pending_close = None
+                                else:
+                                    _pend_hr = getattr(
+                                        self, "_hourly_pending_close", None)
+                                    if (_pend_hr is not None
+                                            and _pend_hr.get("bar_time") != int(_hr_bar)):
+                                        # Superseded by a newer close:
+                                        # flush the old refusal first.
+                                        try:
+                                            from core import (
+                                                practice_decision_log as _pdl_hr0)
+                                            from execution.practice_lane import (
+                                                gate_class as _hr_gc0)
+                                            from execution.practice_lane import (
+                                                meter_gate_for_stage as _hr_mg0)
+
+                                            _already0 = any(
+                                                int(_r.get("bar_time") or -1) == int(_pend_hr["bar_time"])
+                                                and _r.get("decision") == "blocked"
+                                                for _r in _pdl_hr0.read_decisions(limit=300))
+                                            if not _already0:
+                                                _pdl_hr0.append_decision({
+                                                    "bar_time": _pend_hr["bar_time"],
+                                                    "decision": "blocked",
+                                                    "stage": _pend_hr.get("stage"),
+                                                    "gate": _hr_mg0(_pend_hr.get("stage")),
+                                                    "class": _hr_gc0(_pend_hr.get("stage")),
+                                                    "reason": _pend_hr.get("reason"),
+                                                    "lane": "practice_hourly",
+                                                    "app_running": True,
+                                                    "route_armed": bool(route_armed),
+                                                    "mt5_connected": True,
+                                                })
+                                        except Exception:
+                                            pass
+                                        _pend_hr = None
+                                    if (_pend_hr is None
+                                            or _pend_hr.get("bar_time") != int(_hr_bar)):
+                                        _pend_hr = {
+                                            "bar_time": int(_hr_bar),
+                                            "stage": _presult.get("stage"),
+                                            "reason": str(
+                                                _presult.get("reason") or "")[:400],
+                                        }
+                                        self._hourly_pending_close = _pend_hr
+                                    else:
+                                        _pend_hr["stage"] = _presult.get("stage")
+                                        _pend_hr["reason"] = str(
+                                            _presult.get("reason") or "")[:400]
+                                    if time.time() > int(_hr_bar) + 3900:
+                                        from core import (
+                                            practice_decision_log as _pdl_hr)
+                                        from execution.practice_lane import (
+                                            gate_class as _hr_gate_class)
+                                        from execution.practice_lane import (
+                                            meter_gate_for_stage as _hr_meter_gate)
+
+                                        _already = any(
+                                            int(_r.get("bar_time") or -1) == int(_hr_bar)
+                                            and _r.get("decision") == "blocked"
+                                            for _r in _pdl_hr.read_decisions(limit=300))
+                                        if not _already:
+                                            _pdl_hr.append_decision({
+                                                "bar_time": _pend_hr["bar_time"],
+                                                "decision": "blocked",
+                                                "stage": _pend_hr.get("stage"),
+                                                "gate": _hr_meter_gate(_pend_hr.get("stage")),
+                                                "class": _hr_gate_class(_pend_hr.get("stage")),
+                                                "reason": _pend_hr.get("reason"),
+                                                "lane": "practice_hourly",
+                                                "app_running": True,
+                                                "route_armed": bool(route_armed),
+                                                "mt5_connected": True,
+                                            })
+                                        self._hourly_pending_close = None
+                        except Exception:
+                            pass
+
                         _pdecision = self._decisions.get("XAUUSD")
                         if isinstance(_pdecision, dict):
                             _pdecision["practice"] = {
