@@ -54,9 +54,14 @@ def _emergency_mult():
 def _contract_for(canonical, contract=None):
     if contract:
         return float(contract)
-    spec = (getattr(config, "INSTRUMENTS", {}) or {}).get(
-        str(canonical or "").upper()) or {}
-    return float(spec.get("contract") or 0) or 0.0
+    try:
+        from execution import symbol_specs
+
+        return symbol_specs.contract_for(canonical)
+    except Exception:
+        spec = (getattr(config, "INSTRUMENTS", {}) or {}).get(
+            str(canonical or "").upper()) or {}
+        return float(spec.get("contract") or 0) or 0.0
 
 
 def stop_risk_usd(reference_price, stop_loss, lots, contract):

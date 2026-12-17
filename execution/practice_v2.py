@@ -246,7 +246,12 @@ def can_add(earlier_positions, atr_m15, structure_intact,
         return False, "never add to a loser (position 1 under water)"
     n = len(earlier_positions)
     need_atr = 0.5 if n == 1 else 1.0
-    contract = 100.0
+    try:
+        from execution import symbol_specs as _specs_v2
+
+        contract = _specs_v2.contract_for("XAUUSD")
+    except Exception:
+        contract = 100.0
     gains_atr = []
     for p in earlier_positions:
         entry = float(p.get("price_open") or p.get("entry") or 0)

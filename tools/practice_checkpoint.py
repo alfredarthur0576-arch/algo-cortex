@@ -35,6 +35,14 @@ SIM_HORIZON_SECONDS = 45 * 86400
 
 
 def _contract(canonical="XAUUSD"):
+    try:
+        from execution import symbol_specs
+
+        v = symbol_specs.contract_for(canonical)
+        if v:
+            return float(v)
+    except Exception:
+        pass
     spec = config.INSTRUMENTS.get(canonical) or {}
     return float(spec.get("contract") or 100.0)
 

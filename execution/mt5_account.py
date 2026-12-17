@@ -356,6 +356,15 @@ def _verify_demo(mt5):
             code="UNEXPECTED_SERVER",
         )
 
+    # ---- Login pin (main instance) ----
+    expected_login = getattr(config, "MT5_EXPECTED_LOGIN", None)
+    if expected_login and int(getattr(info, "login", 0) or 0) != int(expected_login):
+        raise LiveTradingBlocked(
+            f"Connected login {info.login}, but MT5_EXPECTED_LOGIN is "
+            f"set to {expected_login}. Refusing rather than assuming.",
+            code="UNEXPECTED_LOGIN",
+        )
+
     audit.record("demo_verified", account={
         "login": info.login,
         "server": info.server,

@@ -81,6 +81,9 @@ def isolate():
     try:
         import config
         config.DATA_DIR = _TEMP
+        # Fake terminals must not be pinned to the real account.
+        config.MT5_EXPECTED_SERVER = None
+        config.MT5_EXPECTED_LOGIN = None
     except Exception:
         pass
 

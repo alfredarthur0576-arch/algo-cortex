@@ -781,6 +781,19 @@ class MT5Route:
                 market = self._read_market()
                 account = market["account"]
 
+                # Refresh the symbol spec cache from the terminal
+                # (robustness fix 2026-12-17): every contract/tick/
+                # volume figure downstream sources from here.
+                try:
+                    from execution import symbol_specs as _specs_pf
+
+                    _specs_pf.refresh_specs(
+                        market["mt5"],
+                        {c: route_broker_symbol(c)
+                         for c in route_canonicals()})
+                except Exception:
+                    pass
+
                 self._check(
                     checks, "Account readable", True,
                     f"Balance {account.get('balance')} "

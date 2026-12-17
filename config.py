@@ -1422,7 +1422,11 @@ MT5_PATH = MT5_TERMINAL_PATH
 #
 # The same guard exists independently in providers/mt5.py, so the
 # data path is unaffected either way.
-MT5_EXPECTED_SERVER = None
+MT5_EXPECTED_SERVER = "Exness-MT5Trial10"
+# Login pin for the demo proof (main instance; tests null it via
+# _isolation). The ledger binding independently refuses any
+# login/server change.
+MT5_EXPECTED_LOGIN = 81753474
 
 # Whether the dashboard may route orders to MetaTrader 5.
 #

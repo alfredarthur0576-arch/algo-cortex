@@ -34,7 +34,15 @@ def position_risk_usd(position):
                   or position.get("entry") or 0)
     stop = float(position.get("sl") or position.get("stop_loss") or 0)
     lots = float(position.get("volume") or position.get("lots") or 0.01)
-    contract = 100.0
+    _sym = str(position.get("canonical") or position.get("symbol") or "").upper()
+    _canon = "XAUUSD" if _sym.startswith("XAUUSD") else (
+        "BTCUSD" if _sym.startswith("BTCUSD") else _sym or "XAUUSD")
+    try:
+        from execution import symbol_specs
+
+        contract = symbol_specs.contract_for(_canon)
+    except Exception:
+        contract = 100.0
     if entry <= 0 or stop <= 0:
         return 0.0
     return abs(entry - stop) * contract * lots

@@ -70,7 +70,7 @@ MARGIN_BUFFER_PERCENT = 5.0
 # close-all scoping (which is by magic) silently stops matching. The
 # backend refuses to build a request when config disagrees, so a drift is
 # a loud refusal rather than a quiet untracked position.
-MT5_MAGIC_EXPECTED = 20260001
+MT5_MAGIC_EXPECTED = int(config.MT5_MAGIC)
 
 # MT5 truncates a comment at 31 characters. The identity tag goes first
 # so truncation can only ever cut the human-readable part.
