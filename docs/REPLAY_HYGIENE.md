@@ -25,3 +25,16 @@ means, CIs, win rates and counts. The −$58.15 artefact for
 the 2026-12-16 17:00 close (frozen inputs after the host
 slept; candle store has no bars that evening) is the type
 case: rules 2 and 3 both fire.
+
+## Amendment 2026-12-17 (before the next analysis)
+
+The INVALID rule now depends on **input validity only**:
+required bars absent from the store, stale decision inputs,
+or a path that starts after a store gap/frontier. A loss
+larger than 1.1x the planned stop is **not by itself
+invalid**: with valid inputs it is a genuine gap-through-
+stop loss, stays in every statistic, and is flagged
+"gap_loss". Over-stop outcomes whose inputs are invalid are
+excluded as before (reason recorded). The previous rule
+version (any >1.1x loss invalid) is superseded; lab results
+are re-run under this rule and reported side by side.
