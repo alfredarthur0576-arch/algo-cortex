@@ -51,6 +51,11 @@ check("record identity fields",
 
 rec_buy = exit_geometry_shadow_record(
     999, {"direction": "BUY", "entry": 3700.0, "atr": 10.0})
+check("X5 disaster stop/TP match X0 with invalidation flagged",
+      v["X5"]["stop"] == v["X0"]["stop"]
+      and v["X5"]["target"] == v["X0"]["target"]
+      and "invalidation" in v["X5"], str(v.get("X5")))
+
 check("BUY mirror: stop below, target above",
       rec_buy["variants"]["X0"]["stop"] == 3685.0
       and rec_buy["variants"]["X0"]["target"] == 3720.0

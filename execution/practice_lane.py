@@ -439,6 +439,8 @@ def exit_geometry_shadow_record(ticket, plan_block):
             "X3": {"stop": lv(-1.0), "target": lv(2.0)},
             "X4": {"stop": lv(-1.5), "target": lv(4.5),
                    "be_at_r": 0.5, "trail_atr_mult": 1.5},
+            "X5": {"stop": lv(-1.5), "target": lv(2.0),
+                   "invalidation": "M15 swing-break close or H1 bias flip"},
         },
     }
 

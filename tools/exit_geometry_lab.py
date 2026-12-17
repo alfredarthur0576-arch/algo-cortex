@@ -27,7 +27,7 @@ CONTRACT = 100.0
 LOTS = 0.01
 
 
-def simulate(entry, direction, atr_h1, bars, variant):
+def simulate(entry, direction, atr_h1, bars, variant, ctx=None):
     buy = direction == "BUY"
     sign = 1.0 if buy else -1.0
     sl_mult = 1.0 if variant == "X3" else 1.5
@@ -41,13 +41,20 @@ def simulate(entry, direction, atr_h1, bars, variant):
     best = entry
     peak_net = 0.0
     be_done = False
-    managed = variant in ("X0", "X2", "X3", "X4")
+    managed = variant in ("X0", "X2", "X3", "X4", "X5")
     t_end = entry_time + 7 * 86400
+    _bias_events = list((ctx or {}).get("bias_events") or []) if variant == "X5" else []
+    _m15_events = list((ctx or {}).get("m15_events") or []) if variant == "X5" else []
+    _bias_ptr = 0
+    _m15_ptr = 0
     for b in bars:
         bt = int(b["time"])
         if bt > t_end:
             break
         o, h, l, c = float(b["open"]), float(b["high"]), float(b["low"]), float(b["close"])
+        # 0) X5 bias-flip invalidation: exit at this bar's open
+        while _bias_ptr < len(_bias_events) and bt >= _bias_events[_bias_ptr]:
+            return _finish(o, "INVALID_BIAS", False, dist0)
         # 1) adverse extreme vs active stop (gap at open)
         if buy and l <= active_stop:
             px = o if o <= active_stop else active_stop
@@ -88,13 +95,17 @@ def simulate(entry, direction, atr_h1, bars, variant):
         if not buy and l <= tp:
             return _finish(tp, "TP", False, dist0)
         # 4) close-based exits
+        if variant == "X5":
+            while _m15_ptr < len(_m15_events) and _m15_events[_m15_ptr][0] <= bt + 60:
+                return _finish(_m15_events[_m15_ptr][1], "INVALID_M15",
+                               False, dist0)
         dt = datetime.datetime.fromtimestamp(bt, datetime.timezone.utc)
         if dt.weekday() == 4 and dt.hour >= 20:
             return _finish(c, "WEEKEND", False, dist0)
         net_close = (c - entry) * sign * CONTRACT * LOTS
         if variant == "X2" and bt >= entry_time + 10800 and net_close <= 0:
             return _finish(c, "TIME_STOP", False, dist0)
-        if variant in ("X0", "X2", "X3"):
+        if variant in ("X0", "X2", "X3", "X5"):
             if net_close >= 8.0:
                 return _finish(c, "HARD8", False, dist0)
             if peak_net >= 2.0 and net_close <= 0.7 * peak_net:
@@ -124,8 +135,70 @@ def main():
     h1 = history.read_rows("XAUUSD", "H1") or []
     m1_times = [int(b["time"]) for b in m1]
 
+    # X5 context precompute: M15 confirmed swings + overall bias
+    # per H1 close over the lane period (patched-fetcher analyse
+    # on truncated history, identical to the live wrapper inputs).
+    m15_all = history.read_rows("XAUUSD", "M15") or []
+    from analysis import structure as _ST
+    _sw15 = _ST.find_swings(m15_all, atr_multiple=1.0)
+    _conf_highs = sorted((int(p["confirmed_index"]), float(p["price"]))
+                         for p in _sw15["highs"])
+    _conf_lows = sorted((int(p["confirmed_index"]), float(p["price"]))
+                        for p in _sw15["lows"])
+    _conf_highs_idx = [c for c, _ in _conf_highs]
+    _conf_lows_idx = [c for c, _ in _conf_lows]
+    _m15_times = [int(b["time"]) for b in m15_all]
+
+    def _last_conf(conf, idxs, j):
+        k = bisect.bisect_right(idxs, j) - 1
+        return conf[k][1] if k >= 0 else None
+
+    _bias_by_close = {}
+    try:
+        import analysis as _analysis_pkg
+
+        _TF_SPAN = {"D1": 86400, "H4": 14400, "H1": 3600,
+                    "M15": 900, "M5": 300}
+        _DATA = {tf: (history.read_rows("XAUUSD", tf) or [])
+                 for tf in _TF_SPAN}
+
+        def _slice_to(rows, now, span, limit=300):
+            return [b for b in rows
+                    if int(b["time"]) + span <= now][-limit:]
+
+        _holder = {}
+        _orig_fetch = _analysis_pkg.fetcher.full_instrument
+        _analysis_pkg.fetcher.full_instrument = (
+            lambda c, t: _holder["b"])
+        try:
+            _lane_start = int(float(opened[0].get("opened_at") or 0)) if opened else 0
+            _last_close = (int(h1[-1]["time"]) + 3600) if h1 else 0
+            _ct = (_lane_start // 3600) * 3600
+            while _ct <= _last_close:
+                _at = _ct + 120
+                _candles = {tf: _slice_to(_DATA[tf], _at, _TF_SPAN[tf])
+                            for tf in _TF_SPAN}
+                if _candles["M5"]:
+                    _lc = float(_candles["M5"][-1]["close"])
+                    _holder["b"] = {
+                        "label": "Gold", "group": "metals",
+                        "quote": {"bid": _lc, "ask": _lc, "mid": _lc},
+                        "provider": "history", "provider_label": "lab",
+                        "realtime": False, "broker_symbol": "XAUUSDz",
+                        "spec": {}, "timeframes": list(_TF_SPAN),
+                        "candles": _candles}
+                    _a = _analysis_pkg.analyse_instrument("XAUUSD")
+                    _bias_by_close[int(_ct)] = (
+                        (_a.get("overall") or {}).get("bias"))
+                _ct += 3600
+        finally:
+            _analysis_pkg.fetcher.full_instrument = _orig_fetch
+    except Exception as _bias_err:
+        print("bias series unavailable (%s); X5 bias events empty"
+              % _bias_err, flush=True)
+
     global entry_time
-    variants = ("X0", "X1", "X2", "X3", "X4")
+    variants = ("X0", "X1", "X2", "X3", "X4", "X5")
     per_variant = {v: [] for v in variants}
     for rec in opened:
         entry = float(rec.get("entry") or 0)
@@ -140,8 +213,38 @@ def main():
         start_idx = bisect.bisect_left(m1_times, int(et // 60 * 60))
         path = m1[start_idx:start_idx + 60 * 24 * 7]
         day = datetime.datetime.fromtimestamp(et, datetime.timezone.utc).date().isoformat()
+        # X5 context: M15 swing-break events + bias-flip closes
+        _ctx5 = None
+        if True:
+            _buy5 = direction == "BUY"
+            _entry_close_ts = int(et // 3600) * 3600
+            _entry_bias = _bias_by_close.get(_entry_close_ts)
+            _opp = "BEARISH" if _buy5 else "BULLISH"
+            _bias_events = sorted(
+                ts for ts, bias in _bias_by_close.items()
+                if ts > et and bias == _opp)
+            _m15_events = []
+            _i0 = bisect.bisect_left(_m15_times, int(et))
+            _i1 = bisect.bisect_right(_m15_times, int(et + 7 * 86400))
+            for _mi in range(_i0, _i1):
+                _bm = m15_all[_mi]
+                _cl = float(_bm["close"])
+                if _buy5:
+                    _ref = _last_conf(_conf_lows, _conf_lows_idx, _mi)
+                    if _ref is not None and _cl < _ref:
+                        _m15_events.append((int(_bm["time"]) + 900, _cl))
+                        break
+                else:
+                    _ref = _last_conf(_conf_highs, _conf_highs_idx, _mi)
+                    if _ref is not None and _cl > _ref:
+                        _m15_events.append((int(_bm["time"]) + 900, _cl))
+                        break
+            _ctx5 = {"bias_events": _bias_events,
+                     "m15_events": _m15_events,
+                     "entry_bias": _entry_bias}
         for v in variants:
-            res = simulate(entry, direction, atr_h1, path, v)
+            res = simulate(entry, direction, atr_h1, path, v,
+                           ctx=_ctx5 if v == "X5" else None)
             risk_usd = res["dist0"] * CONTRACT * LOTS
             if res["exit_kind"] == "unresolved" or res["exit_price"] is None:
                 per_variant[v].append({"ticket": rec.get("ticket"), "day": day,
@@ -209,7 +312,7 @@ def main():
 
     pairs = {}
     x0 = {r["ticket"]: r for r in per_variant["X0"] if r.get("r_net") is not None}
-    for v in ("X1", "X2", "X3", "X4"):
+    for v in ("X1", "X2", "X3", "X4", "X5"):
         cur = {r["ticket"]: r for r in per_variant[v] if r.get("r_net") is not None}
         common = sorted(set(cur) & set(x0))
         by_day = collections.defaultdict(list)
