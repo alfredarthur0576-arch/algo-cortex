@@ -996,7 +996,7 @@ STRATEGY_VERSION_TAG = "c3_donchian_goldbtc_fwd1"
 # strategy version above). Bump on every live logic change and
 # record date + reason in docs/CHANGELOG.md. Shown in alerts
 # and on the dashboard.
-LIVE_LOGIC_VERSION = "practice-8-v2detectorfix"
+LIVE_LOGIC_VERSION = "practice-9-resolveralign"
 
 # ---- Strategy mode per symbol (Master Brief Item 2) ----
 #
