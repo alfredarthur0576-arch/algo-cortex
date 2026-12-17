@@ -304,6 +304,9 @@ def main():
             "expectancy_usd": (round(sum(float(r["net"]) for r in resolved) / len(resolved), 4)
                                if resolved else None),
             "avgR_net": mean, "ci_lo": lo, "ci_hi": hi,
+            "clusters": len(by_day),
+            "cluster_label": ("insufficient clusters (unreliable)"
+                              if len(by_day) < 10 else "ok"),
             "net_usd": round(sum(float(r["net"]) for r in resolved), 2),
             "maxdd_usd": round(maxdd, 2),
             "stopouts_per_100": (round(100 * sum(1 for r in resolved if r.get("initial_stop")) / len(resolved), 1)
@@ -329,6 +332,9 @@ def main():
         else:
             pval = 1.0
         pairs[v] = {"paired_n": len(common), "delta_avgR": mean,
+                    "clusters": len(by_day),
+                    "cluster_label": ("insufficient clusters (unreliable)"
+                                      if len(by_day) < 10 else "ok"),
                     "ci_lo": lo, "ci_hi": hi, "p_raw": round(pval, 6),
                     "sigma_delta": (round(statistics.pstdev(deltas), 4)
                                     if len(deltas) > 1 else None)}

@@ -111,8 +111,9 @@ _ok, _why = outcome_validity(-26.0, 24.65, 1000, 900)
 check("validity: loss within 1.1x planned stop is valid",
       _ok is True, str((_ok, _why)))
 _ok2, _why2 = outcome_validity(-30.0, 24.65, 1000, 900)
-check("validity: loss beyond 1.1x planned stop is INVALID (over_stop)",
-      _ok2 is False and _why2 == "over_stop", str((_ok2, _why2)))
+check("validity (amended rule): >1.1x loss with VALID inputs stays "
+      "valid (genuine gap_loss, flagged by caller)",
+      _ok2 is True and _why2 is None, str((_ok2, _why2)))
 _ok3, _why3 = outcome_validity(-5.0, 24.65, 5000, 900)
 check("validity: path starting after a store gap is INVALID",
       _ok3 is False and _why3 == "store_gap_at_entry", str((_ok3, _why3)))
