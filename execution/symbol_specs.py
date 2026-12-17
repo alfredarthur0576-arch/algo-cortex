@@ -14,6 +14,8 @@ is USD for both routed symbols and the account currency is USD;
 if that ever changes, the derived value must be reworked).
 """
 
+import sys
+
 import config
 
 _CACHE = {}
@@ -27,7 +29,7 @@ def _warn(canonical, why):
     msg = ("SPEC CACHE FALLBACK for %s (%s): using config values. "
            "Terminal symbol_info is the source of truth; check the "
            "terminal connection and symbol facts." % (canonical, why))
-    print("  WARNING: " + msg, flush=True)
+    print("  WARNING: " + msg, file=sys.stderr, flush=True)
     try:
         from execution import audit
 

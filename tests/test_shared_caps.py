@@ -102,14 +102,26 @@ ok_r, why_r, counts_r = practice_shared.shared_caps(
 check("open-risk cap breaches at >2% of $2,000 virtual",
       ok_r is False and "risk cap" in why_r, str((ok_r, why_r, counts_r)))
 
-# Daily shared trade cap.
+# Daily shared trade cap (17 since amendment 2026-12-17).
 _day_start = NOW - (NOW % 86400)
-many = [{"ticket": 100 + i, "strategy_version": "practice",
-         "opened_at": _day_start + 1000 + i} for i in range(10)]
+many16 = [{"ticket": 100 + i, "strategy_version": "practice",
+           "opened_at": _day_start + 1000 + i} for i in range(16)]
+ok_16, why_16, counts_16 = practice_shared.shared_caps(
+    many16, [], realised_today=0.0, now=NOW)
+check("16 combined trades today still allowed under cap 17",
+      ok_16 is True and counts_16["today"] == 16
+      and counts_16["max_daily"] == 17, str((why_16, counts_16)))
+many = [{"ticket": 200 + i, "strategy_version": "practice",
+         "opened_at": _day_start + 1000 + i} for i in range(17)]
 ok_d, why_d, counts_d = practice_shared.shared_caps(
     many, [], realised_today=0.0, now=NOW)
-check("shared daily cap blocks at 10 combined trades",
-      ok_d is False and counts_d["today"] == 10, str((why_d, counts_d)))
+check("shared daily cap blocks at 17 combined trades",
+      ok_d is False and counts_d["today"] == 17, str((why_d, counts_d)))
+# Interaction: -$25 daily loss stop still binds below the count cap.
+ok_l, why_l, _c = practice_shared.shared_caps(
+    many16, [], realised_today=-30.0, now=NOW)
+check("-$25 daily loss stop still binds at 16 trades (below cap)",
+      ok_l is False and "daily loss cap" in why_l, str((ok_l, why_l)))
 
 
 print()

@@ -996,7 +996,7 @@ STRATEGY_VERSION_TAG = "c3_donchian_goldbtc_fwd1"
 # strategy version above). Bump on every live logic change and
 # record date + reason in docs/CHANGELOG.md. Shown in alerts
 # and on the dashboard.
-LIVE_LOGIC_VERSION = "practice-9-resolveralign"
+LIVE_LOGIC_VERSION = "practice-10-sharedcap17"
 
 # ---- Strategy mode per symbol (Master Brief Item 2) ----
 #
@@ -1174,7 +1174,10 @@ PRACTICE_V2_DAILY_LOSS_CAP_USD = -25.0
 PRACTICE_V2_VIRTUAL_BASIS_USD = 2000.0
 # Shared caps ACROSS lanes (2026-12-16): hourly + v2 combined.
 PRACTICE_SHARED_MAX_OPEN = 3
-PRACTICE_SHARED_MAX_DAILY_TRADES = 10
+PRACTICE_SHARED_MAX_DAILY_TRADES = 17
+# Shared-cap change point (amendment 2026-12-17T09:12:35Z): the
+# checkpoint splits lane results before/after this timestamp.
+PRACTICE_SHARED_CAP17_FROM_TS = 1797498755.0
 PRACTICE_SHARED_MAX_OPEN_RISK_PCT = 2.0
 PRACTICE_SHARED_DAILY_LOSS_CAP_USD = -25.0
 

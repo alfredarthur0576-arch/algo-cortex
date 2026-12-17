@@ -24,6 +24,7 @@ import json
 import os
 import statistics
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
@@ -1013,6 +1014,48 @@ def three_views(lane_rows):
     return views
 
 
+def daily_cap_summary():
+    """Trades today / shared cap / daily-loss-stop pauses
+    (daily report line, amendment 2026-12-17)."""
+    import time as _time
+
+    now = _time.time()
+    day_start = now - (now % 86400)
+    trades = 0
+    try:
+        root = getattr(config, "DATA_DIR", None) or os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "data")
+        with open(os.path.join(str(root), "mt5_route", "ledger.json"),
+                  encoding="utf-8") as fh:
+            led = json.load(fh)
+        trades = sum(
+            1 for r in (led.get("opened") or [])
+            if r.get("strategy_version") in ("practice", "practice_v2")
+            and float(r.get("opened_at") or 0) >= day_start)
+    except Exception:
+        trades = None
+    pauses_today = 0
+    pauses_total = 0
+    try:
+        from core import practice_decision_log as _pdl
+
+        for r in _pdl.read_decisions(limit=5000):
+            if r.get("stage") == "shared_cap" and "daily loss" in str(
+                    r.get("reason") or "").lower():
+                pauses_total += 1
+                if float(r.get("ts") or 0) >= day_start:
+                    pauses_today += 1
+    except Exception:
+        pass
+    return {
+        "trades_today": trades,
+        "cap": int(getattr(config, "PRACTICE_SHARED_MAX_DAILY_TRADES", 17)),
+        "loss_pauses_today": pauses_today,
+        "loss_pauses_total": pauses_total,
+    }
+
+
 def build_report(rows, bars, m1_bars=None):
     # Attach actual per-deal commission/swap (read-only MT5).
     try:
@@ -1135,6 +1178,7 @@ def build_report(rows, bars, m1_bars=None):
         "owner_close": owner_close_summary(),
         "v2_shadow": v2_shadow_summary(),
         "views": three_views(rows),
+        "daily_cap": daily_cap_summary(),
         "cadence_note": (
             "Scanner loop 3s tick / ~60s heavy passes "
             "(SCAN_INTERVAL_SECONDS=3, "
@@ -1291,6 +1335,24 @@ def _print(report):
             print("owner_close origins: %s" % ", ".join(
                 "%s=%s" % (o.get("ticket"), o.get("origin"))
                 for o in _origins))
+    _dcap = report.get("daily_cap") or {}
+    print("Daily cap: trades today %s / %s; daily-loss-stop pauses "
+          "today %s (total %s)"
+          % (_dcap.get("trades_today"), _dcap.get("cap"),
+             _dcap.get("loss_pauses_today"), _dcap.get("loss_pauses_total")))
+    _cap_ts = float(getattr(config, "PRACTICE_SHARED_CAP17_FROM_TS", 0) or 0)
+    if _cap_ts:
+        _before = [r for r in report.get("_rows") or []
+                   if float(r.get("entry_time") or 0) < _cap_ts]
+        _after = [r for r in report.get("_rows") or []
+                  if float(r.get("entry_time") or 0) >= _cap_ts]
+        print("Cap-change split (shared daily cap 10 -> 17 at %s): "
+              "before n=%d net $%.2f | after n=%d net $%.2f"
+              % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(_cap_ts)),
+                 len(_before),
+                 sum(_primary_net(r) for r in _before),
+                 len(_after),
+                 sum(_primary_net(r) for r in _after)))
     _v2s = report.get("v2_shadow") or {}
     print("v2 shadow: unique %s/20, resolved M15 %s (expired %s), "
           "H1 %s (expired %s), bars evaluated today %s, "
