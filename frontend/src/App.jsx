@@ -437,6 +437,11 @@ export default function App() {
         <span className="mode-banner-msg">
           {sync.data?.message || 'Checking MT5 sync…'}
         </span>
+        {sync.data?.regime_line && (
+          <span className="pill" title="D1 close vs 200-day average">
+            {sync.data.regime_line}
+          </span>
+        )}
         {sync.data?.mt5_send && (
           <span
             className="pill"

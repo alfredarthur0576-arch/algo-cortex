@@ -126,7 +126,8 @@ class ReliabilityService:
 
     def on_opened(self, symbol, direction, lots, entry, ticket,
                   stop=None, target=None, expected=None,
-                  contract=None, spread_usd=None, mode=None):
+                  contract=None, spread_usd=None, mode=None,
+                  regime_note=None):
         try:
             if expected is not None and contract:
                 self.slippage.record(
@@ -136,7 +137,8 @@ class ReliabilityService:
             self.alerter.alert_opened(
                 symbol=symbol, direction=direction, lots=lots,
                 entry=entry, ticket=ticket, stop=stop, target=target,
-                mode=mode or symbol_mode(symbol))
+                mode=mode or symbol_mode(symbol),
+                regime_note=regime_note)
         except Exception:
             pass
 

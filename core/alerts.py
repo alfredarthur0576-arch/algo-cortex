@@ -148,7 +148,7 @@ class TelegramAlerter:
         return "[ALgO-CORTEX %s] %s" % (prefix, title) if prefix else title
 
     def fmt_opened(self, symbol, direction, lots, entry, ticket,
-                   stop=None, target=None, mode=None):
+                   stop=None, target=None, mode=None, regime_note=None):
         lines = [
             self._head("Position opened"),
             "%s %s %s lots @ %s (ticket %s)"
@@ -159,6 +159,8 @@ class TelegramAlerter:
                 stop, " / TP %s" % target if target else ""))
         if mode:
             lines.append("Mode: %s" % mode)
+        if regime_note:
+            lines.append(str(regime_note))
         return "\n".join(lines)
 
     def fmt_closed(self, symbol, direction, lots, net_pnl, reason,

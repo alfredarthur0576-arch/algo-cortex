@@ -1524,6 +1524,33 @@ def _sync_status():
     base["risk_guard"] = _rg
     base["risk_guard_banner"] = _rg_banner
 
+    # Regime line (entry-quality display): D1 close vs SMA200.
+    try:
+        _rg_cache = getattr(_sync_status, "_regime_cache", None)
+        if (_rg_cache is None
+                or time.time() - _rg_cache[0] > 300):
+            from data import history as _hist_rg
+
+            _d1_rg = [b for b in (_hist_rg.read_rows("XAUUSD", "D1") or [])
+                     if int(b["time"]) + 86400 <= time.time()][-200:]
+            if len(_d1_rg) >= 200:
+                _closes_rg = [float(b["close"]) for b in _d1_rg]
+                _sma_rg = sum(_closes_rg) / len(_closes_rg)
+                _last_rg = _closes_rg[-1]
+                _line_rg = (
+                    "Gold D1 %.2f vs 200-day %.2f — %s (%s regime)"
+                    % (_last_rg, _sma_rg,
+                       "above" if _last_rg > _sma_rg else "below",
+                       "bull" if _last_rg > _sma_rg else "bear"))
+            else:
+                _line_rg = None
+            _sync_status._regime_cache = (time.time(), _line_rg)
+            base["regime_line"] = _line_rg
+        else:
+            base["regime_line"] = _rg_cache[1]
+    except Exception:
+        base["regime_line"] = None
+
     # Averaging-down banner (alert only, 1h window).
     _avg_banner = None
     _last_avg = (_rg or {}).get("last_averaging_down") or {}

@@ -1268,6 +1268,10 @@ def _print(report):
                      _vs.get("losses"), _vs.get("avg_win_usd"),
                      _vs.get("avg_loss_usd"), _vs.get("net_usd")))
         _sl = _views.get("stopout_line") or {}
+        _n_stopouts = sum(
+            1 for _r in report.get("_rows") or []
+            if classify_exit(_r) in ("broker SL", "BE/trail stop"))
+        print("Stop-outs so far (lane): %d" % _n_stopouts)
         if _sl.get("avg_stop_usd"):
             print("One average stop-out = $%s = %s average wins; "
                   "net so far = %s stop-outs"

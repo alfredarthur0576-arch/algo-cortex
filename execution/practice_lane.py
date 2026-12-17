@@ -36,6 +36,8 @@ hold: evaluate() refuses with that exact reason until the
 owner confirms the parameters (config flip + restart).
 """
 
+import json
+import os
 import time
 
 import config
@@ -443,6 +445,71 @@ def exit_geometry_shadow_record(ticket, plan_block):
                    "invalidation": "M15 swing-break close or H1 bias flip"},
         },
     }
+
+
+def h1_shadow_record(close_ts, analysis, presult):
+    """Decision-level shadow record for one H1 close (entry-quality
+    lab, preregistered docs/ENTRY_QUALITY_PLAN.md): logged for
+    EVERY directional-bias H1 close, traded or not. Pure builder;
+    the scanner appends it (logging only, no behaviour change)."""
+    analysis = analysis or {}
+    presult = presult or {}
+    overall = str(((analysis.get("overall") or {}).get("bias") or "")).upper()
+    view = str(((analysis.get("view") or {}).get("bias") or "")).lower()
+    reg = analysis.get("regime200") or {}
+    sm = analysis.get("structure_multi") or {}
+    plan = presult.get("plan") or {}
+    outcome = presult.get("outcome") or {}
+    quote = analysis.get("quote") or {}
+    try:
+        spread_usd = round(abs(float(quote.get("ask") or 0)
+                               - float(quote.get("bid") or 0))
+                           * 100.0 * 0.01, 4)
+    except Exception:
+        spread_usd = 0.20
+    hour = time.gmtime(int(close_ts)).tm_hour
+    session = ("asia" if hour < 7 else "london" if hour < 13
+               else "newyork" if hour < 19 else "evening")
+    return {
+        "event": "decision",
+        "decision_id": "h1shadow|%d|%s" % (int(close_ts), overall),
+        "close_ts": int(close_ts),
+        "buy": overall == "BULLISH",
+        "bias": overall, "view_bias": view,
+        "d1_trend": (sm.get("D1") or {}).get("trend"),
+        "h4_trend": (sm.get("H4") or {}).get("trend"),
+        "above200": reg.get("above"),
+        "sma200": reg.get("sma200"),
+        "d1_close": reg.get("close"),
+        "session": session,
+        "atr_h1": plan.get("atr"),
+        "spread_usd": spread_usd,
+        "h1_close_price": plan.get("entry"),
+        "lane_action": {
+            "traded": bool(presult.get("opened")),
+            "ticket": outcome.get("ticket"),
+            "reason": (None if presult.get("opened")
+                       else str(presult.get("stage") or presult.get("reason") or "")[:160]),
+        },
+        "retro": False,
+        "day": time.strftime("%Y-%m-%d", time.gmtime(int(close_ts))),
+    }
+
+
+def h1_shadow_path():
+    root = getattr(config, "DATA_DIR", None) or "data"
+    return os.path.join(str(root), "h1_shadow_decisions.jsonl")
+
+
+def append_h1_shadow(record):
+    try:
+        path = h1_shadow_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, default=str) + "\n")
+        return True
+    except Exception:
+        return False
 
 
 def execute(route, analysis, opened, broker_positions, now=None):

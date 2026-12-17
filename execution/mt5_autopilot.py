@@ -1854,10 +1854,29 @@ class MT5Route:
             except Exception:
                 _shared_counts = {}
 
+            # COUNTER-REGIME flag (display only, entry-quality lab):
+            # direction opposing D1-vs-SMA200 regime at entry.
+            _reg200 = (analysis or {}).get("regime200") or {}
+            _above200 = _reg200.get("above")
+            _counter_regime = None
+            _regime_line = None
+            if _above200 is not None:
+                _counter_regime = bool(
+                    (direction == "BUY" and _above200 is False)
+                    or (direction == "SELL" and _above200 is True))
+                _regime_line = (
+                    "D1 close %s vs SMA200 %s — %s (bear regime)"
+                    % (_reg200.get("close"), _reg200.get("sma200"),
+                       "above" if _above200 else "below")
+                    if _above200 is False else
+                    "D1 close %s vs SMA200 %s — above (bull regime)"
+                    % (_reg200.get("close"), _reg200.get("sma200")))
             _risk_card = _rg.build_risk_card(
                 canonical, direction, lots, reference, stop_loss,
                 take_profit, contract=contract,
-                shared_counts=_shared_counts)
+                shared_counts=_shared_counts,
+                counter_regime=_counter_regime,
+                regime_line=_regime_line)
             _rg.record_card(_risk_card)
             self._last_risk_card = _risk_card
 
@@ -2144,7 +2163,10 @@ class MT5Route:
                         else result.take_profit),
                 expected=(signal or {}).get("entry"),
                 contract=contract,
-                spread_usd=_spread_usd)
+                spread_usd=_spread_usd,
+                regime_note=(
+                    "COUNTER-REGIME: %s" % _regime_line
+                    if _counter_regime else None))
 
             # Trade review entry capture (additive, Lab item 4).
             try:
@@ -2159,7 +2181,9 @@ class MT5Route:
                     (broker_tp
                      if broker_tp not in (None, "", 0, 0.0)
                      else result.take_profit),
-                    _trade_review.context_from(signal or {}),
+                    {**_trade_review.context_from(signal or {}),
+                     "counter_regime": _counter_regime,
+                     "regime_line": _regime_line},
                     (signal or {}).get("strategy_version")
                     or getattr(config, "STRATEGY_VERSION_TAG", None))
             except Exception:

@@ -2128,6 +2128,31 @@ class Scanner:
                             route, _pxau_analysis, _opened_records,
                             _ppositions_all)
 
+                        # Entry-quality decision-level shadow log:
+                        # every directional-bias H1 close, once.
+                        try:
+                            _hs_close = ((_presult.get("plan") or {})
+                                         .get("h1_close_time")
+                                         or (_pxau_analysis.get("practice") or {}).get("h1_close_time"))
+                            _hs_bias = str(
+                                ((_pxau_analysis.get("overall") or {})
+                                 .get("bias") or "")).upper()
+                            if (_hs_close is not None
+                                    and _hs_bias in ("BULLISH", "BEARISH")
+                                    and int(_hs_close) != getattr(
+                                        self, "_h1_shadow_last_close", None)):
+                                self._h1_shadow_last_close = int(_hs_close)
+                                from execution.practice_lane import (
+                                    append_h1_shadow as _hs_append)
+                                from execution.practice_lane import (
+                                    h1_shadow_record as _hs_record)
+
+                                _hs_append(_hs_record(
+                                    int(_hs_close), _pxau_analysis,
+                                    _presult))
+                        except Exception:
+                            pass
+
                         # Exit-geometry shadow logging (Part C):
                         # record X0-X4 parameters on every new
                         # hourly fill. Logging only, no orders.

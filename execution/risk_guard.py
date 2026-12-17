@@ -70,7 +70,8 @@ def stop_risk_usd(reference_price, stop_loss, lots, contract):
 
 def build_risk_card(canonical, direction, lots, reference_price,
                     stop_loss, take_profit=None, contract=None,
-                    shared_counts=None):
+                    shared_counts=None, counter_regime=None,
+                    regime_line=None):
     """Pure per-order risk card + the hard per-trade cap verdict."""
     basis = float(getattr(
         config, "PRACTICE_V2_VIRTUAL_BASIS_USD", VIRTUAL_BASIS_USD)
@@ -137,6 +138,8 @@ def build_risk_card(canonical, direction, lots, reference_price,
         },
         "allowed": allowed,
         "refusal_reason": reason,
+        "counter_regime": counter_regime,
+        "regime_line": regime_line,
         "checked_at": time.time(),
     }
 
